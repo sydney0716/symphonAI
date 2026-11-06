@@ -1,0 +1,18 @@
+{
+  "name": "symphonai-harness",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.9.0"
+  },
+  "packageManager": "pnpm@10.28.2",
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node bundle/build.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "pack:bundle": "pnpm run build && pnpm --dir bundle pack --pack-destination ../dist"
+  },
+  "devDependencies": {
+    "@deepseek-ai/dsh": "0.2.2-rc.1",
+    "typescript": "5.9.3"
+  }
+}

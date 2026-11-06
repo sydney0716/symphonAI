@@ -1,0 +1,87 @@
+# SymphonAI on DeepSeek Harness
+
+Specs 01a–01bF3: a Leader that reads and delegates through one `agent` tool, with independent implementers that cannot start agents. Harness remains an external dependency. All DSH packages target exactly `0.2.2-rc.1`.
+
+## Build and install Web
+
+Use Node **24.9.0 or newer**, pnpm **10.28.2**, and a clean checkout. Install pnpm through your normal package manager if necessary. From this repository:
+
+```sh
+pnpm install --frozen-lockfile
+pnpm run typecheck
+pnpm run pack:bundle
+export SYMPHONAI_BUNDLE="$PWD/dist/symphonai-bundle-0.1.0.tgz"
+pnpm exec dsh plugin --profile web add "$SYMPHONAI_BUNDLE"
+pnpm exec dsh --profile web
+```
+
+`pack:bundle` compiles the plugin and copies its output into the bundle before packing. The archive is a local-path installation with no workspace links. Keep that archive available if pnpm later reinstalls the profile. The Web profile owns its own dependencies and lockfile; repository dependencies are build tools. Profile installation automatically selects the bundle in `dsh.profile.bundles`.
+
+Open the printed Web URL. Configure your model through Harness's normal UI, then create a **new** conversation. `Leader` should be selected and `Implementer` should also appear in the preset list. On a previously customized profile, a saved user default (`selectedDefault`) or later profile patches can override the bundle default; select Leader as the default in the preset UI. Existing conversations keep their previous composition.
+
+The Leader retains reading, search, shell, and agent controls. Its filesystem plugin has `write`, `edit`, and `applyPatch` disabled; it does not mount `str_replace_editor`. Its only agent-starting tool is `agent`, backed by the stock spawn provider and fixed to the `implementer` preset. Neither preset mounts fork or workflow tools. Implementers keep `list_agents`, `send_message`, and `interrupt_agent`, their file tools, and their normal shell permissions.
+
+The Leader persona directs it to delegate file changes immediately, describe tasks in words rather than write finished code, reuse agents for follow-up work, and check their results. Implementers work within the assigned task and report once to the Leader through their final message; they use `send_message` only for questions when stuck mid-task. Neither preset exposes `plugin_manager` or plugin-market tools. The person manages plugins through the Plugins page.
+
+Below the team limit, when the Leader calls `agent` with inactive continuable children, the first response is refused and lists their ids and labels. It directs the Leader to reuse an agent through `send_message`. For work unrelated to all of them, a later `agent` call in the same turn is allowed. All calls in the refused response are refused together, and each new turn starts fresh. With no inactive continuable children, delegation proceeds normally, including parallel work while existing agents run. A child-listing failure allows delegation. This rule applies only to the Leader and is removed with the plugin.
+
+Each Leader conversation has a fixed team of at most **three implementers**, configured by `maxImplementers: 3` on the policy plugin (default: 3). Finished continuable agents still count, including after app restart. Admitted starts reserve slots before they appear in the catalog; failed starts release their slots. Once full, the team limit overrides the later-attempt exception: use `send_message` to an inactive agent, clearly naming unrelated work as a new task, or wait for a busy agent to finish. Pending starts also count. The limit is per conversation, never limits `send_message`, and adds no queue. If catalog listing fails, delegation remains fail-open under Harness's own capacity policy.
+
+Every Leader bash or pwsh execution receives a transient **read-only** policy, including when the session's permissions picker says Full access. Wider `sandbox_permissions` requests are refused because the Leader delegates changes. The plugin checks the confinement provider's result before a command spawns and refuses anything other than full enforcement; an unavailable backend also fails closed. On Windows the published ACL runner reports partial enforcement, so Leader shell commands are refused. Linux needs a backend reporting full enforcement; macOS uses Seatbelt.
+
+The plugin identifies the calling shell policy's session through the live agent registry and checks `composedPreset` for that agent. It never changes a saved permission choice or appends a sandbox-mode event. An implementer therefore inherits the person's normal saved policy, rather than the Leader's forced per-call read-only policy. If the person explicitly selected read-only for the parent session, stock inheritance still gives the child that saved restriction; this bundle does not grant extra permissions to children.
+
+For isolated Web review, set a temporary home **before** the install and launch commands:
+
+```sh
+export DSH_HOME="$(mktemp -d /tmp/symphonai-review.XXXXXX)"
+```
+
+## Install Desktop
+
+Install a Desktop release whose Harness runtime is **0.2.2-rc.1**. Launch it once to initialize its profile, then fully quit it. Desktop must be managed with **its bundled CLI**, rather than the repository's npm-installed CLI.
+
+On macOS, set this variable to the actual installed application path; its name is not significant:
+
+```sh
+export DSH_DESKTOP_APP="/absolute/path/to/your-installed-application.app"
+export DSH_DESKTOP_CLI="$DSH_DESKTOP_APP/Contents/Resources/runtime/cli/bin/dsh"
+"$DSH_DESKTOP_CLI" plugin --profile desktop add "$SYMPHONAI_BUNDLE"
+"$DSH_DESKTOP_CLI" plugin --profile desktop list
+open "$DSH_DESKTOP_APP"
+```
+
+On Linux, use the installed `resources/runtime/cli/bin/dsh`; on Windows, use `resources/runtime/cli/bin/dsh.cmd`, then reopen the installed application normally. Use the same `plugin --profile desktop add <absolute archive path>` arguments. Do not launch `dsh --profile desktop`: the Electron application owns booting that profile.
+
+Desktop runs the complete Web application, with the same presets and guard. It owns `$DSH_HOME/profiles/desktop` separately from Web's `$DSH_HOME/profiles/web`; neither installation links to the checkout or shares the other's executable package tree. pnpm may reuse its content-addressed store. Desktop supplies its own Electron Node runtime and pnpm. CLI and Desktop should use the same intended `DSH_HOME` when managing their respective profiles.
+
+## Reviewer acceptance
+
+The reviewer runs the app checks with a real model. Implementation validation uses TypeScript and one focused demonstration, with no test suite or real-model calls.
+
+1. Create a new Leader conversation. Verify `agent`, reading/search/shell/control tools, and the absence of `subagent_fork`, `workflow`, `subagent`, and the four file-changing tools.
+2. Request a small code change. Verify that `agent` starts an implementer and its write appears in the changes panel.
+3. Ask the Leader to run `echo x > file`; verify denial and that the file is absent. Repeat with the session set to Full access. A wider `sandbox_permissions` retry must be refused with the explanation that the Leader delegates changes.
+4. Verify that `ls` and `git status` work on a host with full confinement. A partial or unavailable backend must refuse the Leader command instead of falling back to unconfined execution.
+5. Verify implementer file-tool and shell writes under normal writable permissions. Its tool list must contain listing/messaging controls and no agent-starting tool.
+6. Disable the bundle, restart, and create a Standard conversation. Verify stock tools, shell writes, and the person's original saved permission choice.
+
+The [01b report](specs/report/01/01b-report.md) records the shell demonstration and its limits; the [01bF report](specs/report/01/01bF-report.md) records persona, configuration, lockfile, and packaging checks. It does not claim that the real-model or app UI checks have been run. Stock shell denial text may still suggest an escalation retry; the bundle guard refuses that retry for a Leader.
+
+## Disable or remove
+
+In each application's **Plugins** page, disable `@symphonai/bundle` and restart. Start a new stock conversation; if a saved default still names Leader, choose Standard as the default. To remove the Web installation while it is stopped:
+
+```sh
+pnpm exec dsh plugin --profile web remove @symphonai/bundle
+pnpm exec dsh --profile web
+```
+
+Fully quit Desktop before removing its installation:
+
+```sh
+"$DSH_DESKTOP_CLI" plugin --profile desktop remove @symphonai/bundle
+open "$DSH_DESKTOP_APP"
+```
+
+Disabling/removing the bundle removes its two presets, default override, and guard. Use new conversations for the stock-behavior check: live agents may retain retired preset revisions until disposed. No Harness source or shipped bundle is modified. Leader shell writes are confined under spec 01b; saved permission choices remain unchanged when the bundle is removed.

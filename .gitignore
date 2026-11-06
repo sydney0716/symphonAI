@@ -1,0 +1,9 @@
+node_modules/
+lib/
+dist/
+.env
+specs/
+AGENTS.md
+.DS_Store
+.pnpm-store/
+CLAUDE.md
