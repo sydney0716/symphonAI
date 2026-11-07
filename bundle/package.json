@@ -11,7 +11,15 @@
       "types": "./lib/index.d.ts",
       "default": "./lib/index.js"
     },
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./client": {
+      "types": "./lib/board.client.d.ts",
+      "default": "./lib/board.client.js"
+    },
+    ".": {
+      "types": "./lib/board.d.ts",
+      "default": "./lib/board.js"
+    }
   },
   "files": [
     "lib",
@@ -21,6 +29,17 @@
     "bundle": {
       "patch": [
         "./cordis.patch.yml"
+      ]
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-subagent",
+        "@deepseek-ai/dsh-api-session-controller",
+        "@deepseek-ai/dsh-client-ui-sidebar-right",
+        "@deepseek-ai/dsh-client-ui-workspace",
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-ui-conversation"
       ]
     }
   },

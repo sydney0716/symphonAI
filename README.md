@@ -1,6 +1,6 @@
 # SymphonAI on DeepSeek Harness
 
-Specs 01a–01bF3: a Leader that reads and delegates through one `agent` tool, with independent implementers that cannot start agents. Harness remains an external dependency. All DSH packages target exactly `0.2.2-rc.1`.
+Specs 01a–01bF3: a Leader that reads and delegates through one `agent` tool, with independent implementers that cannot start agents. Harness remains an external dependency. All DSH packages target exactly `0.2.2-rc.1`. Spec 02a adds a live Agents panel to the right sidebar.
 
 ## Build and install Web
 
@@ -36,6 +36,18 @@ For isolated Web review, set a temporary home **before** the install and launch 
 ```sh
 export DSH_HOME="$(mktemp -d /tmp/symphonai-review.XXXXXX)"
 ```
+
+## Agents panel
+
+The header's **Agents** action opens a right-sidebar tab and shows the running-agent count when nonzero. The same tab is available on the sidebar guide page. It lists the Leader and its continuable agents, with labels and live Running/Idle status; an empty team says “No agents yet.” Clicking an agent opens its existing conversation, including its normal follow-up composer. The stock breadcrumb still returns to the Leader. When viewing an agent, the panel uses its parent Leader's catalog and marks the selected agent. Session-specific sidebar layouts and live projections remain owned by Harness.
+
+The panel inherits the app's theme colors, wraps labels in narrow panes, and supports keyboard focus. Desktop theme, narrow-window, messaging, and restart behavior still need reviewer verification. Existing stock transcript and breadcrumb copy can still say “subagent”; the new panel and action say “agent.” The [02a report](specs/report/02/02a-report.md) lists the remaining wording and its owners.
+
+`plugins/board` has its own TypeScript project alongside the unchanged Leader project. `pnpm run typecheck` checks both. `pnpm run pack:bundle` compiles both and uses esbuild to emit the board's browser factory, matching the published `window.__ModuleLoader__.load` protocol. React and the published Harness platform modules stay external and resolve from the app's module table. The build rejects dependency inlining and unsupported runtime imports.
+
+The archive exports its board host marker at `@symphonai/bundle` and declares `dsh.client` plus `./client` on that package. A package-root Loader row makes it discoverable: the published scanner ignores package subpaths, including the existing Leader policy row. The browser artifact and its declarations are copied into the archive; no workspace link is installed. The stock `ui-subagent` plugin stays enabled for conversation navigation and breadcrumbs.
+
+Disabling the bundle removes the panel and its header override; Harness's original header cell resumes. Restart after reinstalling an updated archive, and use the Plugins page to disable it.
 
 ## Install Desktop
 

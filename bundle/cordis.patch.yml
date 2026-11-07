@@ -252,3 +252,8 @@
               searchTimeoutMs: 60000
           - id: present
             name: '@deepseek-ai/dsh-tool-present'
+
+# A row from the archive's own package makes its dsh.client entry discoverable.
+- insert:
+    - id: symphonai-board
+      name: '@symphonai/bundle'
