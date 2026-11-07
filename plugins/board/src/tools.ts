@@ -1,0 +1,156 @@
+import { randomUUID } from 'node:crypto'
+import type { Context } from '@deepseek-ai/cordis'
+import { defineTool, type ToolRunContext } from '@deepseek-ai/dsh-tools'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import type {} from '@deepseek-ai/dsh-llm/message'
+import type {} from './index.js'
+import { specSchema, reportSchema, prompt, reportText, type Entry } from './work.js'
+
+declare module '@deepseek-ai/dsh-llm/message' {
+  interface MessageSourceMap { 'symphonai-report-nudge': { kind: 'symphonai-report-nudge' } }
+}
+export const name = 'symphonai-work-tools'
+export const inject = ['tools', 'symphonaiBoard', 'subagents', 'symphonaiRouting', 'agents']
+export interface Config { role: 'leader' | 'implementer' }
+const output = { schema: { type: 'json' as const }, render: (_args: unknown, value: unknown) => [{ type: 'text' as const, text: JSON.stringify(value) }] }
+const field = (required = false) => ({ type: 'string' as const, ...(required ? { required: true as const } : {}) })
+const latestSpec = (entries: readonly Entry[]) => entries.findLast(entry => entry.spec !== undefined && entry.error === undefined)
+
+export function apply(ctx: Context, config: Config): void {
+  if (config.role !== 'leader' && config.role !== 'implementer') throw new Error('Work tools need a leader or implementer role.')
+  const caller = (exec: Pick<ToolRunContext, 'agent'>) => {
+    if (exec.agent === undefined) throw new Error('Work tools require a calling agent.')
+    const root = ctx.symphonaiBoard.root(exec.agent)
+    if (root.leader !== (config.role === 'leader')) throw new Error('Work tool role does not match the caller.')
+    return { ...root, agent: exec.agent }
+  }
+  const revise = (root: string, child: string, id: string, change: (entry: Entry) => Entry) => ctx.symphonaiBoard.store.mutate(root, agents => ({
+    agents: agents.map(agent => agent.id === child ? { ...agent, entries: agent.entries.map(entry => entry.id === id ? change(entry) : entry) } : agent), result: undefined,
+  }))
+  if (config.role === 'implementer') {
+    const turns = new WeakMap<Agent['session'], { turn: number; nudged: boolean; concluded: boolean }>()
+    ctx.tools.guard(exec => {
+      if (exec.agent !== undefined && turns.get(exec.agent.session)?.concluded) return 'submit_report has ended this turn. Wait for the next spec.'
+    })
+    ctx.on('session/event', (session, event) => {
+      if (event.type === 'turn/start') turns.set(session, { turn: event.data.turn, nudged: false, concluded: false })
+    })
+    ctx.on('agent/turn-stopping', async ({ agent, turn, signal }) => {
+      if (signal.aborted) return
+      let state = turns.get(agent.session)
+      if (state === undefined || state.turn !== turn) {
+        state = { turn, nudged: false, concluded: false }
+        turns.set(agent.session, state)
+      }
+      if (state.nudged || state.concluded) return
+      const root = ctx.symphonaiBoard.root(agent)
+      const saved = await ctx.symphonaiBoard.store.read(root.id)
+      const entry = latestSpec(saved.agents.find(value => value.id === agent.id)?.entries ?? [])
+      if (signal.aborted || state.nudged || state.concluded || entry === undefined || entry.report !== undefined) return
+      state.nudged = true
+      agent.steer({
+        id: randomUUID() as Parameters<Agent['steer']>[0]['id'], role: 'user', source: { kind: 'symphonai-report-nudge' },
+        content: [{ type: 'text', text: 'Call submit_report now. If the work could not be finished, report that.' }],
+      })
+    })
+    ctx.tools.register(defineTool({
+      name: 'submit_report', description: 'Save your report for the latest spec, deliver it to the Leader, and end your turn.',
+      parameters: { summary: field(true), changed_files: { type: 'array', required: true, items: { type: 'string' } }, validation: field(true), acceptance_criteria: field(true), risks_and_notes: field() }, output,
+      async execute(args, exec) {
+        const root = caller(exec)
+        const report = reportSchema.parse(args)
+        const entryId = await ctx.symphonaiBoard.store.mutate(root.id, agents => {
+          const agent = agents.find(value => value.id === root.agent.id)
+          const entry = latestSpec(agent?.entries ?? [])
+          if (agent === undefined || entry === undefined) throw new Error('No open spec exists for this agent.')
+          return { agents: agents.map(value => value.id === agent.id ? { ...value, entries: value.entries.map(value => value.id === entry.id ? { ...value, report } : value) } : value), result: entry.id }
+        })
+        let delivered = false
+        try {
+          await ctx.subagents.sendMessage(root.agent, root.id as Agent['id'], [{ type: 'text', text: reportText(report) }], { signal: exec.signal })
+          delivered = true
+        } catch {
+          // concludeTurn is carried only by successful tool results. Return a
+          // visible delivery error in that success value, with the saved report.
+        }
+        const state = turns.get(root.agent.session)
+        if (state !== undefined) state.concluded = true
+        exec.concludeTurn()
+        return { entryId, saved: true, delivered, ...(delivered ? {} : { error: 'Report saved, but delivery to the Leader failed. Your turn is ending.' }) }
+      },
+    }))
+    return
+  }
+
+  ctx.on('tools/execute', async (exec, next) => {
+    if (exec.name !== 'send_message' || exec.agent === undefined) return next()
+    const root = caller(exec)
+    const args = exec.arguments as { agent_id?: unknown; message?: unknown }
+    const target = args.agent_id
+    const message = args.message
+    if (typeof target !== 'string' || typeof message !== 'string') return next()
+    await ctx.symphonaiBoard.assertOwner(root.id, target, exec.signal)
+    if (ctx.agents.get(target as Agent['id'])?.status !== 'running') throw new Error('Call agent with agent_id and a spec to give work to an idle agent.')
+    const note = { id: randomUUID(), text: message }
+    const entryId = await ctx.symphonaiBoard.store.mutate(root.id, agents => {
+      const agent = agents.find(value => value.id === target)
+      const entry = latestSpec(agent?.entries ?? [])
+      if (agent === undefined || entry === undefined) throw new Error('No spec exists for this note. Call agent with agent_id and a spec.')
+      return { agents: agents.map(value => value.id === target ? { ...value, entries: value.entries.map(value => value.id === entry.id ? { ...value, notes: [...value.notes ?? [], note] } : value) } : value), result: entry.id }
+    })
+    const failed = () => revise(root.id, target, entryId, entry => ({ ...entry, notes: entry.notes?.map(value => value.id === note.id ? { ...value, error: 'Note delivery failed.' } : value) }))
+    try {
+      const result = await next()
+      if (result.isError) await failed()
+      return result
+    } catch (error) { await failed(); throw error }
+  })
+
+  const definition = defineTool({
+    name: 'agent', description: 'Give a self-contained spec to an implementer. Set agent_id for follow-up work; otherwise the system picks the longest-idle agent or starts one within the team limit.',
+    parameters: { description: { ...field(true), description: 'Display description, at most 200 characters.' }, goal: field(true), scope: field(true), acceptance_criteria: field(true), context: field(), contract: field(), validation: field(), cwd: field(), agent_id: field() },
+    output: { ...output, render: (_args, value) => { const delivered = value as { subagentId: string; isNew: boolean }; return [{ type: 'text', text: `Spec delivered to agent ${delivered.subagentId} (${delivered.isNew ? 'new agent' : 'existing agent'}).` }] } },
+    isConcurrencySafe: () => true,
+    async execute(args, exec) {
+      const root = caller(exec)
+      const spec = specSchema.parse(args)
+      exec.signal.throwIfAborted()
+      const routing = ctx.get('symphonaiRouting') as { get(exec: Pick<ToolRunContext, 'agent' | 'token'>): { id: Agent['id']; isNew: boolean } }
+      const { id: childId, isNew } = routing.get(exec)
+      if (!isNew && ctx.agents.get(childId)?.status === 'running') throw new Error(`Agent ${childId} is busy. Wait for it to finish.`)
+      const entry: Entry = { id: randomUUID(), spec }
+      await ctx.symphonaiBoard.store.mutate(root.id, agents => {
+        const prior = agents.find(agent => agent.id === childId)
+        return { agents: prior === undefined ? [...agents, { id: childId, label: spec.description, entries: [entry] }]
+          : agents.map(agent => agent.id === childId ? { ...agent, entries: [...agent.entries, entry] } : agent), result: undefined }
+      })
+      try {
+        if (!isNew) {
+          await ctx.subagents.sendMessage(root.agent, childId, [{ type: 'text', text: prompt(spec, true) }], { signal: exec.signal })
+          return { kind: 'activation', subagentId: childId, isNew: false }
+        }
+        const maxDepth = ctx.subagents.resolveMaxDepth(undefined)
+        const started = await ctx.subagents.startActivation({
+          provider: 'spawn', childId, label: spec.description,
+          request: { prompt: [{ type: 'text', text: prompt(spec) }], parent: root.agent, agentPreset: 'implementer', ...(maxDepth === undefined ? {} : { maxDepth }), ...(spec.cwd === undefined ? {} : { cwd: spec.cwd }) },
+          signal: exec.signal, delivery: 'parent',
+        })
+        void started.result.then(async result => {
+          const text = result.output.filter(block => block.type === 'text').map(block => block.text).join('\n').slice(0, 20000)
+          await revise(root.id, childId, entry.id, value => ({ ...value, stop_reason: result.stopReason, ...(text ? { unformatted: text } : {}) }))
+        }, async () => { await revise(root.id, childId, entry.id, value => ({ ...value, error: 'Agent activation failed.' })) })
+          .catch(() => { ctx.logger.warn('Could not save the agent completion fallback.') })
+        return { kind: 'activation', subagentId: started.childId, isNew: true }
+      } catch (error) {
+        await revise(root.id, childId, entry.id, value => ({ ...value, error: 'Spec delivery failed.' }))
+        throw error
+      }
+    },
+  })
+  let dispose: (() => void) | undefined
+  const mount = () => { if (dispose === undefined) dispose = ctx.effect(() => ctx.tools.register(definition)) }
+  ctx.on('subagent/provider-added', provider => { if (provider.name === 'spawn') mount() })
+  ctx.on('subagent/provider-removed', provider => { if (provider === 'spawn') { dispose?.(); dispose = undefined } })
+  if (ctx.subagents.getProvider('spawn') !== undefined) mount()
+  else ctx.logger.info('subagent provider "spawn" not registered yet; the "agent" tool will register when it appears')
+}

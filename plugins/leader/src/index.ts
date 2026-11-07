@@ -2,6 +2,14 @@ import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 import type { ToolExecution } from '@deepseek-ai/dsh-tools'
 
+declare module '@deepseek-ai/cordis' {
+  interface Context {
+    symphonaiRouting: {
+      get(exec: Pick<ToolExecution, 'agent' | 'token'>): { id: NonNullable<ToolExecution['agent']>['id']; isNew: boolean }
+    }
+  }
+}
+
 export const name = 'symphonai-leader'
 export const inject = ['tools', 'agentPresets', 'agents', 'shell', 'sandbox', 'subagents']
 
@@ -54,74 +62,68 @@ export function apply(ctx: Context, config: Config = {}): void {
     readonly mode?: string
     readonly label?: string
   }
-  type ReuseState = {
-    response: object
-    idleReason?: string | null
-    refusal?: { response: object; reason: string }
-  }
-  type Reservation = { id?: Child['id']; label: string; callId: string; release?: () => void }
-  type TeamState = {
-    pending: Map<ToolExecution['token'], Reservation>
-    tail: Promise<void>
-  }
-  const reuse = new WeakMap<Session, ReuseState>()
+  type Reservation = { id: Child['id']; isNew: boolean; seenRunning: boolean; delivered: boolean; release?: () => void }
+  type TeamState = { pending: Map<ToolExecution['token'], Reservation>; tail: Promise<void> }
   const teams = new WeakMap<Session, TeamState>()
-
-  ctx.on('session/event', (session, event) => {
-    if (event.type === 'turn/start' || event.type === 'turn/end') {
-      reuse.delete(session)
-    } else if (event.type === 'step/start') {
-      const state = reuse.get(session)
-      if (state !== undefined) {
-        state.response = event
-        state.idleReason = undefined
-      }
-    }
+  const claims = new Map<Child['id'], Reservation>()
+  const idleSince = new Map<Child['id'], number>()
+  const running = new Set<Child['id']>()
+  const forget = (team: TeamState, token: ToolExecution['token'], reservation: Reservation) => {
+    team.pending.delete(token)
+    if (claims.get(reservation.id) === reservation) claims.delete(reservation.id)
+  }
+  ctx.provide('symphonaiRouting', {
+    get(exec) {
+      const chosen = exec.agent === undefined ? undefined : teams.get(exec.agent.session)?.pending.get(exec.token)
+      if (chosen === undefined) throw new Error('No Leader routing reservation exists for this spec.')
+      return { id: chosen.id, isNew: chosen.isNew }
+    },
+  })
+  ctx.on('agent/status', ({ agent, status }) => {
+    if (status === 'running') {
+      running.add(agent.id)
+      const claim = claims.get(agent.id)
+      if (claim !== undefined) claim.seenRunning = true
+    } else if (running.delete(agent.id)) idleSince.set(agent.id, Date.now())
   })
   ctx.on('agent/disposed', ({ agent }) => {
-    reuse.delete(agent.session)
-    for (const reservation of teams.get(agent.session)?.pending.values() ?? []) reservation.release?.()
+    for (const [token, reservation] of teams.get(agent.session)?.pending ?? []) {
+      reservation.release?.()
+      forget(teams.get(agent.session)!, token, reservation)
+    }
     teams.delete(agent.session)
+    running.delete(agent.id)
+    idleSince.delete(agent.id)
   })
 
-  // Observe the final outcome, including denials by later policies/guards and
-  // errors before the body starts. Successful starts bridge catalog visibility.
   ctx.on('tools/result', (exec, result) => {
     if (exec.agent === undefined) return
-    const pending = teams.get(exec.agent.session)?.pending
-    const reservation = pending?.get(exec.token)
-    if (reservation === undefined) return
+    const team = teams.get(exec.agent.session)
+    const reservation = team?.pending.get(exec.token)
+    if (team === undefined || reservation === undefined) return
     reservation.release?.()
     reservation.release = undefined
-    if (result.isError) {
-      // A later policy can reject a result after a child actually started.
-      // Keep an already returned identity until the catalog accounts for it.
-      if (reservation.id === undefined) pending?.delete(exec.token)
-    } else {
-      const value = result.value
-      if (value !== null && typeof value === 'object' && !Array.isArray(value)
-        && typeof value.subagentId === 'string') {
-        reservation.id = value.subagentId as Child['id']
-      } else if (reservation.id === undefined) {
-        pending?.delete(exec.token)
-      }
-    }
+    if (result.isError && !reservation.delivered && !reservation.seenRunning) forget(team, exec.token, reservation)
   })
-
-  // Release admission after the start body settles, rather than waiting for
-  // ordered tools/result commits (which would deadlock a parallel batch's
-  // preparation). Record the child id before another catalog read can run.
+  // Keep admission serialized through delivery, but never through the child's
+  // work or the ordered batch result commits. Successful claims bridge the
+  // delay before the target becomes running (and before new catalog rows).
   ctx.on('tools/execute', async (exec, next) => {
-    const reservation = exec.agent === undefined ? undefined
-      : teams.get(exec.agent.session)?.pending.get(exec.token)
+    const team = exec.agent === undefined ? undefined : teams.get(exec.agent.session)
+    const reservation = team?.pending.get(exec.token)
     try {
       const result = await next()
       const value = result.isError ? undefined : result.value
       if (reservation !== undefined && value !== null && typeof value === 'object'
         && !Array.isArray(value) && typeof value.subagentId === 'string') {
-        reservation.id = value.subagentId as Child['id']
+        if (value.subagentId !== reservation.id) throw new Error('Spec delivery disagreed with its routing reservation.')
+        reservation.delivered = true
       }
+      if (team !== undefined && reservation !== undefined && result.isError && !reservation.seenRunning && !reservation.delivered) forget(team, exec.token, reservation)
       return result
+    } catch (error) {
+      if (team !== undefined && reservation !== undefined && !reservation.seenRunning && !reservation.delivered) forget(team, exec.token, reservation)
+      throw error
     } finally {
       reservation?.release?.()
       if (reservation !== undefined) reservation.release = undefined
@@ -132,86 +134,66 @@ export function apply(ctx: Context, config: Config = {}): void {
     const agent = exec.agent
     if (exec.name !== 'agent' || agent === undefined
       || ctx.agentPresets.composedPreset(agent.ctx) !== 'leader') return next()
-
-    let state = reuse.get(agent.session)
-    if (state === undefined) {
-      state = { response: {} }
-      reuse.set(agent.session, state)
-    }
     let team = teams.get(agent.session)
     if (team === undefined) {
       team = { pending: new Map(), tail: Promise.resolve() }
       teams.set(agent.session, team)
     }
-    // Serialize admission through the start body, not the child's work. This
-    // avoids counting a newly cataloged child and its unidentified start twice.
     const previous = team.tail
     let release!: () => void
     team.tail = new Promise<void>(resolve => { release = resolve })
     await previous
-    let reason: string | undefined
     let reserved = false
     try {
-      let children: readonly Child[] | undefined
-      try {
-        const subagents = ctx.get('subagents') as {
-          listChildren(id: Child['id'], signal: AbortSignal): Promise<readonly Child[]>
-        }
-        children = await subagents.listChildren(agent.id, exec.signal)
-      } catch {
-        // Catalog failure preserves 01bF2's fail-open behavior; Harness's
-        // capacity policy remains the backstop. No reservation is acquired.
+      exec.signal.throwIfAborted()
+      const subagents = ctx.get('subagents') as { listChildren(id: Child['id'], signal: AbortSignal): Promise<readonly Child[]> }
+      const roster = (await subagents.listChildren(agent.id, exec.signal)).filter(child => child.mode === 'continuable')
+      const known = new Set(roster.map(child => child.id))
+      for (const [token, claim] of team.pending) {
+        if (known.has(claim.id) && (claim.seenRunning || ctx.agents.get(claim.id)?.status === 'running')) forget(team, token, claim)
       }
-      if (children !== undefined) {
-        const roster = children.filter(child => child.mode === 'continuable')
-        const known = new Set(roster.map(child => child.id))
-        for (const [token, reservation] of team.pending) {
-          if (reservation.id !== undefined && known.has(reservation.id)) team.pending.delete(token)
-        }
-        const inactive = roster.filter(child => ctx.agents.get(child.id)?.status !== 'running')
-        if (roster.length + team.pending.size >= maxImplementers) {
-          const members = roster.map(child => `${child.id} (${JSON.stringify(child.label)}) [${ctx.agents.get(child.id)?.status === 'running' ? 'running' : 'inactive'}]`)
-          for (const reservation of team.pending.values()) {
-            members.push(`${reservation.id ?? `pending call ${reservation.callId}`} (${JSON.stringify(reservation.label)}) [starting]`)
+      const busy = (id: Child['id']) => ctx.agents.get(id)?.status === 'running' || claims.has(id)
+      const members = roster.map(child => `${child.id} (${JSON.stringify(child.label)}) [${busy(child.id) ? 'busy' : 'idle'}]`).join(', ') || 'none'
+      const args = fields(exec.arguments)
+      let id: Child['id'] | undefined
+      if (args.agent_id !== undefined) {
+        const target = roster.find(child => child.id === args.agent_id)
+        if (target === undefined) return { kind: 'deny', reason: `Unknown agent. Your agents: ${members}.` }
+        if (busy(target.id)) return { kind: 'deny', reason: `Agent ${target.id} is busy. Wait for it to finish.` }
+        id = target.id
+      } else {
+        const idle = roster.filter(child => !busy(child.id))
+        // Restore idle ordering from public, read-only session history after a
+        // restart; subsequent live transitions update the process-local cache.
+        const query = ctx.get('sessionQuery') as { readSession(id: Child['id']): Promise<{ session: { createdAt: number }; events: readonly { type: string; time: number }[] }> }
+        await Promise.all(idle.map(async child => {
+          if (!idleSince.has(child.id)) {
+            const history = await query.readSession(child.id)
+            idleSince.set(child.id, history.events.findLast(event => event.type === 'turn/end')?.time ?? history.session.createdAt)
           }
-          reason = `Your team is full (maximum ${maxImplementers} implementers): ${members.join(', ')}. `
-            + (inactive.length > 0
-              ? 'Send this work to an inactive agent with send_message. For unrelated work, say plainly in the message that this is a new task, unrelated to its earlier work.'
-              : 'Wait: you will be told when an agent finishes, then send it this work with send_message.')
-        } else if (state.refusal?.response === state.response) {
-          reason = state.refusal.reason
-        } else if (state.refusal === undefined) {
-          // Preserve a response-wide reuse decision, while capacity is always
-          // rechecked per call. A later response may override reuse, never cap.
-          if (state.idleReason === undefined) state.idleReason = inactive.length === 0 ? null
-            : 'You have inactive agents: '
-              + inactive.map(child => `${child.id} (${JSON.stringify(child.label)})`).join(', ')
-              + '. Send follow-up work to one of these with send_message, or, if this work is unrelated to all of them, call agent again in a later response.'
-          if (state.idleReason !== null) {
-            reason = state.idleReason
-            state.refusal = { response: state.response, reason }
-          }
-        }
-        if (reason === undefined) {
-          const args = fields(exec.arguments)
-          team.pending.set(exec.token, {
-            label: typeof args.description === 'string' ? args.description : 'Implementer',
-            callId: exec.callId,
-            release,
-          })
-          reserved = true
-        }
+        }))
+        idle.sort((a, b) => idleSince.get(a.id)! - idleSince.get(b.id)! || a.id.localeCompare(b.id))
+        id = idle.find(child => !busy(child.id))?.id
       }
+      const isNew = id === undefined
+      if (isNew) {
+        const occupied = new Set([...known, ...[...team.pending.values()].filter(claim => claim.isNew).map(claim => claim.id)])
+        if (occupied.size >= maxImplementers) return { kind: 'deny', reason: `All ${maxImplementers} agents are busy or starting. Wait for one to finish, then call agent with the next spec.` }
+        id = `agent-${(globalThis as typeof globalThis & { crypto: { randomUUID(): string } }).crypto.randomUUID()}` as Child['id']
+      }
+      const reservation: Reservation = { id: id!, isNew, seenRunning: false, delivered: false, release }
+      team.pending.set(exec.token, reservation)
+      claims.set(reservation.id, reservation)
+      reserved = true
+      const decision = await next()
+      if (decision.kind === 'deny' || decision.kind === 'cancel') { release(); forget(team, exec.token, reservation) }
+      return decision
+    } catch (error) {
+      const reservation = team.pending.get(exec.token)
+      if (reservation !== undefined) { reservation.release?.(); forget(team, exec.token, reservation) }
+      throw error
     } finally {
       if (!reserved) release()
-    }
-    if (reason !== undefined) return { kind: 'deny', reason }
-    try {
-      return await next()
-    } catch (error) {
-      team.pending.get(exec.token)?.release?.()
-      team.pending.delete(exec.token)
-      throw error
     }
   })
   // The shell DTO carries the calling session, even for background jobs.

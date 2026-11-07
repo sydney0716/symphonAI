@@ -1,4 +1,4 @@
-import { copyFile, mkdir } from 'node:fs/promises'
+import { copyFile, mkdir, readdir, rm } from 'node:fs/promises'
 
 // Ship the plugin inside the bundle so neither profile links executable code
 // to the checkout or to the other profile's node_modules.
@@ -37,6 +37,12 @@ for (const output of Object.values(result.metafile.outputs)) {
 const factory = id => `window.__ModuleLoader__.load({id:${JSON.stringify(id)},factory:(require)=>{\nvar module={exports:{}};var exports=module.exports;\n${result.outputFiles[0].text}\nreturn module.exports;\n}});\n`
 await writeFile(new URL('../plugins/board/lib/client.js', import.meta.url), factory('@symphonai/board'))
 await writeFile(new URL('./lib/board.client.js', import.meta.url), factory('@symphonai/bundle'))
-await copyFile(new URL('../plugins/board/lib/index.js', import.meta.url), new URL('./lib/board.js', import.meta.url))
-await copyFile(new URL('../plugins/board/lib/index.d.ts', import.meta.url), new URL('./lib/board.d.ts', import.meta.url))
+await rm(new URL('./lib/board.js', import.meta.url), { force: true })
+await rm(new URL('./lib/board.d.ts', import.meta.url), { force: true })
+await rm(new URL('./lib/board/', import.meta.url), { recursive: true, force: true })
+await mkdir(new URL('./lib/board/', import.meta.url), { recursive: true })
+for (const file of await readdir(new URL('../plugins/board/lib/', import.meta.url))) {
+  if (file.startsWith('tasks.') || file === 'client.js' || !/\.(?:js|d\.ts)$/.test(file)) continue
+  await copyFile(new URL(`../plugins/board/lib/${file}`, import.meta.url), new URL(`./lib/board/${file}`, import.meta.url))
+}
 await copyFile(new URL('../plugins/board/lib/client/index.d.ts', import.meta.url), new URL('./lib/board.client.d.ts', import.meta.url))

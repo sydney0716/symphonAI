@@ -17,8 +17,12 @@
       "default": "./lib/board.client.js"
     },
     ".": {
-      "types": "./lib/board.d.ts",
-      "default": "./lib/board.js"
+      "types": "./lib/board/index.d.ts",
+      "default": "./lib/board/index.js"
+    },
+    "./work": {
+      "types": "./lib/board/tools.d.ts",
+      "default": "./lib/board/tools.js"
     }
   },
   "files": [
@@ -68,7 +72,9 @@
     "@deepseek-ai/dsh-tool-subagent-control": "0.2.2-rc.1",
     "@deepseek-ai/dsh-tool-todo": "0.2.2-rc.1",
     "@deepseek-ai/dsh-tool-web": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-tool-str-replace-editor": "0.2.2-rc.1"
+    "@deepseek-ai/dsh-tool-str-replace-editor": "0.2.2-rc.1",
+    "@deepseek-ai/dsh-home-paths": "0.2.2-rc.1",
+    "zod": "4.4.3"
   },
   "peerDependencies": {
     "@deepseek-ai/dsh-tools": "0.2.2-rc.1",

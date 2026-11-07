@@ -1,4 +1,6 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
+import type { BoardSnapshot, Entry } from '../work.js'
+import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ScopeStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
@@ -38,7 +40,7 @@ function useAgents({ sessionId, useSession, useSessions, useSessionStatus }: Ses
     .map(entry => ({
       id: entry.id,
       label: entry.label ?? entry.id,
-      running: (statuses.get(entry.id)?.running ?? summaries[entry.id]?.running) === true,
+      running: statuses.get(entry.id)?.running === true,
     }))
   return { root, agents, projection, sessionId }
 }
@@ -53,9 +55,58 @@ function AgentsAction(props: SessionProps & Actions) {
   </button>
 }
 
+function useWork(root: SessionId) {
+  const [snapshot, setSnapshot] = useState<BoardSnapshot>()
+  const [unavailable, setUnavailable] = useState(false)
+  useEffect(() => {
+    const controller = new AbortController()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    setSnapshot(undefined); setUnavailable(false)
+    const poll = async (): Promise<void> => {
+      try {
+        const url = new URL('symphonai/work', document.baseURI)
+        url.searchParams.set('session', root)
+        const response = await fetch(url, { credentials: 'same-origin', cache: 'no-store', signal: controller.signal })
+        if (!response.ok) throw new Error('Work route unavailable')
+        const value = await response.json() as BoardSnapshot
+        if (value.version !== 1 || !Array.isArray(value.agents)) throw new Error('Invalid work response')
+        if (!controller.signal.aborted) { setSnapshot(value); setUnavailable(false) }
+      } catch {
+        if (!controller.signal.aborted) setUnavailable(true)
+      } finally {
+        if (!controller.signal.aborted) timer = setTimeout(() => { void poll() }, 2000)
+      }
+    }
+    void poll()
+    return () => { controller.abort(); if (timer !== undefined) clearTimeout(timer) }
+  }, [root])
+  return { snapshot, unavailable }
+}
+
+const specSections = [['goal', 'Goal'], ['scope', 'Scope'], ['context', 'Context'], ['contract', 'Contract'], ['acceptance_criteria', 'Acceptance criteria'], ['validation', 'Validation']] as const
+const reportSections = [['summary', 'Summary'], ['validation', 'Validation'], ['acceptance_criteria', 'Acceptance criteria'], ['risks_and_notes', 'Risks and notes']] as const
+function WorkEntry({ entry, waiting }: { entry: Entry; waiting: boolean }) {
+  return <article className="symphonai-work-entry">
+    <h3>{entry.spec?.description ?? 'Follow-up'}</h3>
+    {entry.spec ? <>{specSections.map(([key, title]) => entry.spec?.[key] ? <section key={key}><h4>{title}</h4><p>{entry.spec[key]}</p></section> : null)}
+      {entry.spec.cwd ? <p>Directory: {entry.spec.cwd}</p> : null}</> : <p>{entry.follow_up}</p>}
+    {entry.notes?.length ? <section aria-label="Notes"><h4>Notes</h4>{entry.notes.map(note => <div key={note.id}><p>{note.text}</p>{note.error ? <p role="status">{note.error}</p> : null}</div>)}</section> : null}
+    {entry.stop_reason && entry.stop_reason !== 'completed' ? <p role="status">Agent stopped: {entry.stop_reason}</p> : null}
+    {entry.error ? <p role="status">{entry.error}</p> : null}
+    {entry.report ? <section aria-label="Report"><h3>Report</h3>
+      <h4>Summary</h4><p>{entry.report.summary}</p>
+      <h4>Changed files</h4>{entry.report.changed_files.length ? <ul>{entry.report.changed_files.map((file, index) => <li key={index}>{file}</li>)}</ul> : <p>None.</p>}
+      {reportSections.slice(1).map(([key, title]) => entry.report?.[key] ? <section key={key}><h4>{title}</h4><p>{entry.report[key]}</p></section> : null)}
+    </section> : entry.unformatted ? <section><h3>Unformatted report</h3><p>{entry.unformatted}</p></section>
+      : <p role="status">{waiting && !entry.error ? 'Waiting for report' : 'No report was submitted.'}</p>}
+  </article>
+}
+
 function AgentsPanel(props: ScopeStandardProps<'session'> & Actions) {
   const { root, agents, projection, sessionId } = useAgents(props)
   useEffect(() => props.retainLeader(root), [root, props.retainLeader])
+  const { snapshot, unavailable } = useWork(root)
+  const rows = [...agents, ...(snapshot?.agents.filter(saved => !agents.some(agent => agent.id === saved.id)).map(saved => ({ id: saved.id as SessionId, label: saved.label, running: false })) ?? [])]
   return <section className="symphonai-agents-panel" aria-label="Agents">
     <h2>Agents</h2>
     <div className="symphonai-agents-leader">
@@ -64,17 +115,21 @@ function AgentsPanel(props: ScopeStandardProps<'session'> & Actions) {
     </div>
     {projection?.state === 'error'
       ? <p role="status">Unable to load agents.</p>
-      : projection === undefined || (projection.state === 'loading' && agents.length === 0)
+      : projection === undefined || (projection.state === 'loading' && rows.length === 0)
         ? <p role="status">Loading agents…</p>
-        : agents.length === 0 ? <p>No agents yet.</p> : null}
+        : rows.length === 0 ? <p>No agents yet.</p> : null}
+    {unavailable ? <p role="status">Specs and reports are unavailable.</p> : snapshot?.error ? <p role="status">{snapshot.error}</p> : null}
     <ul>
-      {agents.map(agent => <li key={agent.id}>
-        <button type="button" className="symphonai-agents-row"
-          aria-current={agent.id === sessionId ? 'page' : undefined}
-          onClick={() => props.openAgent({ parentSessionId: root, childSessionId: agent.id, mode: 'continuable' })}>
-          <span className="symphonai-agents-label">{agent.label}</span>
-          <span className="symphonai-agents-status"><span aria-hidden="true">{agent.running ? '●' : '○'}</span> {agent.running ? 'Running' : 'Idle'}</span>
-        </button>
+      {rows.map(agent => <li key={agent.id}>
+        <details>
+          <summary className="symphonai-agents-row" aria-current={agent.id === sessionId ? 'page' : undefined}>
+            <span className="symphonai-agents-label">{agent.label}</span>
+            <span className="symphonai-agents-status">{agent.running ? '● Running' : '○ Idle'}</span>
+          </summary>
+          <button type="button" onClick={() => props.openAgent({ parentSessionId: root, childSessionId: agent.id, mode: 'continuable' })}>Open conversation</button>
+          {snapshot?.agents.find(saved => saved.id === agent.id)?.entries.map((entry, index, entries) => <WorkEntry key={entry.id} entry={entry} waiting={agent.running && index === entries.length - 1} />)}
+          {snapshot === undefined && !unavailable ? <p>Loading specs and reports…</p> : null}
+        </details>
       </li>)}
     </ul>
   </section>
@@ -92,6 +147,11 @@ const styles = `
 .symphonai-agents-row:hover,.symphonai-agents-row[aria-current]{background:color-mix(in srgb,currentColor 8%,transparent)}
 .symphonai-agents-label{overflow-wrap:anywhere;min-width:0;flex:1 1 110px}
 .symphonai-agents-status{white-space:nowrap}
+.symphonai-work-entry{padding:10px 0;border-bottom:1px solid color-mix(in srgb,currentColor 15%,transparent);overflow-wrap:anywhere}
+.symphonai-work-entry h3{font-size:14px;margin:12px 0 8px}
+.symphonai-work-entry h4{font-size:13px;margin:10px 0 4px}
+.symphonai-work-entry p{white-space:pre-wrap;font-size:13px;line-height:1.5;margin:4px 0}
+.symphonai-work-entry ul{list-style:disc;padding-left:18px}
 .symphonai-agents-action:focus-visible,.symphonai-agents-row:focus-visible{outline:2px solid currentColor;outline-offset:2px}
 `
 
@@ -108,7 +168,7 @@ export function apply(ctx: Context): void {
     openAgents: () => ctx.sidebarRight.openTab(KIND),
     openAgent: address => ctx.uiWorkspace.openSession(address),
     retainLeader: id => {
-      const reference = ctx.sessions.retain(id, { source: 'symphonaiAgents' })
+      const reference = (ctx.sessions as unknown as ISessions).retain(id, { source: 'symphonaiAgents' })
       return () => reference.release()
     },
   }

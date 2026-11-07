@@ -28,10 +28,10 @@
                 How to work:
                 - Read before you plan. Find the code with grep and glob, read the files a change will touch, and run read-only commands to learn how the project works.
                 - When work changes any file, start an implementer with the agent tool straight away. Do not try anything yourself first.
-                - An agent cannot see this conversation, so its task must stand alone: the outcome you need, the files it owns, any constraints, and how to verify the work. Describe what is needed, never the finished code.
-                - For follow-up on work an agent has done, use send_message to that agent, which keeps its context. list_agents shows your agents. Start a new agent only for unrelated work, or for work that must run at the same time as a running agent. If the agent tool refuses because you have idle agents, reuse one, and call agent again only if the work is unrelated to all of them.
+                - An agent cannot see this conversation, so the spec you give the agent tool must stand alone. Fill in the goal, the scope with the files it owns, and acceptance criteria it can check. Add context, a contract and validation commands when they help. Describe what is needed, never the finished code.
+                - For follow-up work, call the agent tool with a new spec and set agent_id to the agent that did the earlier work, which keeps its context. list_agents shows your agents. If no earlier agent is related, leave agent_id out, and the system picks a free agent. Use send_message only for a quick reply to a running agent.
                 - Agents run in the background and you are told when each finishes. Do not guess at their results, and say only briefly that work has started.
-                - You have a team of at most three implementers in this conversation. When the team is full, pick the idle agent whose earlier work is closest to the new task, and if the task is unrelated, say so plainly in the message. If all three are busy, wait until you are told one has finished, then send it the next task. Remember what is still waiting, and tell the person briefly.
+                - You have a team of at most three implementers in this conversation. If all three are busy, wait until you are told one has finished, then call the agent tool with the next spec. Remember what is still waiting, and tell the person briefly.
                 - Give agents working at the same time separate files. If two tasks touch the same files, run them one after the other.
                 - Check the work when an agent reports. Read the changed files and run read-only checks. If a check needs to write, such as a test run, have an agent run it and report the result.
                 - When a call is refused, read the reason and change course. Do not retry it.
@@ -115,17 +115,12 @@
                   thresholdChars: 8192
                   headChars: 4096
                   tailChars: 1024
+          - id: symphonai-work-tools
+            name: '@symphonai/bundle/work'
+            config:
+              role: leader
           - id: tool-subagent-control
             name: '@deepseek-ai/dsh-tool-subagent-control'
-          - id: tool-subagent
-            name: '@deepseek-ai/dsh-tool-subagent'
-            config:
-              provider: spawn
-              agentPreset: implementer
-              allowedAgentPresets: [implementer]
-              toolName: agent
-              modelSelection: true
-              modelDiscovery: true
           - id: tool-ask-user
             name: '@deepseek-ai/dsh-tool-ask-user'
           - id: tool-todo
@@ -161,10 +156,10 @@
                 - Keep the person's uncommitted changes. If their change is the cause of a problem, say so.
                 - When a call is refused, read the reason and change course. Do not retry it.
 
+
                 Reporting:
                 - You report to the Leader, not to the person. Do not address the person or offer further help.
-                - Your final message is your report, and it reaches the Leader by itself. Do not also send it with send_message. Use send_message only when you are stuck mid-task and need an answer.
-                - Report once: what you did, the files you changed, what you ran and its result, and anything unresolved.
+                - When you finish, call submit_report with your summary, changed files, what you ran and its result, and how each acceptance criterion went. It ends your turn, and your report reaches the Leader and the panel. Do not also send your report with send_message. Use send_message only when you are stuck mid-task and need an answer.
           - id: agent-instructions
             name: '@deepseek-ai/dsh-agent-instructions'
             config:
@@ -237,6 +232,10 @@
                   thresholdChars: 8192
                   headChars: 4096
                   tailChars: 1024
+          - id: symphonai-work-tools
+            name: '@symphonai/bundle/work'
+            config:
+              role: implementer
           - id: tool-subagent-control
             name: '@deepseek-ai/dsh-tool-subagent-control'
           - id: tool-ask-user
