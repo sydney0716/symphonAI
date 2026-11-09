@@ -43,10 +43,10 @@ export function reportText(report: Report): string {
 }
 
 /** Called only inside the store's serialized transaction; old entries stay id-less. */
-export function nextSpecId(agents: readonly WorkAgent[], follows?: string): string {
+export function nextSpecId(agents: readonly WorkAgent[], follows: string): string {
   const ids = agents.flatMap(agent => agent.entries.flatMap(entry => entry.spec_id ? [entry.spec_id] : []))
-  if (follows !== undefined && !ids.includes(follows)) throw new Error(`Unknown spec ${follows}. Spec ids: ${ids.join(', ') || 'none'}.`)
-  const base = follows?.split('F')[0]
+  if (follows !== 'new' && !ids.includes(follows)) throw new Error(`Unknown spec ${follows}. Use new or one of the spec ids: ${ids.join(', ') || 'none'}.`)
+  const base = follows === 'new' ? undefined : follows.split('F')[0]
   if (base) return `${base}F${1 + Math.max(0, ...ids.filter(id => id.startsWith(`${base}F`)).map(id => Number(id.split('F')[1])))}`
   return `S${1 + Math.max(0, ...ids.map(id => Number(id.slice(1).split('F')[0])))}`
 }

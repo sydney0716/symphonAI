@@ -127,8 +127,8 @@ const styles = `
 .symphonai-work-entry h4{font-size:13px;margin:10px 0 4px}
 .symphonai-work-entry p{white-space:pre-wrap;font-size:13px;line-height:1.5;margin:4px 0}
 .symphonai-work-entry ul{list-style:disc;padding-left:18px}
-.symphonai-status-strip{display:flex;align-items:center;gap:12px;white-space:nowrap;overflow:auto;padding:6px 0}
-.symphonai-status-strip button{display:inline-flex;align-items:center;gap:5px;border:0;background:transparent;color:inherit;font:inherit;font-size:12px;padding:3px;cursor:pointer}
+.symphonai-status-strip{box-sizing:border-box;flex:none;display:flex;align-items:center;gap:12px;width:calc(100% - var(--dsh-composer-side-clearance) - var(--dsh-composer-side-clearance) - var(--dsh-composer-dock-inset) - var(--dsh-composer-dock-inset));max-width:calc(var(--dsh-composer-card-max-width) - var(--dsh-composer-dock-inset) - var(--dsh-composer-dock-inset));margin:0 auto;padding:6px var(--dsh-composer-dock-inset);white-space:nowrap;overflow-x:auto;overflow-y:hidden}
+.symphonai-status-strip button{flex-shrink:0;display:inline-flex;align-items:center;gap:5px;border:0;background:transparent;color:inherit;font:inherit;font-size:12px;padding:3px;cursor:pointer}
 .symphonai-show-activity{margin-left:auto}
 .symphonai-status-spinner{display:inline-flex;animation:symphonai-status-spin 1s linear infinite}
 @keyframes symphonai-status-spin{to{transform:rotate(360deg)}}

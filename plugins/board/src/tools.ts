@@ -107,8 +107,8 @@ export function apply(ctx: Context, config: Config): void {
   })
 
   const definition = defineTool({
-    name: 'agent', description: 'Give a self-contained spec to an implementer. Set follows to the earlier spec id for follow-up work; otherwise the system picks the longest-idle agent or starts one within the team limit.',
-    parameters: { description: { ...field(true), description: 'Display description, at most 200 characters.' }, goal: field(true), scope: field(true), acceptance_criteria: field(true), context: field(), contract: field(), validation: field(), cwd: field(), agent_id: field(), follows: { ...field(), description: 'Earlier spec id for follow-up work, for example S2 or S2F1. The same agent receives it.' } },
+    name: 'agent', description: 'Give a self-contained spec to an implementer. Every call must set follows to an earlier spec id or exactly new; for new work, the system picks the longest-idle agent or starts one within the team limit.',
+    parameters: { description: { ...field(true), description: 'Display description, at most 200 characters.' }, goal: field(true), scope: field(true), acceptance_criteria: field(true), context: field(), contract: field(), validation: field(), cwd: field(), agent_id: field(), follows: { type: 'string', required: true, description: 'The spec id this work continues, such as S2, including fixes and retries of that spec. Use new only for work that does not continue an earlier spec.' } },
     output: { ...output, presentationMeta: (_args, value) => ({ symphonaiSpec: value }), render: (_args, value) => { const delivered = value as { subagentId: string; isNew: boolean; specId: string; label: string }; return [{ type: 'text', text: `Spec ${delivered.specId} delivered to ${delivered.label} (${delivered.isNew ? 'new agent' : 'existing agent'}).` }] } },
     isConcurrencySafe: () => true,
     async execute(args, exec) {
@@ -121,7 +121,7 @@ export function apply(ctx: Context, config: Config): void {
       const entry: Entry = { id: randomUUID(), spec }
       const { label, specId } = await ctx.symphonaiBoard.store.mutate(root.id, agents => {
         const specId = nextSpecId(agents, args.follows)
-        const savedEntry: Entry = { ...entry, spec_id: specId, ...(args.follows === undefined ? {} : { follows: args.follows }) }
+        const savedEntry: Entry = { ...entry, spec_id: specId, ...(args.follows === 'new' ? {} : { follows: args.follows }) }
         const prior = agents.find(agent => agent.id === childId)
         const used = new Set(agents.filter(agent => agent.entries.some(entry => entry.error === undefined)).map(agent => agent.number ?? agents.indexOf(agent) + 1))
         const number = prior?.number ?? (prior === undefined ? [1, 2, 3].find(number => !used.has(number)) : agents.indexOf(prior) + 1)

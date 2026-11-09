@@ -157,14 +157,14 @@ export function apply(ctx: Context, config: Config = {}): void {
       const args = fields(exec.arguments)
       let id: Child['id'] | undefined
       let requested = args.agent_id
-      if (args.follows !== undefined) {
+      if (args.follows !== 'new') {
         const board = ctx.get('symphonaiBoard') as { store: { read(id: string): Promise<{ agents: readonly { id: string; entries: readonly { spec_id?: string }[] }[] }> } } | undefined
         if (board === undefined) return { kind: 'deny', reason: 'The spec store is unavailable; the follow-up cannot be routed.' }
         const saved = await board.store.read(agent.id)
-        const owner = saved.agents.find(owner => owner.entries.some(entry => entry.spec_id === args.follows))
+        const owner = typeof args.follows === 'string' ? saved.agents.find(owner => owner.entries.some(entry => entry.spec_id === args.follows)) : undefined
         if (owner === undefined) {
           const ids = saved.agents.flatMap(owner => owner.entries.flatMap(entry => entry.spec_id ? [entry.spec_id] : []))
-          return { kind: 'deny', reason: `Unknown spec ${String(args.follows)}. Spec ids: ${ids.join(', ') || 'none'}.` }
+          return { kind: 'deny', reason: `Unknown spec ${String(args.follows)}. Use new or one of the spec ids: ${ids.join(', ') || 'none'}.` }
         }
         if (requested !== undefined && requested !== owner.id) return { kind: 'deny', reason: `Spec ${String(args.follows)} belongs to agent ${owner.id}; agent_id must name the same agent.` }
         requested = owner.id
@@ -172,7 +172,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       if (requested !== undefined) {
         const target = roster.find(child => child.id === requested)
         if (target === undefined) return { kind: 'deny', reason: `Unknown or unavailable agent. Your agents: ${members}.` }
-        if (busy(target.id)) return { kind: 'deny', reason: args.follows !== undefined
+        if (busy(target.id)) return { kind: 'deny', reason: args.follows !== 'new'
           ? `Agent ${target.id}, the owner of ${String(args.follows)}, is busy. Wait for it to finish, then send the follow-up with follows set to ${String(args.follows)}.`
           : `Agent ${target.id} is busy. Wait for it to finish.` }
         id = target.id
