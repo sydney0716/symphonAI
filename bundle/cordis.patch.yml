@@ -159,7 +159,7 @@
 
                 Reporting:
                 - You report to the Leader, not to the person. Do not address the person or offer further help.
-                - When you finish, call submit_report with your summary, changed files, what you ran and its result, and how each acceptance criterion went. It ends your turn, and your report reaches the Leader and the panel. Do not also send your report with send_message. Use send_message only when you are stuck mid-task and need an answer.
+                - When you finish, call submit_report with your outcome, summary, changed files, what you ran and its result, and how each acceptance criterion went. Set outcome to failed if the work is not done or a criterion is not met. It ends your turn, and your report reaches the Leader and the panel. Do not also send your report with send_message. Use send_message only when you are stuck mid-task and need an answer.
           - id: agent-instructions
             name: '@deepseek-ai/dsh-agent-instructions'
             config:

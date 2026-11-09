@@ -1,4 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect } from 'react'
+import { useWork } from './use-work.js'
+import { agentName } from './presentation.js'
+import { registerChat } from './chat.js'
 import type { BoardSnapshot, Entry } from '../work.js'
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { Context } from '@deepseek-ai/cordis'
@@ -20,7 +23,7 @@ declare module '@deepseek-ai/dsh-api-session-controller/client' {
 }
 
 type SessionProps = ScopeStandardProps<'session'>
-interface Actions {
+export interface Actions {
   openAgents(): void
   openAgent(address: SubagentAddress): void
   retainLeader(id: SessionId): () => void
@@ -55,34 +58,6 @@ function AgentsAction(props: SessionProps & Actions) {
   </button>
 }
 
-function useWork(root: SessionId) {
-  const [snapshot, setSnapshot] = useState<BoardSnapshot>()
-  const [unavailable, setUnavailable] = useState(false)
-  useEffect(() => {
-    const controller = new AbortController()
-    let timer: ReturnType<typeof setTimeout> | undefined
-    setSnapshot(undefined); setUnavailable(false)
-    const poll = async (): Promise<void> => {
-      try {
-        const url = new URL('symphonai/work', document.baseURI)
-        url.searchParams.set('session', root)
-        const response = await fetch(url, { credentials: 'same-origin', cache: 'no-store', signal: controller.signal })
-        if (!response.ok) throw new Error('Work route unavailable')
-        const value = await response.json() as BoardSnapshot
-        if (value.version !== 1 || !Array.isArray(value.agents)) throw new Error('Invalid work response')
-        if (!controller.signal.aborted) { setSnapshot(value); setUnavailable(false) }
-      } catch {
-        if (!controller.signal.aborted) setUnavailable(true)
-      } finally {
-        if (!controller.signal.aborted) timer = setTimeout(() => { void poll() }, 2000)
-      }
-    }
-    void poll()
-    return () => { controller.abort(); if (timer !== undefined) clearTimeout(timer) }
-  }, [root])
-  return { snapshot, unavailable }
-}
-
 const specSections = [['goal', 'Goal'], ['scope', 'Scope'], ['context', 'Context'], ['contract', 'Contract'], ['acceptance_criteria', 'Acceptance criteria'], ['validation', 'Validation']] as const
 const reportSections = [['summary', 'Summary'], ['validation', 'Validation'], ['acceptance_criteria', 'Acceptance criteria'], ['risks_and_notes', 'Risks and notes']] as const
 function WorkEntry({ entry, waiting }: { entry: Entry; waiting: boolean }) {
@@ -93,7 +68,7 @@ function WorkEntry({ entry, waiting }: { entry: Entry; waiting: boolean }) {
     {entry.notes?.length ? <section aria-label="Notes"><h4>Notes</h4>{entry.notes.map(note => <div key={note.id}><p>{note.text}</p>{note.error ? <p role="status">{note.error}</p> : null}</div>)}</section> : null}
     {entry.stop_reason && entry.stop_reason !== 'completed' ? <p role="status">Agent stopped: {entry.stop_reason}</p> : null}
     {entry.error ? <p role="status">{entry.error}</p> : null}
-    {entry.report ? <section aria-label="Report"><h3>Report</h3>
+    {entry.report ? <section aria-label="Report"><h3>Report</h3><h4>Outcome</h4><p>{entry.report.outcome ?? 'completed'}</p>
       <h4>Summary</h4><p>{entry.report.summary}</p>
       <h4>Changed files</h4>{entry.report.changed_files.length ? <ul>{entry.report.changed_files.map((file, index) => <li key={index}>{file}</li>)}</ul> : <p>None.</p>}
       {reportSections.slice(1).map(([key, title]) => entry.report?.[key] ? <section key={key}><h4>{title}</h4><p>{entry.report[key]}</p></section> : null)}
@@ -123,7 +98,7 @@ function AgentsPanel(props: ScopeStandardProps<'session'> & Actions) {
       {rows.map(agent => <li key={agent.id}>
         <details>
           <summary className="symphonai-agents-row" aria-current={agent.id === sessionId ? 'page' : undefined}>
-            <span className="symphonai-agents-label">{agent.label}</span>
+            <span className="symphonai-agents-label">{(() => { const saved = snapshot?.agents.find(value => value.id === agent.id); return saved ? `${agentName(saved, snapshot!.agents.indexOf(saved))} · ${saved.entries.findLast(entry => entry.spec)?.spec?.description ?? ''}` : `Implementer ${rows.indexOf(agent) + 1}` })()}</span>
             <span className="symphonai-agents-status">{agent.running ? '● Running' : '○ Idle'}</span>
           </summary>
           <button type="button" onClick={() => props.openAgent({ parentSessionId: root, childSessionId: agent.id, mode: 'continuable' })}>Open conversation</button>
@@ -152,10 +127,14 @@ const styles = `
 .symphonai-work-entry h4{font-size:13px;margin:10px 0 4px}
 .symphonai-work-entry p{white-space:pre-wrap;font-size:13px;line-height:1.5;margin:4px 0}
 .symphonai-work-entry ul{list-style:disc;padding-left:18px}
-.symphonai-agents-action:focus-visible,.symphonai-agents-row:focus-visible{outline:2px solid currentColor;outline-offset:2px}
+.symphonai-spec-row{display:flex;align-items:center;gap:8px;border:0;background:transparent;color:inherit;font:inherit;text-align:left;padding:7px 0;cursor:pointer;overflow-wrap:anywhere}
+.symphonai-spec-spinner{display:inline-flex;animation:symphonai-spec-spin 1s linear infinite}
+@keyframes symphonai-spec-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.symphonai-spec-spinner{animation:none}}
+.symphonai-spec-row:focus-visible,.symphonai-agents-action:focus-visible,.symphonai-agents-row:focus-visible{outline:2px solid currentColor;outline-offset:2px}
 `
 
-export const inject = ['slots', 'sessions', 'sidebarRight', 'sidebarRightTabs', 'uiWorkspace']
+export const inject = ['uiConversation', 'slots', 'sessions', 'sidebarRight', 'sidebarRightTabs', 'uiWorkspace']
 export function apply(ctx: Context): void {
   ctx.effect(() => {
     const style = document.createElement('style')
@@ -172,6 +151,7 @@ export function apply(ctx: Context): void {
       return () => reference.release()
     },
   }
+  registerChat(ctx, actions)
   ctx.effect(() => ctx.sidebarRightTabs.register({
     id: ID, kind: KIND, title: () => 'Agents',
     guide: [{ id: 'agents', order: 10, title: () => 'Agents', description: () => 'Leader and agents in this conversation' }],

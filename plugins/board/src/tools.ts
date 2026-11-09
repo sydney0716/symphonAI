@@ -55,7 +55,7 @@ export function apply(ctx: Context, config: Config): void {
     })
     ctx.tools.register(defineTool({
       name: 'submit_report', description: 'Save your report for the latest spec, deliver it to the Leader, and end your turn.',
-      parameters: { summary: field(true), changed_files: { type: 'array', required: true, items: { type: 'string' } }, validation: field(true), acceptance_criteria: field(true), risks_and_notes: field() }, output,
+      parameters: { outcome: { type: 'string', required: true, enum: ['completed', 'failed'] }, summary: field(true), changed_files: { type: 'array', required: true, items: { type: 'string' } }, validation: field(true), acceptance_criteria: field(true), risks_and_notes: field() }, output,
       async execute(args, exec) {
         const root = caller(exec)
         const report = reportSchema.parse(args)
@@ -109,7 +109,7 @@ export function apply(ctx: Context, config: Config): void {
   const definition = defineTool({
     name: 'agent', description: 'Give a self-contained spec to an implementer. Set agent_id for follow-up work; otherwise the system picks the longest-idle agent or starts one within the team limit.',
     parameters: { description: { ...field(true), description: 'Display description, at most 200 characters.' }, goal: field(true), scope: field(true), acceptance_criteria: field(true), context: field(), contract: field(), validation: field(), cwd: field(), agent_id: field() },
-    output: { ...output, render: (_args, value) => { const delivered = value as { subagentId: string; isNew: boolean }; return [{ type: 'text', text: `Spec delivered to agent ${delivered.subagentId} (${delivered.isNew ? 'new agent' : 'existing agent'}).` }] } },
+    output: { ...output, presentationMeta: (_args, value) => ({ symphonaiSpec: value }), render: (_args, value) => { const delivered = value as { subagentId: string; isNew: boolean }; return [{ type: 'text', text: `Spec delivered to agent ${delivered.subagentId} (${delivered.isNew ? 'new agent' : 'existing agent'}).` }] } },
     isConcurrencySafe: () => true,
     async execute(args, exec) {
       const root = caller(exec)
@@ -119,19 +119,23 @@ export function apply(ctx: Context, config: Config): void {
       const { id: childId, isNew } = routing.get(exec)
       if (!isNew && ctx.agents.get(childId)?.status === 'running') throw new Error(`Agent ${childId} is busy. Wait for it to finish.`)
       const entry: Entry = { id: randomUUID(), spec }
-      await ctx.symphonaiBoard.store.mutate(root.id, agents => {
+      const label = await ctx.symphonaiBoard.store.mutate(root.id, agents => {
         const prior = agents.find(agent => agent.id === childId)
-        return { agents: prior === undefined ? [...agents, { id: childId, label: spec.description, entries: [entry] }]
-          : agents.map(agent => agent.id === childId ? { ...agent, entries: [...agent.entries, entry] } : agent), result: undefined }
+        const used = new Set(agents.filter(agent => agent.entries.some(entry => entry.error === undefined)).map(agent => agent.number ?? agents.indexOf(agent) + 1))
+        const number = prior?.number ?? (prior === undefined ? [1, 2, 3].find(number => !used.has(number)) : agents.indexOf(prior) + 1)
+        if (number === undefined) throw new Error('No implementer number is available.')
+        const label = `Implementer ${number}`
+        return { agents: prior === undefined ? [...agents, { id: childId, label, number, entries: [entry] }]
+          : agents.map(agent => agent.id === childId ? { ...agent, entries: [...agent.entries, entry] } : agent), result: label }
       })
       try {
         if (!isNew) {
           await ctx.subagents.sendMessage(root.agent, childId, [{ type: 'text', text: prompt(spec, true) }], { signal: exec.signal })
-          return { kind: 'activation', subagentId: childId, isNew: false }
+          return { kind: 'activation', subagentId: childId, isNew: false, entryId: entry.id, label, description: spec.description }
         }
         const maxDepth = ctx.subagents.resolveMaxDepth(undefined)
         const started = await ctx.subagents.startActivation({
-          provider: 'spawn', childId, label: spec.description,
+          provider: 'spawn', childId, label,
           request: { prompt: [{ type: 'text', text: prompt(spec) }], parent: root.agent, agentPreset: 'implementer', ...(maxDepth === undefined ? {} : { maxDepth }), ...(spec.cwd === undefined ? {} : { cwd: spec.cwd }) },
           signal: exec.signal, delivery: 'parent',
         })
@@ -140,7 +144,7 @@ export function apply(ctx: Context, config: Config): void {
           await revise(root.id, childId, entry.id, value => ({ ...value, stop_reason: result.stopReason, ...(text ? { unformatted: text } : {}) }))
         }, async () => { await revise(root.id, childId, entry.id, value => ({ ...value, error: 'Agent activation failed.' })) })
           .catch(() => { ctx.logger.warn('Could not save the agent completion fallback.') })
-        return { kind: 'activation', subagentId: started.childId, isNew: true }
+        return { kind: 'activation', subagentId: started.childId, isNew: true, entryId: entry.id, label, description: spec.description }
       } catch (error) {
         await revise(root.id, childId, entry.id, value => ({ ...value, error: 'Spec delivery failed.' }))
         throw error
