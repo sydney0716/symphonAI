@@ -62,7 +62,7 @@ const specSections = [['goal', 'Goal'], ['scope', 'Scope'], ['context', 'Context
 const reportSections = [['summary', 'Summary'], ['validation', 'Validation'], ['acceptance_criteria', 'Acceptance criteria'], ['risks_and_notes', 'Risks and notes']] as const
 function WorkEntry({ entry, waiting }: { entry: Entry; waiting: boolean }) {
   return <article className="symphonai-work-entry">
-    <h3>{entry.spec?.description ?? 'Follow-up'}</h3>
+    <h3>{entry.spec_id ? `${entry.spec_id} · ` : ''}{entry.spec?.description ?? 'Follow-up'}</h3>
     {entry.spec ? <>{specSections.map(([key, title]) => entry.spec?.[key] ? <section key={key}><h4>{title}</h4><p>{entry.spec[key]}</p></section> : null)}
       {entry.spec.cwd ? <p>Directory: {entry.spec.cwd}</p> : null}</> : <p>{entry.follow_up}</p>}
     {entry.notes?.length ? <section aria-label="Notes"><h4>Notes</h4>{entry.notes.map(note => <div key={note.id}><p>{note.text}</p>{note.error ? <p role="status">{note.error}</p> : null}</div>)}</section> : null}
@@ -127,11 +127,13 @@ const styles = `
 .symphonai-work-entry h4{font-size:13px;margin:10px 0 4px}
 .symphonai-work-entry p{white-space:pre-wrap;font-size:13px;line-height:1.5;margin:4px 0}
 .symphonai-work-entry ul{list-style:disc;padding-left:18px}
-.symphonai-spec-row{display:flex;align-items:center;gap:8px;border:0;background:transparent;color:inherit;font:inherit;text-align:left;padding:7px 0;cursor:pointer;overflow-wrap:anywhere}
-.symphonai-spec-spinner{display:inline-flex;animation:symphonai-spec-spin 1s linear infinite}
-@keyframes symphonai-spec-spin{to{transform:rotate(360deg)}}
-@media(prefers-reduced-motion:reduce){.symphonai-spec-spinner{animation:none}}
-.symphonai-spec-row:focus-visible,.symphonai-agents-action:focus-visible,.symphonai-agents-row:focus-visible{outline:2px solid currentColor;outline-offset:2px}
+.symphonai-status-strip{display:flex;align-items:center;gap:12px;white-space:nowrap;overflow:auto;padding:6px 0}
+.symphonai-status-strip button{display:inline-flex;align-items:center;gap:5px;border:0;background:transparent;color:inherit;font:inherit;font-size:12px;padding:3px;cursor:pointer}
+.symphonai-show-activity{margin-left:auto}
+.symphonai-status-spinner{display:inline-flex;animation:symphonai-status-spin 1s linear infinite}
+@keyframes symphonai-status-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.symphonai-status-spinner{animation:none}}
+.symphonai-status-strip button:focus-visible,.symphonai-agents-action:focus-visible,.symphonai-agents-row:focus-visible{outline:2px solid currentColor;outline-offset:2px}
 `
 
 export const inject = ['uiConversation', 'slots', 'sessions', 'sidebarRight', 'sidebarRightTabs', 'uiWorkspace']

@@ -4,7 +4,7 @@ import { defineTool, type ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-llm/message'
 import type {} from './index.js'
-import { specSchema, reportSchema, prompt, reportText, type Entry } from './work.js'
+import { specSchema, reportSchema, prompt, reportText, nextSpecId, type Entry } from './work.js'
 
 declare module '@deepseek-ai/dsh-llm/message' {
   interface MessageSourceMap { 'symphonai-report-nudge': { kind: 'symphonai-report-nudge' } }
@@ -107,9 +107,9 @@ export function apply(ctx: Context, config: Config): void {
   })
 
   const definition = defineTool({
-    name: 'agent', description: 'Give a self-contained spec to an implementer. Set agent_id for follow-up work; otherwise the system picks the longest-idle agent or starts one within the team limit.',
-    parameters: { description: { ...field(true), description: 'Display description, at most 200 characters.' }, goal: field(true), scope: field(true), acceptance_criteria: field(true), context: field(), contract: field(), validation: field(), cwd: field(), agent_id: field() },
-    output: { ...output, presentationMeta: (_args, value) => ({ symphonaiSpec: value }), render: (_args, value) => { const delivered = value as { subagentId: string; isNew: boolean }; return [{ type: 'text', text: `Spec delivered to agent ${delivered.subagentId} (${delivered.isNew ? 'new agent' : 'existing agent'}).` }] } },
+    name: 'agent', description: 'Give a self-contained spec to an implementer. Set follows to the earlier spec id for follow-up work; otherwise the system picks the longest-idle agent or starts one within the team limit.',
+    parameters: { description: { ...field(true), description: 'Display description, at most 200 characters.' }, goal: field(true), scope: field(true), acceptance_criteria: field(true), context: field(), contract: field(), validation: field(), cwd: field(), agent_id: field(), follows: { ...field(), description: 'Earlier spec id for follow-up work, for example S2 or S2F1. The same agent receives it.' } },
+    output: { ...output, presentationMeta: (_args, value) => ({ symphonaiSpec: value }), render: (_args, value) => { const delivered = value as { subagentId: string; isNew: boolean; specId: string; label: string }; return [{ type: 'text', text: `Spec ${delivered.specId} delivered to ${delivered.label} (${delivered.isNew ? 'new agent' : 'existing agent'}).` }] } },
     isConcurrencySafe: () => true,
     async execute(args, exec) {
       const root = caller(exec)
@@ -119,19 +119,21 @@ export function apply(ctx: Context, config: Config): void {
       const { id: childId, isNew } = routing.get(exec)
       if (!isNew && ctx.agents.get(childId)?.status === 'running') throw new Error(`Agent ${childId} is busy. Wait for it to finish.`)
       const entry: Entry = { id: randomUUID(), spec }
-      const label = await ctx.symphonaiBoard.store.mutate(root.id, agents => {
+      const { label, specId } = await ctx.symphonaiBoard.store.mutate(root.id, agents => {
+        const specId = nextSpecId(agents, args.follows)
+        const savedEntry: Entry = { ...entry, spec_id: specId, ...(args.follows === undefined ? {} : { follows: args.follows }) }
         const prior = agents.find(agent => agent.id === childId)
         const used = new Set(agents.filter(agent => agent.entries.some(entry => entry.error === undefined)).map(agent => agent.number ?? agents.indexOf(agent) + 1))
         const number = prior?.number ?? (prior === undefined ? [1, 2, 3].find(number => !used.has(number)) : agents.indexOf(prior) + 1)
         if (number === undefined) throw new Error('No implementer number is available.')
         const label = `Implementer ${number}`
-        return { agents: prior === undefined ? [...agents, { id: childId, label, number, entries: [entry] }]
-          : agents.map(agent => agent.id === childId ? { ...agent, entries: [...agent.entries, entry] } : agent), result: label }
+        return { agents: prior === undefined ? [...agents, { id: childId, label, number, entries: [savedEntry] }]
+          : agents.map(agent => agent.id === childId ? { ...agent, entries: [...agent.entries, savedEntry] } : agent), result: { label, specId } }
       })
       try {
         if (!isNew) {
           await ctx.subagents.sendMessage(root.agent, childId, [{ type: 'text', text: prompt(spec, true) }], { signal: exec.signal })
-          return { kind: 'activation', subagentId: childId, isNew: false, entryId: entry.id, label, description: spec.description }
+          return { kind: 'activation', subagentId: childId, isNew: false, entryId: entry.id, specId, label, description: spec.description }
         }
         const maxDepth = ctx.subagents.resolveMaxDepth(undefined)
         const started = await ctx.subagents.startActivation({
@@ -144,7 +146,7 @@ export function apply(ctx: Context, config: Config): void {
           await revise(root.id, childId, entry.id, value => ({ ...value, stop_reason: result.stopReason, ...(text ? { unformatted: text } : {}) }))
         }, async () => { await revise(root.id, childId, entry.id, value => ({ ...value, error: 'Agent activation failed.' })) })
           .catch(() => { ctx.logger.warn('Could not save the agent completion fallback.') })
-        return { kind: 'activation', subagentId: started.childId, isNew: true, entryId: entry.id, label, description: spec.description }
+        return { kind: 'activation', subagentId: started.childId, isNew: true, entryId: entry.id, specId, label, description: spec.description }
       } catch (error) {
         await revise(root.id, childId, entry.id, value => ({ ...value, error: 'Spec delivery failed.' }))
         throw error

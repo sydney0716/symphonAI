@@ -156,10 +156,25 @@ export function apply(ctx: Context, config: Config = {}): void {
       const members = roster.map(child => `${child.id} (${JSON.stringify(child.label)}) [${busy(child.id) ? 'busy' : 'idle'}]`).join(', ') || 'none'
       const args = fields(exec.arguments)
       let id: Child['id'] | undefined
-      if (args.agent_id !== undefined) {
-        const target = roster.find(child => child.id === args.agent_id)
-        if (target === undefined) return { kind: 'deny', reason: `Unknown agent. Your agents: ${members}.` }
-        if (busy(target.id)) return { kind: 'deny', reason: `Agent ${target.id} is busy. Wait for it to finish.` }
+      let requested = args.agent_id
+      if (args.follows !== undefined) {
+        const board = ctx.get('symphonaiBoard') as { store: { read(id: string): Promise<{ agents: readonly { id: string; entries: readonly { spec_id?: string }[] }[] }> } } | undefined
+        if (board === undefined) return { kind: 'deny', reason: 'The spec store is unavailable; the follow-up cannot be routed.' }
+        const saved = await board.store.read(agent.id)
+        const owner = saved.agents.find(owner => owner.entries.some(entry => entry.spec_id === args.follows))
+        if (owner === undefined) {
+          const ids = saved.agents.flatMap(owner => owner.entries.flatMap(entry => entry.spec_id ? [entry.spec_id] : []))
+          return { kind: 'deny', reason: `Unknown spec ${String(args.follows)}. Spec ids: ${ids.join(', ') || 'none'}.` }
+        }
+        if (requested !== undefined && requested !== owner.id) return { kind: 'deny', reason: `Spec ${String(args.follows)} belongs to agent ${owner.id}; agent_id must name the same agent.` }
+        requested = owner.id
+      }
+      if (requested !== undefined) {
+        const target = roster.find(child => child.id === requested)
+        if (target === undefined) return { kind: 'deny', reason: `Unknown or unavailable agent. Your agents: ${members}.` }
+        if (busy(target.id)) return { kind: 'deny', reason: args.follows !== undefined
+          ? `Agent ${target.id}, the owner of ${String(args.follows)}, is busy. Wait for it to finish, then send the follow-up with follows set to ${String(args.follows)}.`
+          : `Agent ${target.id} is busy. Wait for it to finish.` }
         id = target.id
       } else {
         const idle = roster.filter(child => !busy(child.id))

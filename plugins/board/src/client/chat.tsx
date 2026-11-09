@@ -1,17 +1,13 @@
 import type { ComponentType } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
-import { IconLoadingOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-chat/client'
-import type { ConversationLocation, ConversationNodeDefinitionInput } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { ScopeStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import { agentName, entryStatus, specRowData, type SpecRowData } from './presentation.js'
+import { agentName, entryStatus } from './presentation.js'
+import { IconLoadingOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { useActivity, resetActivity, readActivity, hiddenTurns, toolName, activityCss } from './activity.js'
 import type { Actions } from './index.js'
 import { useWork } from './use-work.js'
-
-declare module '@deepseek-ai/dsh-client-ui-chat/client' {
-  interface ChatNodeDataMap { 'symphonai-spec-row': SpecRowData }
-}
 
 /** Exact preset projection used by the stock preset UI, plus direct lineage. */
 export function useRole(props: ScopeStandardProps<'session'>) {
@@ -24,60 +20,35 @@ export function useRole(props: ScopeStandardProps<'session'>) {
 
 }
 
-interface Anchor { seq: number; location: ConversationLocation }
-/** Read-only state: no custom log records and no changes to stock Nodes. */
-export const inputDefinition: ConversationNodeDefinitionInput = {
-  kind: 'symphonai-person-input',
-  match: { 'user/message': event => {
-    const source = (event.data as { source?: { kind?: string } }).source
-    return source?.kind === 'user' ? { id: String(event.seq), role: 'start' } : null
-  } },
-  start: (_context, match): Anchor => ({ seq: match.event.seq, location: match.location }),
-  update: context => context.state,
-}
-interface RowState { data: SpecRowData; seq: number; location: ConversationLocation }
-export const rowDefinition: ConversationNodeDefinitionInput = {
-  kind: 'symphonai-spec-row', target: 'chat',
-  match: { 'tool/result': event => {
-    const data = event.data as { meta?: unknown; message?: { isError?: boolean } }
-    const row = data.message?.isError ? undefined : specRowData(data.meta)
-    return row ? { id: `${String(event.seq).padStart(16, '0')}:${row.entryId}`, role: 'start' } : null
-  } },
-  start: (_context, match, reader): RowState => {
-    const anchor = reader.previous<Anchor>('symphonai-person-input')?.state
-    const result = match.event.data as { meta?: unknown; message?: { source?: { callId?: string } } }
-    return { data: { ...specRowData(result.meta)!, callId: result.message?.source?.callId }, seq: anchor?.seq ?? match.event.seq, location: anchor?.location ?? match.location }
-  },
-  update: context => context.state,
-  buildViewNode: context => {
-    const state = context.state as RowState | undefined
-    return state ? { key: context.key, kind: 'symphonai-spec-row', id: context.id, target: 'chat', data: state.data,
-      anchorSeq: state.seq, location: state.location, visibility: 'visible', groupTree: 'turn' } : null
-  },
-}
-
-function SpecRow(props: ChatNodeViewProps<'symphonai-spec-row'> & Actions) {
+function StatusStrip(props: ScopeStandardProps<'session'> & Actions) {
   const role = useRole(props)
   const { snapshot } = useWork(props.sessionId, role.leader)
-  const data = props.node.data
-  const running = props.useSessionStatus(statuses => statuses.get(data.subagentId as SessionId)?.running === true)
+  const projections = props.useSessions(state => state.projectionsBySession)
+  const statuses = props.useSessionStatus(value => value)
+  const chat = props.useChat(value => value)
+  const [show, toggle] = useActivity(props.sessionId)
+  const agents = (projections[props.sessionId]?.values.subagentCatalog ?? []).filter(agent => agent.mode === 'continuable')
   if (!role.leader) return null
-  const agent = snapshot?.agents.find(agent => agent.id === data.subagentId)
-  const entry = agent?.entries.find(entry => entry.id === data.entryId)
-  const latest = agent?.entries.findLast(entry => entry.spec && !entry.error)
-  const status = entryStatus(entry, running && latest?.id === data.entryId)
-  const name = agent ? agentName(agent, snapshot!.agents.indexOf(agent)) : data.label
-  const label = `${name} · ${entry?.spec?.description ?? data.description}`
-  // Scope native-call hiding to this exact row in this exact chat flow. No
-  // tool renderer is replaced, so Standard and every other tool stay stock.
-  const quoted = (value: string) => '"' + Array.from(value, char => '\\' + char.codePointAt(0)!.toString(16) + ' ').join('') + '"'
-  const hideCall = data.callId ? `[data-slot="conversation.chat.flow"]:has([data-symphonai-spec-entry=${quoted(data.entryId)}]) [data-chat-flow-kind="tool-call"]:has([data-chat-call-id=${quoted(data.callId)}]){display:none}` : ''
-  return <><style>{hideCall}</style><button type="button" data-symphonai-spec-entry={data.entryId} className="symphonai-spec-row" aria-label={`${label}: ${status}`}
-    onClick={() => props.openAgent({ parentSessionId: props.sessionId, childSessionId: data.subagentId as SessionId, mode: 'continuable' })}>
-    <span aria-hidden="true" className={status === 'running' ? 'symphonai-spec-spinner' : undefined}>
-      {status === 'running' ? <IconLoadingOutlineRegular size={14} /> : status === 'completed' ? '✓' : status === 'failed' ? '✗' : '!'}
-    </span><span>{label}</span>
-  </button></>
+  const anyRunning = agents.some(agent => statuses.get(agent.id)?.running === true)
+  const turns = readActivity(chat)
+  const hidden = hiddenTurns(turns, anyRunning, show)
+  const calls = chat.order.filter(key => { const node = chat.nodes.get(key); return node !== undefined && toolName(node) === 'agent' })
+  const css = activityCss(props.sessionId, hidden, calls, chat.timeline.turnOrder.at(-1))
+  return <><style>{css}</style>{agents.length > 0 ? <div className="symphonai-status-strip" aria-label="Implementers">
+    {agents.map((agent, index) => {
+      const saved = snapshot?.agents.find(saved => saved.id === agent.id)
+      const entry = saved?.entries.findLast(entry => entry.spec)
+      const status = entryStatus(entry, statuses.get(agent.id)?.running === true)
+      const name = saved ? agentName(saved, snapshot!.agents.indexOf(saved)) : `Implementer ${index + 1}`
+      return <button key={agent.id} type="button" aria-label={`${name}: ${status}`}
+        onClick={() => props.openAgent({ parentSessionId: props.sessionId, childSessionId: agent.id, mode: 'continuable' })}>
+        <span aria-hidden="true" className={status === 'running' ? 'symphonai-status-spinner' : undefined}>
+          {status === 'running' ? <IconLoadingOutlineRegular size={14} /> : status === 'completed' ? '✓' : status === 'failed' ? '✗' : '!'}
+        </span>{name}
+      </button>
+    })}
+    <button type="button" className="symphonai-show-activity" aria-pressed={show} onClick={toggle}>{show ? 'Hide activity' : 'Show activity'}</button>
+  </div> : null}</>
 }
 
 /** Only the exact first runtime prefix is removed from a cloned display value. */
@@ -90,8 +61,10 @@ export function stripAgentPrefix<T extends { type: string; text?: string }>(cont
 }
 
 export function registerChat(ctx: Context, actions: Actions): void {
-  ctx.effect(() => ctx.uiConversation.events.register(inputDefinition))
-  ctx.effect(() => ctx.uiConversation.events.register(rowDefinition))
+  ctx.effect(() => () => resetActivity())
+  ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
+    name: 'conversation.input.dock', id: '@symphonai/status-strip', order: 100, inject: () => actions,
+  }, StatusStrip))
   ctx.slots.inject('conversation.chat.node', function* () {
     // Retain registered stock components through the public Slot ledger. This
     // preserves all source kinds, locales and future stock rendering details.
@@ -104,8 +77,9 @@ export function registerChat(ctx: Context, actions: Actions): void {
       const User = user.component as ComponentType<Record<string, unknown>>
       const Message = (props: ChatNodeViewProps<typeof key>) => {
         const role = useRole(props)
+        const [show] = useActivity(props.sessionId)
         const source = props.node.data.source as { kind?: string; senderSessionId?: string } | undefined
-        if (role.leader && (source?.kind === 'agent-message' || source?.kind === 'subagent-settled')) return null
+        if (role.leader && !show && (source?.kind === 'agent-message' || source?.kind === 'subagent-settled')) return null
         if (role.implementer && source?.kind === 'agent-message' && source.senderSessionId === role.parent) {
           const data = { ...props.node.data, kind: 'user', source: { kind: 'user' }, content: stripAgentPrefix(props.node.data.content, source.senderSessionId!) }
           return <User {...props} node={{ ...props.node, kind: 'user', data }} renderSlotChain={() => null} />
@@ -116,6 +90,5 @@ export function registerChat(ctx: Context, actions: Actions): void {
         inject: (sessionId) => original.inject?.(sessionId as never) ?? {},
       }, Message)
     }
-    yield ctx.slots.register({ name: 'conversation.chat.node', key: 'symphonai-spec-row', locale: 'chat', inject: () => actions }, SpecRow)
   })
 }
