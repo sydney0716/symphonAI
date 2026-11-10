@@ -58,20 +58,30 @@ function AgentsAction(props: SessionProps & Actions) {
   </button>
 }
 
-const specSections = [['goal', 'Goal'], ['scope', 'Scope'], ['context', 'Context'], ['contract', 'Contract'], ['acceptance_criteria', 'Acceptance criteria'], ['validation', 'Validation']] as const
-const reportSections = [['summary', 'Summary'], ['validation', 'Validation'], ['acceptance_criteria', 'Acceptance criteria'], ['risks_and_notes', 'Risks and notes']] as const
 function WorkEntry({ entry, waiting }: { entry: Entry; waiting: boolean }) {
   return <article className="symphonai-work-entry">
     <h3>{entry.spec_id ? `${entry.spec_id} · ` : ''}{entry.spec?.description ?? 'Follow-up'}</h3>
-    {entry.spec ? <>{specSections.map(([key, title]) => entry.spec?.[key] ? <section key={key}><h4>{title}</h4><p>{entry.spec[key]}</p></section> : null)}
+    {entry.spec ? <>
+      <h4>Goal</h4><p>{entry.spec.goal}</p>
+      <h4>Scope</h4>{'edit' in entry.spec ? <><p>Edit only: {entry.spec.edit}</p>{entry.spec.do_not_touch ? <p>Do not touch: {entry.spec.do_not_touch}</p> : null}</> : <p>{entry.spec.scope}</p>}
+      {entry.spec.context ? <><h4>Context</h4><p>{entry.spec.context}</p></> : null}
+      {entry.spec.contract ? <><h4>Contract</h4><p>{entry.spec.contract}</p></> : null}
+      <h4>Acceptance criteria</h4>{Array.isArray(entry.spec.acceptance_criteria) ? <ol>{entry.spec.acceptance_criteria.map((criterion, index) => <li key={index}>{criterion}</li>)}</ol> : <p>{entry.spec.acceptance_criteria}</p>}
+      {'edit' in entry.spec ? entry.spec.checks?.length ? <><h4>Checks</h4><ol>{entry.spec.checks.map((check, index) => <li key={index}>{check}</li>)}</ol></> : null
+        : entry.spec.validation ? <><h4>Validation</h4><p>{entry.spec.validation}</p></> : null}
       {entry.spec.cwd ? <p>Directory: {entry.spec.cwd}</p> : null}</> : <p>{entry.follow_up}</p>}
     {entry.notes?.length ? <section aria-label="Notes"><h4>Notes</h4>{entry.notes.map(note => <div key={note.id}><p>{note.text}</p>{note.error ? <p role="status">{note.error}</p> : null}</div>)}</section> : null}
     {entry.stop_reason && entry.stop_reason !== 'completed' ? <p role="status">Agent stopped: {entry.stop_reason}</p> : null}
     {entry.error ? <p role="status">{entry.error}</p> : null}
     {entry.report ? <section aria-label="Report"><h3>Report</h3><h4>Outcome</h4><p>{entry.report.outcome ?? 'completed'}</p>
+      {'criteria' in entry.report ? <>
+        <h4>Acceptance criteria</h4><ol>{entry.report.criteria.map(item => <li key={item.number} value={item.number}><span aria-label={item.met ? 'Met' : 'Not met'}>{item.met ? '✓' : '✗'}</span> {item.evidence}</li>)}</ol>
+        {entry.report.checks?.length ? <><h4>Checks</h4><ol>{entry.report.checks.map(item => <li key={item.number} value={item.number}><span aria-label={item.passed ? 'Passed' : 'Failed'}>{item.passed ? '✓' : '✗'}</span> {item.evidence}</li>)}</ol></> : null}
+      </> : null}
       <h4>Summary</h4><p>{entry.report.summary}</p>
       <h4>Changed files</h4>{entry.report.changed_files.length ? <ul>{entry.report.changed_files.map((file, index) => <li key={index}>{file}</li>)}</ul> : <p>None.</p>}
-      {reportSections.slice(1).map(([key, title]) => entry.report?.[key] ? <section key={key}><h4>{title}</h4><p>{entry.report[key]}</p></section> : null)}
+      {'validation' in entry.report ? <><h4>Validation</h4><p>{entry.report.validation}</p><h4>Acceptance criteria</h4><p>{entry.report.acceptance_criteria}</p></> : null}
+      {entry.report.risks_and_notes ? <><h4>Risks and notes</h4><p>{entry.report.risks_and_notes}</p></> : null}
     </section> : entry.unformatted ? <section><h3>Unformatted report</h3><p>{entry.unformatted}</p></section>
       : <p role="status">{waiting && !entry.error ? 'Waiting for report' : 'No report was submitted.'}</p>}
   </article>
@@ -126,6 +136,7 @@ const styles = `
 .symphonai-work-entry h3{font-size:14px;margin:12px 0 8px}
 .symphonai-work-entry h4{font-size:13px;margin:10px 0 4px}
 .symphonai-work-entry p{white-space:pre-wrap;font-size:13px;line-height:1.5;margin:4px 0}
+.symphonai-work-entry ol{list-style:decimal;padding-left:22px}
 .symphonai-work-entry ul{list-style:disc;padding-left:18px}
 .symphonai-status-strip{box-sizing:border-box;flex:none;display:flex;align-items:center;gap:12px;width:calc(100% - var(--dsh-composer-side-clearance) - var(--dsh-composer-side-clearance) - var(--dsh-composer-dock-inset) - var(--dsh-composer-dock-inset));max-width:calc(var(--dsh-composer-card-max-width) - var(--dsh-composer-dock-inset) - var(--dsh-composer-dock-inset));margin:0 auto;padding:6px var(--dsh-composer-dock-inset);white-space:nowrap;overflow-x:auto;overflow-y:hidden}
 .symphonai-status-strip button{flex-shrink:0;display:inline-flex;align-items:center;gap:5px;border:0;background:transparent;color:inherit;font:inherit;font-size:12px;padding:3px;cursor:pointer}

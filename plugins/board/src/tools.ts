@@ -4,7 +4,7 @@ import { defineTool, type ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-llm/message'
 import type {} from './index.js'
-import { specSchema, reportSchema, prompt, reportText, nextSpecId, type Entry } from './work.js'
+import { specSchema, prompt, reportText, completeReport, nextSpecId, type Entry } from './work.js'
 
 declare module '@deepseek-ai/dsh-llm/message' {
   interface MessageSourceMap { 'symphonai-report-nudge': { kind: 'symphonai-report-nudge' } }
@@ -13,6 +13,7 @@ export const name = 'symphonai-work-tools'
 export const inject = ['tools', 'symphonaiBoard', 'subagents', 'symphonaiRouting', 'agents']
 export interface Config { role: 'leader' | 'implementer' }
 const output = { schema: { type: 'json' as const }, render: (_args: unknown, value: unknown) => [{ type: 'text' as const, text: JSON.stringify(value) }] }
+const resultItems = (flag: 'met' | 'passed') => ({ type: 'object' as const, additionalProperties: false, properties: { number: { type: 'integer' as const, required: true as const, description: 'The 1-based number from the spec.' }, [flag]: { type: 'boolean' as const, required: true as const }, evidence: { type: 'string' as const, required: true as const, description: 'One line of actual evidence.' } } })
 const field = (required = false) => ({ type: 'string' as const, ...(required ? { required: true as const } : {}) })
 const latestSpec = (entries: readonly Entry[]) => entries.findLast(entry => entry.spec !== undefined && entry.error === undefined)
 
@@ -54,20 +55,20 @@ export function apply(ctx: Context, config: Config): void {
       })
     })
     ctx.tools.register(defineTool({
-      name: 'submit_report', description: 'Save your report for the latest spec, deliver it to the Leader, and end your turn.',
-      parameters: { outcome: { type: 'string', required: true, enum: ['completed', 'failed'] }, summary: field(true), changed_files: { type: 'array', required: true, items: { type: 'string' } }, validation: field(true), acceptance_criteria: field(true), risks_and_notes: field() }, output,
+      name: 'submit_report', description: 'Report every numbered criterion and check for the latest spec. The plugin derives the outcome, delivers the report and ends your turn.',
+      parameters: { summary: field(true), changed_files: { type: 'array', required: true, items: { type: 'string' } }, criteria: { type: 'array', required: true, description: 'Exactly one numbered result for every acceptance criterion.', items: resultItems('met') }, checks: { type: 'array', description: 'Required when the spec lists checks: exactly one result per check, with actual output evidence.', items: resultItems('passed') }, risks_and_notes: field() }, output,
       async execute(args, exec) {
         const root = caller(exec)
-        const report = reportSchema.parse(args)
-        const entryId = await ctx.symphonaiBoard.store.mutate(root.id, agents => {
+        const saved = await ctx.symphonaiBoard.store.mutate(root.id, agents => {
           const agent = agents.find(value => value.id === root.agent.id)
           const entry = latestSpec(agent?.entries ?? [])
           if (agent === undefined || entry === undefined) throw new Error('No open spec exists for this agent.')
-          return { agents: agents.map(value => value.id === agent.id ? { ...value, entries: value.entries.map(value => value.id === entry.id ? { ...value, report } : value) } : value), result: entry.id }
+          const report = completeReport(args, entry.spec!)
+          return { agents: agents.map(value => value.id === agent.id ? { ...value, entries: value.entries.map(value => value.id === entry.id ? { ...value, report } : value) } : value), result: { id: entry.id, report } }
         })
         let delivered = false
         try {
-          await ctx.subagents.sendMessage(root.agent, root.id as Agent['id'], [{ type: 'text', text: reportText(report) }], { signal: exec.signal })
+          await ctx.subagents.sendMessage(root.agent, root.id as Agent['id'], [{ type: 'text', text: reportText(saved.report) }], { signal: exec.signal })
           delivered = true
         } catch {
           // concludeTurn is carried only by successful tool results. Return a
@@ -76,7 +77,7 @@ export function apply(ctx: Context, config: Config): void {
         const state = turns.get(root.agent.session)
         if (state !== undefined) state.concluded = true
         exec.concludeTurn()
-        return { entryId, saved: true, delivered, ...(delivered ? {} : { error: 'Report saved, but delivery to the Leader failed. Your turn is ending.' }) }
+        return { entryId: saved.id, saved: true, delivered, ...(delivered ? {} : { error: 'Report saved, but delivery to the Leader failed. Your turn is ending.' }) }
       },
     }))
     return
@@ -108,7 +109,7 @@ export function apply(ctx: Context, config: Config): void {
 
   const definition = defineTool({
     name: 'agent', description: 'Give a self-contained spec to an implementer. Every call must set follows to an earlier spec id or exactly new; for new work, the system picks the longest-idle agent or starts one within the team limit.',
-    parameters: { description: { ...field(true), description: 'Display description, at most 200 characters.' }, goal: field(true), scope: field(true), acceptance_criteria: field(true), context: field(), contract: field(), validation: field(), cwd: field(), agent_id: field(), follows: { type: 'string', required: true, description: 'The spec id this work continues, such as S2, including fixes and retries of that spec. Use new only for work that does not continue an earlier spec.' } },
+    parameters: { description: { ...field(true), description: 'Display description, at most 200 characters.' }, goal: field(true), edit: field(true), acceptance_criteria: { type: 'array', required: true, items: { type: 'string' }, description: 'At least one criterion; numbered from 1 in the spec.' }, do_not_touch: field(), context: field(), contract: field(), checks: { type: 'array', items: { type: 'string' }, description: 'Commands the implementer must run; numbered from 1.' }, cwd: field(), agent_id: field(), follows: { type: 'string', required: true, description: 'The spec id this work continues, such as S2, including fixes and retries of that spec. Use new only for work that does not continue an earlier spec.' } },
     output: { ...output, presentationMeta: (_args, value) => ({ symphonaiSpec: value }), render: (_args, value) => { const delivered = value as { subagentId: string; isNew: boolean; specId: string; label: string }; return [{ type: 'text', text: `Spec ${delivered.specId} delivered to ${delivered.label} (${delivered.isNew ? 'new agent' : 'existing agent'}).` }] } },
     isConcurrencySafe: () => true,
     async execute(args, exec) {

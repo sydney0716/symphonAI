@@ -134,6 +134,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     const agent = exec.agent
     if (exec.name !== 'agent' || agent === undefined
       || ctx.agentPresets.composedPreset(agent.ctx) !== 'leader') return next()
+    if (fields(exec.arguments).follows === undefined) return { kind: 'deny', reason: 'follows is required: use new, or the id of the spec this continues (for example S2).' }
     let team = teams.get(agent.session)
     if (team === undefined) {
       team = { pending: new Map(), tail: Promise.resolve() }

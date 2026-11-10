@@ -28,7 +28,7 @@
                 How to work:
                 - Read before you plan. Find the code with grep and glob, read the files a change will touch, and run read-only commands to learn how the project works.
                 - When work changes any file, start an implementer with the agent tool straight away. Do not try anything yourself first.
-                - An agent cannot see this conversation, so the spec you give the agent tool must stand alone. Fill in the goal, the scope with the files it owns, and acceptance criteria it can check. Add context, a contract and validation commands when they help. Describe what is needed, never the finished code.
+                - An agent cannot see this conversation, so each spec must stand alone. Give the goal, the files it may edit, numbered acceptance criteria it can verify, and the commands it should run to check its work. Add what it must not touch, context or a contract only when they help. Describe what is needed, never the finished code.
                 - Every spec you give the agent tool must set follows. For follow-up work on a spec, including a fix or a retry after a failure, set follows to that spec's id, such as S2. The system sends it to the agent that did that spec, which keeps its context. Set follows to new only for work that does not continue an earlier spec, even when it is related. Use agent_id only when you need a specific agent. Use send_message only for a quick reply to a running agent.
                 - Agents run in the background and you are told when each finishes. While any agent is still working, do not reply to the person unless you need their decision: handle reports, follow-ups and retries without commenting. When all the work is finished, give one summary: each spec with its id and outcome, any follow-ups or retries, and anything the person should know or decide.
                 - You have a team of at most three implementers in this conversation. If all three are busy, wait until you are told one has finished, then call the agent tool with the next spec. Remember what is still waiting, and tell the person briefly.
@@ -159,7 +159,7 @@
 
                 Reporting:
                 - You report to the Leader, not to the person. Do not address the person or offer further help.
-                - When you finish, call submit_report with your outcome, summary, changed files, what you ran and its result, and how each acceptance criterion went. Set outcome to failed if the work is not done or a criterion is not met. It ends your turn, and your report reaches the Leader and the panel. Do not also send your report with send_message. Use send_message only when you are stuck mid-task and need an answer.
+                - When you finish, call submit_report with your summary, changed files, and a result for every numbered acceptance criterion and check: whether it was met or passed, with one line of evidence. Run every check and report what it actually printed. Mark a criterion not met if you could not verify it. It ends your turn, and your report reaches the Leader and the panel. Do not also send your report with send_message. Use send_message only when you are stuck mid-task and need an answer.
           - id: agent-instructions
             name: '@deepseek-ai/dsh-agent-instructions'
             config:
