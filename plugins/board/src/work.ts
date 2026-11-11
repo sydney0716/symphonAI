@@ -4,19 +4,23 @@ const text = z.string().trim().min(1).max(20000)
 const optionalText = z.preprocess(value => typeof value === 'string' && value.trim() === '' ? undefined : value, text.optional())
 const commonSpec = { description: z.string().trim().min(1).max(200), goal: text, context: optionalText, contract: optionalText, cwd: z.string().min(1).max(4096).optional() }
 const list = z.array(text).max(256).refine(items => items.join('\n').length <= 20000, 'List exceeds 20,000 characters.')
-export const specSchema = z.object({ ...commonSpec, edit: text, do_not_touch: optionalText, acceptance_criteria: list.min(1), checks: list.optional() })
+export const specSchema = z.object({ ...commonSpec, edit: text, do_not_touch: optionalText, acceptance_criteria: list.min(1), checks: list.refine(items => items.length <= 3, 'Use at most 3 checks: only the commands that prove this spec.').optional() })
 const legacySpecSchema = z.object({ ...commonSpec, scope: text, acceptance_criteria: text, validation: optionalText })
 const evidence = z.string().trim().min(1).max(2000).refine(value => !/[\r\n\u2028\u2029]/.test(value), 'Evidence must be one line.')
 const criterion = z.object({ number: z.number().int(), met: z.boolean(), evidence })
 const check = z.object({ number: z.number().int(), passed: z.boolean(), evidence })
 const commonReport = { summary: text, changed_files: z.array(z.string().min(1).max(4096)).max(256), risks_and_notes: optionalText }
-export const reportSchema = z.object({ ...commonReport, criteria: z.array(criterion).max(256), checks: z.array(check).max(256).optional() })
-const numberedReportSchema = reportSchema.transform(report => ({ ...report, outcome: report.criteria.some(value => !value.met) || report.checks?.some(value => !value.passed) ? 'failed' as const : 'completed' as const }))
+export const reportSchema = z.object({ ...commonReport, criteria: z.array(criterion).max(256) })
+const claimedReportSchema = reportSchema.extend({ checks: z.array(check).max(256).optional() })
+export const systemCheckSchema = z.object({ number: z.number().int(), source: z.literal('system'), command: text, passed: z.boolean(), exit_code: z.number().int().nullable(), timed_out: z.boolean(), aborted: z.boolean(), output: z.string().max(4000) })
+export type SystemCheck = z.infer<typeof systemCheckSchema>
+const systemReportSchema = reportSchema.extend({ checks: z.array(systemCheckSchema) }).transform(report => ({ ...report, outcome: report.criteria.some(value => !value.met) || report.checks.some(value => !value.passed) ? 'failed' as const : 'completed' as const }))
+const numberedReportSchema = claimedReportSchema.transform(report => ({ ...report, outcome: report.criteria.some(value => !value.met) || report.checks?.some(value => !value.passed) ? 'failed' as const : 'completed' as const }))
 const legacyReportSchema = z.object({ ...commonReport, outcome: z.enum(['completed', 'failed']).default('completed'), validation: text, acceptance_criteria: text })
 export const entrySchema = z.object({
-  id: z.string().uuid(), spec_id: z.string().regex(/^S[1-9]\d{0,8}(?:F[1-9]\d{0,8})?$/).optional(), follows: z.string().max(32).optional(), spec: z.union([specSchema, legacySpecSchema]).optional(), follow_up: text.optional(),
+  id: z.string().uuid(), spec_id: z.string().regex(/^S[1-9]\d{0,8}(?:F[1-9]\d{0,8})?$/).optional(), follows: z.string().max(32).optional(), spec: z.union([specSchema.extend({ checks: list.optional() }), legacySpecSchema]).optional(), follow_up: text.optional(),
   notes: z.array(z.object({ id: z.string().uuid(), text, error: z.string().max(1000).optional() })).max(256).optional(),
-  report: z.union([numberedReportSchema, legacyReportSchema]).optional(), unformatted: z.string().max(20000).optional(), error: z.string().max(1000).optional(), stop_reason: z.string().max(100).optional(),
+  check_results: z.array(systemCheckSchema).optional(), report: z.union([systemReportSchema, numberedReportSchema, legacyReportSchema]).optional(), unformatted: z.string().max(20000).optional(), error: z.string().max(1000).optional(), stop_reason: z.string().max(100).optional(),
 }).refine(value => (value.spec === undefined) !== (value.follow_up === undefined), 'Entry needs a spec or follow-up.')
 export const fileSchema = z.object({ version: z.literal(1), agents: z.array(z.object({ id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/), label: z.string().max(200), number: z.number().int().min(1).max(256).optional(), entries: z.array(entrySchema).max(256) })).max(256) }).superRefine((value, context) => {
   const agents = new Set<string>(), entries = new Set<string>(), specs = new Set<string>()
@@ -34,13 +38,13 @@ export const fileSchema = z.object({ version: z.literal(1), agents: z.array(z.ob
   }
 })
 export type Spec = z.infer<typeof specSchema> | z.infer<typeof legacySpecSchema>
-export type Report = z.infer<typeof numberedReportSchema> | z.infer<typeof legacyReportSchema>
+export type Report = z.infer<typeof systemReportSchema> | z.infer<typeof numberedReportSchema> | z.infer<typeof legacyReportSchema>
 export type Entry = z.infer<typeof entrySchema>
 export type WorkAgent = z.infer<typeof fileSchema>['agents'][number]
 export type BoardSnapshot = z.infer<typeof fileSchema> & { error?: string }
 export function criteriaFor(spec: Spec): string[] { return typeof spec.acceptance_criteria === 'string' ? [spec.acceptance_criteria] : spec.acceptance_criteria }
-export function checksFor(spec: Spec): string[] { return 'edit' in spec ? spec.checks ?? [] : spec.validation ? [spec.validation] : [] }
-export function completeReport(raw: unknown, spec: Spec): z.infer<typeof numberedReportSchema> {
+export function checksFor(spec: Spec): string[] { return 'edit' in spec ? spec.checks ?? [] : [] }
+export function completeReport(raw: unknown, spec: Spec): z.infer<typeof reportSchema> {
   const input = raw as { criteria?: unknown; checks?: unknown }
   const exact = (name: string, value: unknown, count: number) => {
     const items = Array.isArray(value) ? value as { number?: number }[] : undefined
@@ -50,9 +54,8 @@ export function completeReport(raw: unknown, spec: Spec): z.infer<typeof numbere
       || items?.some(item => !expected.includes(item?.number ?? NaN))) throw new Error(`${name}: expected exactly ${expected.join(', ') || 'no entries'} (one result per number).`)
   }
   exact('criteria', input.criteria, criteriaFor(spec).length)
-  exact('checks', input.checks, checksFor(spec).length)
   const parsed = reportSchema.parse(raw)
-  return numberedReportSchema.parse({ ...parsed, criteria: [...parsed.criteria].sort((a, b) => a.number - b.number), ...(parsed.checks ? { checks: [...parsed.checks].sort((a, b) => a.number - b.number) } : {}) })
+  return { ...parsed, criteria: [...parsed.criteria].sort((a, b) => a.number - b.number) }
 }
 const numbered = (items: readonly string[]) => items.map((item, index) => `${index + 1}. ${item}`).join('\n')
 export function prompt(spec: Spec, reused = false): string {
@@ -61,9 +64,13 @@ export function prompt(spec: Spec, reused = false): string {
     ['Acceptance criteria', numbered(criteriaFor(spec))], ['Checks', numbered(checksFor(spec))]]
   return (reused ? 'This is a new spec. Your earlier work in this conversation is context only.\n\n' : '') + sections.filter(([, body]) => body).map(([title, body]) => `## ${title}\n${body}`).join('\n\n')
 }
+export function withChecks(report: z.infer<typeof reportSchema>, checks: SystemCheck[]): z.infer<typeof systemReportSchema> { return systemReportSchema.parse({ ...report, checks }) }
+export function checkText(item: SystemCheck): string {
+  return `${item.number}. ${item.passed ? '✓' : '✗'} System: ${item.command}\n${item.timed_out ? 'Timeout' : item.aborted ? 'Cancelled' : `Exit code: ${item.exit_code ?? 'unavailable'}`}\n${item.output}`
+}
 export function reportText(report: Report): string {
   const results = 'criteria' in report
-    ? `## Acceptance criteria\n\n${report.criteria.map(item => `${item.number}. ${item.met ? '✓' : '✗'} ${item.evidence}`).join('\n')}${report.checks?.length ? `\n\n## Checks\n\n${report.checks.map(item => `${item.number}. ${item.passed ? '✓' : '✗'} ${item.evidence}`).join('\n')}` : ''}`
+    ? `## Acceptance criteria\n\n${report.criteria.map(item => `${item.number}. ${item.met ? '✓' : '✗'} ${item.evidence}`).join('\n')}${report.checks?.length ? `\n\n## Checks\n\n${report.checks.map(item => 'source' in item ? checkText(item) : `${item.number}. ${item.passed ? '✓' : '✗'} Agent-claimed: ${item.evidence}`).join('\n\n')}` : '\n\nNo checks'}`
     : `## Acceptance criteria\n\n${report.acceptance_criteria}\n\n## Validation\n\n${report.validation}`
   return `## Outcome\n\n${report.outcome}\n\n${results}\n\n## Summary\n\n${report.summary}\n\n## Changed files\n\n${report.changed_files.length ? report.changed_files.map(file => `- ${file}`).join('\n') : 'None.'}${report.risks_and_notes ? `\n\n## Risks and notes\n\n${report.risks_and_notes}` : ''}`
 }
@@ -75,4 +82,77 @@ export function nextSpecId(agents: readonly WorkAgent[], follows: string): strin
   const base = follows === 'new' ? undefined : follows.split('F')[0]
   if (base) return `${base}F${1 + Math.max(0, ...ids.filter(id => id.startsWith(`${base}F`)).map(id => Number(id.split('F')[1])))}`
   return `S${1 + Math.max(0, ...ids.map(id => Number(id.slice(1).split('F')[0])))}`
+}
+
+// Structural public service faces keep this plugin independent of shell backend
+// packages. They mirror the installed 0.2.2-rc.1 shell/tool-bash contract.
+interface CheckShell {
+  sandboxMode?: string
+  resolve(request: { command: string; workdir: string; timeoutMs: number; signal: AbortSignal; dshEnv: unknown; sandboxPolicy?: unknown }): unknown
+  execute(spec: unknown): Promise<{ readOutput(): { delta: string }; result(): Promise<{ exitCode: number | null; timedOut: boolean; aborted: boolean }> }>
+}
+export function createCheckRunner(ctx: import('@deepseek-ai/cordis').Context) {
+  const active = new Map<string, Promise<SystemCheck[]>>()
+  const shutdown = new AbortController()
+  ctx.effect(() => () => shutdown.abort())
+  return (root: string, agent: import('@deepseek-ai/dsh-agent').Agent, entry: Entry, exec: import('@deepseek-ai/dsh-tools').ToolRunContext): Promise<SystemCheck[]> => {
+    const key = `${root}:${entry.id}`
+    const existing = active.get(key)
+    if (existing) return existing
+    const run = async () => {
+      const store = ctx.symphonaiBoard.store
+      const commands = checksFor(entry.spec!)
+      const results = await store.mutate(root, agents => {
+        const current = agents.find(value => value.id === agent.id)?.entries.find(value => value.id === entry.id)
+        if (!current) throw new Error('Spec entry is unavailable.')
+        const results = current.check_results ?? commands.map((command, index): SystemCheck => ({ number: index + 1, source: 'system', command, passed: false, exit_code: null, timed_out: false, aborted: true, output: 'Check did not complete; interrupted before its result was saved.' }))
+        const claimed = current.check_results !== undefined || current.report !== undefined || commands.length > 3
+        if (claimed && current.check_results === undefined) for (const result of results) result.output = commands.length > 3 ? 'Old spec exceeds three checks; create a follow-up with at most three checks.' : 'Saved legacy report is a record only; create a follow-up for system checks.'
+        return { agents: agents.map(value => value.id === agent.id ? { ...value, entries: value.entries.map(value => value.id === entry.id ? { ...value, check_results: results } : value) } : value), result: { results, claimed } }
+      })
+      if (results.claimed) return results.results
+      const records = results.results
+      if (records.length === 0) return records
+      const shell = ctx.get('shell') as CheckShell
+      const cwdService = ctx.get('workingDirectory') as { ensure(agent: import('@deepseek-ai/dsh-agent').Agent, signal: AbortSignal): Promise<string> }
+      const environment = ctx.get('shellEnv') as { collect(exec: import('@deepseek-ai/dsh-tools').ToolRunContext): unknown }
+      const policyService = shell.sandboxMode === undefined ? undefined : ctx.get('sandboxPolicy') as { resolve(input: { session: typeof agent.session }): unknown } | undefined
+      if (shell.sandboxMode !== undefined && policyService === undefined) throw new Error('Check shell requires sandboxPolicy.')
+      const deadline = Date.now() + 360000
+      const setTimeoutSignal = AbortSignal.timeout(360000)
+      const signal = AbortSignal.any([exec.signal, shutdown.signal, setTimeoutSignal])
+      for (let index = 0; index < commands.length; index++) {
+        if (exec.signal.aborted || shutdown.signal.aborted) break
+        let output = ''
+        let record: SystemCheck = { ...records[index]!, aborted: false }
+        try {
+          const remaining = deadline - Date.now()
+          if (remaining <= 0 || setTimeoutSignal.aborted) record = { ...record, timed_out: true, output: 'Check set reached its six-minute deadline.' }
+          else {
+            const workdir = await cwdService.ensure(agent, signal)
+            const policy = policyService?.resolve({ session: agent.session })
+            const resolved = shell.resolve({ command: commands[index]!, workdir, timeoutMs: Math.min(120000, remaining), signal, dshEnv: environment.collect(exec), ...(policy === undefined ? {} : { sandboxPolicy: policy }) })
+            const execution = await shell.execute(resolved)
+            const read = () => { try { output = (output + execution.readOutput().delta).slice(-4000) } catch { /* handle teardown may retire the reader */ } }
+            const timer = setInterval(read, 25)
+            try {
+              const result = await execution.result()
+              read()
+              record = { ...record, exit_code: result.exitCode, timed_out: result.timedOut || setTimeoutSignal.aborted, aborted: result.aborted && !setTimeoutSignal.aborted, passed: result.exitCode === 0 && !result.timedOut && !result.aborted && !setTimeoutSignal.aborted, output }
+            } finally { clearInterval(timer) }
+          }
+        } catch {
+          record = { ...record, timed_out: setTimeoutSignal.aborted, aborted: exec.signal.aborted || shutdown.signal.aborted, output: output || 'Check could not execute under the implementer shell policy.' }
+        }
+        records[index] = record
+        await store.mutate(root, agents => ({ agents: agents.map(value => value.id === agent.id ? { ...value, entries: value.entries.map(value => value.id === entry.id ? { ...value, check_results: [...records] } : value) } : value), result: undefined }))
+      }
+      exec.signal.throwIfAborted()
+      if (shutdown.signal.aborted) throw new Error('Check run cancelled.')
+      return records
+    }
+    const promise = run()
+    active.set(key, promise)
+    return promise.finally(() => { if (active.get(key) === promise) active.delete(key) })
+  }
 }
