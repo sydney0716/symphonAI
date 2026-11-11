@@ -4,7 +4,7 @@ import { defineTool, type ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-llm/message'
 import type {} from './index.js'
-import { specSchema, prompt, reportText, completeReport, createCheckRunner, withChecks, checkText, nextSpecId, type Entry } from './work.js'
+import { parseSpec, prompt, reportText, completeReport, createCheckRunner, withChecks, checkText, nextSpecId, type Entry } from './work.js'
 
 declare module '@deepseek-ai/dsh-llm/message' {
   interface MessageSourceMap { 'symphonai-report-nudge': { kind: 'symphonai-report-nudge' } }
@@ -110,13 +110,12 @@ export function apply(ctx: Context, config: Config): void {
 
   const definition = defineTool({
     name: 'agent', description: 'Give a self-contained spec to an implementer. Every call must set follows to an earlier spec id or exactly new; for new work, the system picks the longest-idle agent or starts one within the team limit.',
-    parameters: { description: { ...field(true), description: 'Display description, at most 200 characters.' }, goal: field(true), edit: field(true), acceptance_criteria: { type: 'array', required: true, items: { type: 'string' }, description: 'At least one criterion; numbered from 1 in the spec.' }, do_not_touch: field(), context: field(), contract: field(), checks: { type: 'array', items: { type: 'string' }, description: 'Up to 3 one-off commands proving this spec. The system runs them once at report time.' }, cwd: field(), agent_id: field(), follows: { type: 'string', required: true, description: 'The spec id this work continues, such as S2, including fixes and retries of that spec. Use new only for work that does not continue an earlier spec.' } },
+    parameters: { description: { ...field(true), description: 'Display description, at most 200 characters.' }, goal: field(true), edit: field(true), acceptance_criteria: { type: 'array', required: true, items: { type: 'string' }, description: 'At least one criterion; numbered from 1 in the spec.' }, do_not_touch: field(), context: field(), contract: field(), no_checks: { ...field(), description: 'One-line reason only for work that cannot be run, such as documentation. Supply this or one to three checks, never both.' }, checks: { type: 'array', items: { type: 'string' }, description: 'One to three one-off commands proving this spec. The system runs them once at report time.' }, cwd: field(), agent_id: field(), follows: { type: 'string', required: true, description: 'The spec id this work continues, such as S2, including fixes and retries of that spec. Use new only for work that does not continue an earlier spec.' } },
     output: { ...output, presentationMeta: (_args, value) => ({ symphonaiSpec: value }), render: (_args, value) => { const delivered = value as { subagentId: string; isNew: boolean; specId: string; label: string }; return [{ type: 'text', text: `Spec ${delivered.specId} delivered to ${delivered.label} (${delivered.isNew ? 'new agent' : 'existing agent'}).` }] } },
     isConcurrencySafe: () => true,
     async execute(args, exec) {
       const root = caller(exec)
-      if (Array.isArray(args.checks) && args.checks.length > 3) throw new Error('Use at most 3 checks: only the commands that prove this spec.')
-      const spec = specSchema.parse(args)
+      const spec = parseSpec(args)
       exec.signal.throwIfAborted()
       const routing = ctx.get('symphonaiRouting') as { get(exec: Pick<ToolRunContext, 'agent' | 'token'>): { id: Agent['id']; isNew: boolean } }
       const { id: childId, isNew } = routing.get(exec)
@@ -135,13 +134,13 @@ export function apply(ctx: Context, config: Config): void {
       })
       try {
         if (!isNew) {
-          await ctx.subagents.sendMessage(root.agent, childId, [{ type: 'text', text: prompt(spec, true) }], { signal: exec.signal })
+          await ctx.subagents.sendMessage(root.agent, childId, [{ type: 'text', text: prompt(spec, specId, true, args.follows as string) }], { signal: exec.signal })
           return { kind: 'activation', subagentId: childId, isNew: false, entryId: entry.id, specId, label, description: spec.description }
         }
         const maxDepth = ctx.subagents.resolveMaxDepth(undefined)
         const started = await ctx.subagents.startActivation({
           provider: 'spawn', childId, label,
-          request: { prompt: [{ type: 'text', text: prompt(spec) }], parent: root.agent, agentPreset: 'implementer', ...(maxDepth === undefined ? {} : { maxDepth }), ...(spec.cwd === undefined ? {} : { cwd: spec.cwd }) },
+          request: { prompt: [{ type: 'text', text: prompt(spec, specId, false, args.follows as string) }], parent: root.agent, agentPreset: 'implementer', ...(maxDepth === undefined ? {} : { maxDepth }), ...(spec.cwd === undefined ? {} : { cwd: spec.cwd }) },
           signal: exec.signal, delivery: 'parent',
         })
         void started.result.then(async result => {

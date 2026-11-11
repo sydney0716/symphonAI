@@ -4,8 +4,26 @@ const text = z.string().trim().min(1).max(20000)
 const optionalText = z.preprocess(value => typeof value === 'string' && value.trim() === '' ? undefined : value, text.optional())
 const commonSpec = { description: z.string().trim().min(1).max(200), goal: text, context: optionalText, contract: optionalText, cwd: z.string().min(1).max(4096).optional() }
 const list = z.array(text).max(256).refine(items => items.join('\n').length <= 20000, 'List exceeds 20,000 characters.')
-export const specSchema = z.object({ ...commonSpec, edit: text, do_not_touch: optionalText, acceptance_criteria: list.min(1), checks: list.refine(items => items.length <= 3, 'Use at most 3 checks: only the commands that prove this spec.').optional() })
-const legacySpecSchema = z.object({ ...commonSpec, scope: text, acceptance_criteria: text, validation: optionalText })
+const scopeError = 'edit must name the files or folders this spec may change; mark new files, for example primes.py (new).'
+const checksError = 'Give one to three checks that prove this spec, or no_checks with a one-line reason.'
+const savedSpecSchema = z.object({ ...commonSpec, edit: z.string().trim().max(20000), do_not_touch: optionalText, acceptance_criteria: list.min(1), checks: list.optional(), no_checks: z.string().optional() })
+export const specSchema = savedSpecSchema.extend({
+  edit: text.refine(value => !/^(?:none|n\/a|na|null|nil|nothing|no files|no changes|not applicable|read.only|[\s\p{P}\p{S}]+)$/iu.test(value), scopeError),
+  checks: list.min(1, checksError).max(3, checksError).optional(),
+  no_checks: z.string().trim().min(1, checksError).max(2000).refine(value => !/[\r\n\u2028\u2029]/.test(value), checksError).optional(),
+}).refine(value => (value.checks === undefined) !== (value.no_checks === undefined), checksError)
+export function parseSpec(raw: unknown): z.infer<typeof specSchema> {
+  const value = raw as { edit?: unknown; checks?: unknown; no_checks?: unknown }
+  if (typeof value.edit !== 'string' || !value.edit.trim()) throw new Error(scopeError)
+  const result = specSchema.safeParse(raw)
+  if (!result.success) {
+    if (result.error.issues.some(issue => issue.path[0] === 'edit')) throw new Error(scopeError)
+    if (result.error.issues.some(issue => issue.path.length === 0 || issue.path[0] === 'checks' || issue.path[0] === 'no_checks')) throw new Error(checksError)
+    throw result.error
+  }
+  return result.data
+}
+const legacySpecSchema = z.object({ ...commonSpec, scope: z.string().trim().max(20000), acceptance_criteria: text, validation: optionalText })
 const evidence = z.string().trim().min(1).max(2000).refine(value => !/[\r\n\u2028\u2029]/.test(value), 'Evidence must be one line.')
 const criterion = z.object({ number: z.number().int(), met: z.boolean(), evidence })
 const check = z.object({ number: z.number().int(), passed: z.boolean(), evidence })
@@ -18,7 +36,7 @@ const systemReportSchema = reportSchema.extend({ checks: z.array(systemCheckSche
 const numberedReportSchema = claimedReportSchema.transform(report => ({ ...report, outcome: report.criteria.some(value => !value.met) || report.checks?.some(value => !value.passed) ? 'failed' as const : 'completed' as const }))
 const legacyReportSchema = z.object({ ...commonReport, outcome: z.enum(['completed', 'failed']).default('completed'), validation: text, acceptance_criteria: text })
 export const entrySchema = z.object({
-  id: z.string().uuid(), spec_id: z.string().regex(/^S[1-9]\d{0,8}(?:F[1-9]\d{0,8})?$/).optional(), follows: z.string().max(32).optional(), spec: z.union([specSchema.extend({ checks: list.optional() }), legacySpecSchema]).optional(), follow_up: text.optional(),
+  id: z.string().uuid(), spec_id: z.string().regex(/^S[1-9]\d{0,8}(?:F[1-9]\d{0,8})?$/).optional(), follows: z.string().max(32).optional(), spec: z.union([savedSpecSchema, legacySpecSchema]).optional(), follow_up: text.optional(),
   notes: z.array(z.object({ id: z.string().uuid(), text, error: z.string().max(1000).optional() })).max(256).optional(),
   check_results: z.array(systemCheckSchema).optional(), report: z.union([systemReportSchema, numberedReportSchema, legacyReportSchema]).optional(), unformatted: z.string().max(20000).optional(), error: z.string().max(1000).optional(), stop_reason: z.string().max(100).optional(),
 }).refine(value => (value.spec === undefined) !== (value.follow_up === undefined), 'Entry needs a spec or follow-up.')
@@ -37,7 +55,7 @@ export const fileSchema = z.object({ version: z.literal(1), agents: z.array(z.ob
     }
   }
 })
-export type Spec = z.infer<typeof specSchema> | z.infer<typeof legacySpecSchema>
+export type Spec = z.infer<typeof savedSpecSchema> | z.infer<typeof legacySpecSchema>
 export type Report = z.infer<typeof systemReportSchema> | z.infer<typeof numberedReportSchema> | z.infer<typeof legacyReportSchema>
 export type Entry = z.infer<typeof entrySchema>
 export type WorkAgent = z.infer<typeof fileSchema>['agents'][number]
@@ -58,11 +76,12 @@ export function completeReport(raw: unknown, spec: Spec): z.infer<typeof reportS
   return { ...parsed, criteria: [...parsed.criteria].sort((a, b) => a.number - b.number) }
 }
 const numbered = (items: readonly string[]) => items.map((item, index) => `${index + 1}. ${item}`).join('\n')
-export function prompt(spec: Spec, reused = false): string {
+export function prompt(spec: Spec, specId: string, reused = false, follows?: string): string {
   const scope = 'edit' in spec ? `Edit only: ${spec.edit}${spec.do_not_touch ? `\nDo not touch: ${spec.do_not_touch}` : ''}` : spec.scope
   const sections = [['Goal', spec.goal], ['Scope', scope], ['Context', spec.context], ['Contract', spec.contract],
-    ['Acceptance criteria', numbered(criteriaFor(spec))], ['Checks', numbered(checksFor(spec))]]
-  return (reused ? 'This is a new spec. Your earlier work in this conversation is context only.\n\n' : '') + sections.filter(([, body]) => body).map(([title, body]) => `## ${title}\n${body}`).join('\n\n')
+    ['Acceptance criteria', numbered(criteriaFor(spec))], ['Checks', numbered(checksFor(spec)) || ('no_checks' in spec && spec.no_checks ? `No checks: ${spec.no_checks}` : '')]]
+  const header = follows && follows !== 'new' ? `Follow-up to ${follows} (${specId}). Continue from your earlier work on ${follows}.` : reused ? `New spec ${specId}. Your earlier work is not part of it.` : `Spec ${specId}`
+  return header + '\n\n' + sections.filter(([, body]) => body).map(([title, body]) => `## ${title}\n${body}`).join('\n\n')
 }
 export function withChecks(report: z.infer<typeof reportSchema>, checks: SystemCheck[]): z.infer<typeof systemReportSchema> { return systemReportSchema.parse({ ...report, checks }) }
 export function checkText(item: SystemCheck): string {
