@@ -63,6 +63,29 @@ function AgentsAction(props: SessionProps & Actions) {
 }
 
 function WorkEntry({ entry, waiting }: { entry: Entry; waiting: boolean }) {
+  if (entry.planning) return <article className="symphonai-work-entry">
+    <h3>{entry.plan_id ?? 'Planning request'}{entry.follows ? ` · Follow-up to ${entry.follows}` : ''}</h3>
+    <h4>Goal</h4><p>{entry.planning.goal}</p>
+    {entry.planning.context ? <><h4>Context</h4><p>{entry.planning.context}</p></> : null}
+    {entry.error ? <p role="status">{entry.error}</p> : null}
+    {entry.notes?.map(note => <div key={note.id}><h4>Note</h4><p>{note.text}</p>{note.error ? <p role="status">{note.error}</p> : null}</div>)}
+    {entry.plan ? <section aria-label="Plan"><h4>Summary</h4><p>{entry.plan.summary}</p>
+      <p role="status">{entry.plan.decision?.state === 'approved' ? 'Approved' : entry.plan.decision?.state === 'cancelled' ? 'Cancelled' : entry.plan.decision?.state === 'revise' ? 'Revision requested; waiting for a revised plan and approval' : 'Waiting for approval'}</p>
+      {entry.plan.decision?.note ? <><h4>Revision note</h4><p>{entry.plan.decision.note}</p></> : null}
+      <ol>{entry.plan.drafts.map((draft, index) => <li key={index}>
+        <h4>{entry.plan_id}.{index + 1} · {draft.description}</h4>
+        <p>{draft.sent_as ? `Sent as ${draft.sent_as}` : entry.plan!.decision?.state === 'cancelled' ? 'Cancelled' : entry.plan!.decision?.state === 'approved' ? 'Approved; not sent' : 'Waiting for approval'}</p>
+        <p>Goal: {draft.goal}</p><p>Edit only: {draft.edit}</p>
+        {draft.do_not_touch ? <p>Do not touch: {draft.do_not_touch}</p> : null}
+        <p>{draft.after?.length ? `After: ${draft.after.map(number => `${entry.plan_id}.${number}`).join(', ')}` : 'Independent; may run alongside other ready drafts.'}</p>
+        {draft.context ? <p>Context: {draft.context}</p> : null}{draft.contract ? <p>Contract: {draft.contract}</p> : null}
+        <h4>Acceptance criteria</h4><ol>{draft.acceptance_criteria.map((criterion, number) => <li key={number}>{criterion}</li>)}</ol>
+        <h4>Checks</h4>{draft.checks?.length ? <ol>{draft.checks.map((check, number) => <li key={number}>{check}</li>)}</ol> : <p>{draft.no_checks ?? 'No checks'}</p>}
+        {draft.cwd ? <p>Directory: {draft.cwd}</p> : null}
+      </li>)}</ol>
+    </section> : entry.unformatted ? <><h4>Unformatted plan</h4><p>{entry.unformatted}</p></> : <p role="status">{waiting && !entry.error ? 'Waiting for plan' : 'No plan was submitted.'}</p>}
+    {entry.stop_reason && entry.stop_reason !== 'completed' ? <p role="status">Agent stopped: {entry.stop_reason}</p> : null}
+  </article>
   if (entry.review) return <article className="symphonai-work-entry">
     <h3>{entry.review_id ?? 'Review'} · Round {entry.review.round} of 2</h3>
     <h4>Specs</h4><p>{entry.review.spec_ids.join(', ')}</p>
@@ -135,7 +158,7 @@ function AgentsPanel(props: ScopeStandardProps<'session'> & Actions) {
       {rows.map(agent => <li key={agent.id}>
         <details>
           <summary className="symphonai-agents-row" aria-current={agent.id === sessionId ? 'page' : undefined}>
-            <span className="symphonai-agents-label">{(() => { const saved = snapshot?.agents.find(value => value.id === agent.id); return saved ? `${agentName(saved, snapshot!.agents.indexOf(saved))} · ${(() => { const entry = saved.entries.findLast(entry => entry.spec || entry.question || entry.review); return entry?.spec?.description ?? entry?.question?.question ?? (entry?.review ? `Review ${entry.review.spec_ids.join(', ')}` : '') })()}` : agent.label })()}</span>
+            <span className="symphonai-agents-label">{(() => { const saved = snapshot?.agents.find(value => value.id === agent.id); return saved ? `${agentName(saved, snapshot!.agents.indexOf(saved))} · ${(() => { const entry = saved.entries.findLast(entry => entry.spec || entry.question || entry.review || entry.planning); return entry?.planning?.goal ?? entry?.spec?.description ?? entry?.question?.question ?? (entry?.review ? `Review ${entry.review.spec_ids.join(', ')}` : '') })()}` : agent.label })()}</span>
             <span className="symphonai-agents-status">{agent.running ? '● Running' : '○ Idle'}</span>
           </summary>
           <button type="button" onClick={() => props.openAgent({ parentSessionId: root, childSessionId: agent.id, mode: 'continuable' })}>Open conversation</button>

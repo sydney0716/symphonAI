@@ -5,6 +5,7 @@ import type {} from '@deepseek-ai/dsh-client-connection'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type {} from '@deepseek-ai/dsh-subagent'
 import { WorkStore, validateSessionId } from './store.js'
+import { createPlanService } from './plans.js'
 import { createReviewCoordinator } from './reviews.js'
 import { roleService, type Config } from './settings.js'
 export { Config } from './settings.js'
@@ -13,6 +14,7 @@ import { WORK_ROUTE } from './work.js'
 export const name = 'symphonai-board'
 export const inject = ['agents', 'agentPresets', 'subagents', 'llm', 'tools']
 export interface BoardService {
+  plans: ReturnType<typeof createPlanService>
   reviews: ReturnType<typeof createReviewCoordinator>
   roles: ReturnType<typeof roleService>
   store: WorkStore
@@ -27,13 +29,14 @@ export function apply(ctx: Context, config: Config): void {
   reviews = createReviewCoordinator(ctx, store)
   const roleSettings = roleService(ctx, config)
   ctx.provide('symphonaiBoard', {
+    plans: createPlanService(ctx, store),
     reviews,
     roles: roleSettings,
     store,
     root(agent) {
       const preset = ctx.agentPresets.composedPreset(agent.ctx)
       if (preset === 'leader') return { id: validateSessionId(agent.id), leader: true }
-      if ((preset !== 'implementer' && preset !== 'explorer' && preset !== 'reviewer') || agent.session.header.origin !== 'subagent' || agent.session.header.parentSession === undefined) {
+      if ((preset !== 'implementer' && preset !== 'explorer' && preset !== 'reviewer' && preset !== 'planner') || agent.session.header.origin !== 'subagent' || agent.session.header.parentSession === undefined) {
         throw new Error('Work tools are available only to the Leader and its work agents.')
       }
       // Published immutable child metadata names the direct parent. Only a

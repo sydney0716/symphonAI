@@ -23,6 +23,25 @@ export function parseSpec(raw: unknown): z.infer<typeof specSchema> {
   }
   return result.data
 }
+export const draftSchema = specSchema.and(z.object({ after: z.array(z.number().int().min(1).max(256)).max(256).optional(), agent_id: z.string().min(1).max(200).optional() }))
+export const planInputSchema = z.object({ summary: text, drafts: z.array(draftSchema).min(1).max(256) }).superRefine((plan, ctx) => {
+  for (const [index, draft] of plan.drafts.entries()) {
+    const after = draft.after ?? []
+    if (new Set(after).size !== after.length || after.some(number => number > plan.drafts.length || number === index + 1)) ctx.addIssue({ code: 'custom', message: `Draft ${index + 1} has invalid dependencies.` })
+  }
+  const visiting = new Set<number>(), visited = new Set<number>()
+  const visit = (number: number): boolean => {
+    if (visiting.has(number)) return false
+    if (visited.has(number)) return true
+    visiting.add(number)
+    for (const dependency of plan.drafts[number - 1]?.after ?? []) if (!visit(dependency)) return false
+    visiting.delete(number); visited.add(number); return true
+  }
+  if (plan.drafts.some((_, index) => !visit(index + 1))) ctx.addIssue({ code: 'custom', message: 'Draft dependencies must not contain a cycle.' })
+})
+const decisionSchema = z.object({ state: z.enum(['approved', 'revise', 'cancelled']), question_id: z.string(), selected: z.array(z.string()), note: z.string().max(20000).optional() })
+const savedPlanSchema = z.object({ summary: text, drafts: z.array(savedSpecSchema.extend({ after: z.array(z.number().int()).optional(), agent_id: z.string().optional(), sent_as: z.string().optional() })).min(1).max(256), decision: decisionSchema.optional() })
+export const planningSchema = z.object({ goal: text, context: optionalText })
 const legacySpecSchema = z.object({ ...commonSpec, scope: z.string().trim().max(20000), acceptance_criteria: text, validation: optionalText })
 const evidence = z.string().trim().min(1).max(2000).refine(value => !/[\r\n\u2028\u2029]/.test(value), 'Evidence must be one line.')
 export const questionSchema = z.object({ question: text, context: optionalText })
@@ -41,11 +60,11 @@ const systemReportSchema = reportSchema.extend({ checks: z.array(systemCheckSche
 const numberedReportSchema = claimedReportSchema.transform(report => ({ ...report, outcome: report.criteria.some(value => !value.met) || report.checks?.some(value => !value.passed) ? 'failed' as const : 'completed' as const }))
 const legacyReportSchema = z.object({ ...commonReport, outcome: z.enum(['completed', 'failed']).default('completed'), validation: text, acceptance_criteria: text })
 export const entrySchema = z.object({
-  id: z.string().uuid(), batch_id: z.string().max(256).optional(), review_id: z.string().regex(/^R[1-9]\d{0,8}$/).optional(), review: reviewRequestSchema.extend({ round: z.number().int().min(1).max(2), automatic: z.boolean() }).optional(), findings: findingsSchema.optional(), cap_notice: z.boolean().optional(), question_id: z.string().regex(/^Q[1-9]\d{0,8}$/).optional(), question: questionSchema.optional(), answer: answerSchema.optional(), spec_id: z.string().regex(/^S[1-9]\d{0,8}(?:F[1-9]\d{0,8})?$/).optional(), follows: z.string().max(32).optional(), spec: z.union([savedSpecSchema, legacySpecSchema]).optional(), follow_up: text.optional(),
+  id: z.string().uuid(), plan_id: z.string().regex(/^P[1-9]\d{0,8}$/).optional(), planning: planningSchema.optional(), plan: savedPlanSchema.optional(), draft_id: z.string().max(32).optional(), batch_id: z.string().max(256).optional(), review_id: z.string().regex(/^R[1-9]\d{0,8}$/).optional(), review: reviewRequestSchema.extend({ round: z.number().int().min(1).max(2), automatic: z.boolean() }).optional(), findings: findingsSchema.optional(), cap_notice: z.boolean().optional(), question_id: z.string().regex(/^Q[1-9]\d{0,8}$/).optional(), question: questionSchema.optional(), answer: answerSchema.optional(), spec_id: z.string().regex(/^S[1-9]\d{0,8}(?:F[1-9]\d{0,8})?$/).optional(), follows: z.string().max(32).optional(), spec: z.union([savedSpecSchema, legacySpecSchema]).optional(), follow_up: text.optional(),
   notes: z.array(z.object({ id: z.string().uuid(), text, error: z.string().max(1000).optional() })).max(256).optional(),
   check_results: z.array(systemCheckSchema).optional(), report: z.union([systemReportSchema, numberedReportSchema, legacyReportSchema]).optional(), unformatted: z.string().max(20000).optional(), error: z.string().max(1000).optional(), stop_reason: z.string().max(100).optional(),
-}).refine(value => [value.spec, value.question, value.review, value.follow_up].filter(item => item !== undefined).length === 1 && (value.answer === undefined || value.question !== undefined) && (value.findings === undefined || value.review !== undefined), 'Entry needs exactly one spec, question or legacy follow-up; answers need a question.')
-export const fileSchema = z.object({ version: z.literal(1), agents: z.array(z.object({ id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/), label: z.string().max(200), role: z.enum(['implementer', 'explorer', 'reviewer']).optional(), model: z.object({ provider: z.string(), model: z.string(), name: z.string(), providerName: z.string() }).optional(), number: z.number().int().min(1).max(256).optional(), entries: z.array(entrySchema).max(256) })).max(256) }).superRefine((value, context) => {
+}).refine(value => [value.spec, value.question, value.review, value.planning, value.follow_up].filter(item => item !== undefined).length === 1 && (value.answer === undefined || value.question !== undefined) && (value.findings === undefined || value.review !== undefined) && (value.plan === undefined || value.planning !== undefined), 'Entry needs exactly one spec, question or legacy follow-up; answers need a question.')
+export const fileSchema = z.object({ version: z.literal(1), agents: z.array(z.object({ id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/), label: z.string().max(200), role: z.enum(['implementer', 'explorer', 'reviewer', 'planner']).optional(), model: z.object({ provider: z.string(), model: z.string(), name: z.string(), providerName: z.string() }).optional(), number: z.number().int().min(1).max(256).optional(), entries: z.array(entrySchema).max(256) })).max(256) }).superRefine((value, context) => {
   const agents = new Set<string>(), entries = new Set<string>(), specs = new Set<string>()
   for (const agent of value.agents) {
     if (agents.has(agent.id)) context.addIssue({ code: 'custom', message: 'Duplicate agent id.' })
@@ -53,7 +72,7 @@ export const fileSchema = z.object({ version: z.literal(1), agents: z.array(z.ob
     for (const entry of agent.entries) {
       if (entries.has(entry.id)) context.addIssue({ code: 'custom', message: 'Duplicate entry id.' })
       entries.add(entry.id)
-      const workId = entry.spec_id ?? entry.question_id ?? entry.review_id
+      const workId = entry.spec_id ?? entry.question_id ?? entry.review_id ?? entry.plan_id
       if (workId !== undefined) {
         if (specs.has(workId)) context.addIssue({ code: 'custom', message: 'Duplicate spec id.' })
         specs.add(workId)
@@ -134,6 +153,15 @@ export function reviewPrompt(entry: Entry, agents: readonly WorkAgent[]): string
 export function reviewText(entry: Entry): string {
   return `## Review ${entry.review_id} · round ${entry.review!.round} of 2\n\n` + (entry.findings!.length ? sortFindings(entry.findings!).map(finding => `### ${finding.severity} · ${finding.spec_id}\n${finding.finding}\nEvidence: ${finding.evidence}`).join('\n\n') : 'No findings.')
     + (entry.findings!.some(finding => finding.severity === 'must_fix') ? entry.review!.round === 2 ? '\n\nReview cap reached: this is the second review for this batch. Stop and tell the person about the remaining must_fix findings; do not start another automatic review.' : '\n\nSend each must_fix as a follow-up spec with follows set to its spec id, to its original agent. Put suggestions in the final summary.' : '\n\nPut any suggestions in the final summary.')
+}
+
+export function nextPlanId(agents: readonly WorkAgent[]): string {
+  return `P${1 + Math.max(0, ...agents.flatMap(agent => agent.entries.flatMap(entry => entry.plan_id ? [Number(entry.plan_id.slice(1))] : [])))}`
+}
+export function planText(entry: Entry): string {
+  return `## Plan ${entry.plan_id}\n\n${entry.plan!.summary}\n\n` + entry.plan!.drafts.map((draft, index) =>
+    `### ${entry.plan_id}.${index + 1} · ${draft.description}\nGoal: ${draft.goal}\nFiles: ${draft.edit}${draft.do_not_touch ? `\nDo not touch: ${draft.do_not_touch}` : ''}\nAfter: ${draft.after?.length ? draft.after.map(number => `${entry.plan_id}.${number}`).join(', ') : 'None; may run alongside other ready drafts.'}\n\n${prompt(draft, `${entry.plan_id}.${index + 1}`).replace(/^Spec /, 'Draft ')}`
+  ).join('\n\n') + '\n\nThese are drafts, not assigned work. Request the person’s approval with request_approval before sending any draft.'
 }
 
 // Structural public service faces keep this plugin independent of shell backend

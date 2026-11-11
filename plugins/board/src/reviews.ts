@@ -16,7 +16,7 @@ export function batchFor(agent: Agent): string {
 // Only these case-insensitive final extensions count as documentation. A
 // directory named docs, extensionless files and unknown extensions count as code.
 export const changesCode = (entry: Entry): boolean => entry.report?.changed_files.some(path => !/\.(?:md|txt|rst)$/i.test(path)) === true
-const finished = (entry: Entry) => Boolean(entry.error || entry.stop_reason || entry.report || entry.answer || entry.findings !== undefined)
+const finished = (entry: Entry) => Boolean(entry.error || entry.stop_reason || entry.report || entry.plan || entry.answer || entry.findings !== undefined)
 
 /** Host-owned coordinator: observes every child, including non-resident scopes. */
 export function createReviewCoordinator(ctx: Context, store: WorkStore) {

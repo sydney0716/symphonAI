@@ -4,24 +4,26 @@ import { defineTool, type ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-llm/message'
 import type {} from './index.js'
+import { registerPlans, registerApprovals } from './planner.js'
+import { resolveDraft } from './plans.js'
 import { registerReviews } from './reviewer.js'
 import { batchFor } from './reviews.js'
 import { registerAnswers } from './explorer.js'
-import { reviewRequestSchema, nextReviewId, reviewPrompt, questionSchema, nextQuestionId, questionPrompt, parseSpec, prompt, reportText, completeReport, createCheckRunner, withChecks, checkText, nextSpecId, type Entry } from './work.js'
+import { planningSchema, reviewRequestSchema, nextReviewId, reviewPrompt, questionSchema, nextQuestionId, questionPrompt, parseSpec, prompt, reportText, completeReport, createCheckRunner, withChecks, checkText, nextSpecId, type Entry } from './work.js'
 
 declare module '@deepseek-ai/dsh-llm/message' {
   interface MessageSourceMap { 'symphonai-report-nudge': { kind: 'symphonai-report-nudge' } }
 }
 export const name = 'symphonai-work-tools'
 export const inject = ['tools', 'symphonaiBoard', 'subagents', 'symphonaiRouting', 'agents', 'shell', 'workingDirectory', 'shellEnv']
-export interface Config { role: 'leader' | 'implementer' | 'explorer' | 'reviewer' }
+export interface Config { role: 'leader' | 'implementer' | 'explorer' | 'reviewer' | 'planner' }
 const output = { schema: { type: 'json' as const }, render: (_args: unknown, value: unknown) => [{ type: 'text' as const, text: JSON.stringify(value) }] }
 const resultItems = (flag: 'met') => ({ type: 'object' as const, additionalProperties: false, properties: { number: { type: 'integer' as const, required: true as const, description: 'The 1-based number from the spec.' }, [flag]: { type: 'boolean' as const, required: true as const }, evidence: { type: 'string' as const, required: true as const, description: 'One line of actual evidence.' } } })
 const field = (required = false) => ({ type: 'string' as const, ...(required ? { required: true as const } : {}) })
 const latestSpec = (entries: readonly Entry[]) => entries.findLast(entry => entry.spec !== undefined && entry.error === undefined)
 
 export function apply(ctx: Context, config: Config): void {
-  if (config.role !== 'leader' && config.role !== 'implementer' && config.role !== 'explorer' && config.role !== 'reviewer') throw new Error('Work tools need a Leader, Implementer or Explorer role.')
+  if (config.role !== 'leader' && config.role !== 'implementer' && config.role !== 'explorer' && config.role !== 'reviewer' && config.role !== 'planner') throw new Error('Work tools need a Leader, Implementer or Explorer role.')
   const caller = (exec: Pick<ToolRunContext, 'agent'>) => {
     if (exec.agent === undefined) throw new Error('Work tools require a calling agent.')
     const root = ctx.symphonaiBoard.root(exec.agent)
@@ -31,6 +33,7 @@ export function apply(ctx: Context, config: Config): void {
   const revise = (root: string, child: string, id: string, change: (entry: Entry) => Entry) => ctx.symphonaiBoard.store.mutate(root, agents => ({
     agents: agents.map(agent => agent.id === child ? { ...agent, entries: agent.entries.map(entry => entry.id === id ? change(entry) : entry) } : agent), result: undefined,
   }))
+  if (config.role === 'planner') { registerPlans(ctx); return }
   if (config.role === 'reviewer') { registerReviews(ctx); return }
   if (config.role === 'explorer') { registerAnswers(ctx); return }
   if (config.role === 'implementer') {
@@ -89,6 +92,7 @@ export function apply(ctx: Context, config: Config): void {
     return
   }
 
+  registerApprovals(ctx)
   ctx.on('tools/execute', async (exec, next) => {
     if (exec.name !== 'send_message' || exec.agent === undefined) return next()
     const root = caller(exec)
@@ -101,7 +105,7 @@ export function apply(ctx: Context, config: Config): void {
     const note = { id: randomUUID(), text: message }
     const entryId = await ctx.symphonaiBoard.store.mutate(root.id, agents => {
       const agent = agents.find(value => value.id === target)
-      const entry = agent?.entries.findLast(entry => (entry.spec || entry.question || entry.review) && entry.error === undefined)
+      const entry = agent?.entries.findLast(entry => (entry.spec || entry.question || entry.review || entry.planning) && entry.error === undefined)
       if (agent === undefined || entry === undefined) throw new Error('No spec exists for this note. Call agent with agent_id and a spec.')
       return { agents: agents.map(value => value.id === target ? { ...value, entries: value.entries.map(value => value.id === entry.id ? { ...value, notes: [...value.notes ?? [], note] } : value) } : value), result: entry.id }
     })
@@ -114,47 +118,52 @@ export function apply(ctx: Context, config: Config): void {
   })
 
   const definition = defineTool({
-    name: 'agent', description: 'Delegate a spec to an implementer (default role), one code question to an explorer, or spec_ids to a reviewer. Explorer calls need question and optional context, not spec fields. Every call sets follows to an earlier S, Q or R id or new. New work reuses an idle agent of that role or starts one within its limit.',
-    parameters: { role: { type: 'string', enum: ['implementer', 'explorer', 'reviewer'], description: 'Defaults to implementer. Explorers answer code questions; Reviewers check spec_ids. Both change nothing.' }, spec_ids: { type: 'array', items: { type: 'string' }, description: 'Reviewer only: ids of specs with reports to review.' }, question: field(), description: { ...field(), description: 'Display description, at most 200 characters.' }, goal: field(), edit: field(), acceptance_criteria: { type: 'array', items: { type: 'string' }, description: 'At least one criterion; numbered from 1 in the spec.' }, do_not_touch: field(), context: field(), contract: field(), no_checks: { ...field(), description: 'One-line reason only for work that cannot be run, such as documentation. Supply this or one to three checks, never both.' }, checks: { type: 'array', items: { type: 'string' }, description: 'One to three one-off commands proving this spec. The system runs them once at report time.' }, cwd: field(), agent_id: field(), follows: { type: 'string', required: true, description: 'The work id this continues, such as S2 or Q2, including fixes and follow-up questions. Use new only for work that does not continue an earlier spec.' } },
-    output: { ...output, presentationMeta: (_args, value) => ({ symphonaiSpec: value }), render: (_args, value) => { const delivered = value as { subagentId: string; isNew: boolean; specId?: string; questionId?: string; reviewId?: string; label: string }; return [{ type: 'text', text: `${delivered.reviewId ? `Review ${delivered.reviewId}` : delivered.questionId ? `Question ${delivered.questionId}` : `Spec ${delivered.specId}`} delivered to ${delivered.label} (${delivered.isNew ? 'new agent' : 'existing agent'}).` }] } },
+    name: 'agent', description: 'Delegate a spec to an implementer (default role), one code question to an explorer, spec_ids to a reviewer, or goal/context to a planner. Use draft to send an approved plan draft as new Implementer work. Explorer calls need question and optional context, not spec fields. Every call sets follows to an earlier S, Q, R or P id or new. New work reuses an idle agent of that role or starts one within its limit.',
+    parameters: { role: { type: 'string', enum: ['implementer', 'explorer', 'reviewer', 'planner'], description: 'Defaults to implementer. Explorers answer code questions; Reviewers check spec_ids. Both change nothing.' }, draft: { ...field(), description: 'Send an approved plan draft, such as P1.2. No spec overrides; dependencies must have completed.' }, spec_ids: { type: 'array', items: { type: 'string' }, description: 'Reviewer only: ids of specs with reports to review.' }, question: field(), description: { ...field(), description: 'Display description, at most 200 characters.' }, goal: field(), edit: field(), acceptance_criteria: { type: 'array', items: { type: 'string' }, description: 'At least one criterion; numbered from 1 in the spec.' }, do_not_touch: field(), context: field(), contract: field(), no_checks: { ...field(), description: 'One-line reason only for work that cannot be run, such as documentation. Supply this or one to three checks, never both.' }, checks: { type: 'array', items: { type: 'string' }, description: 'One to three one-off commands proving this spec. The system runs them once at report time.' }, cwd: field(), agent_id: field(), follows: { type: 'string', required: true, description: 'The work id this continues, such as S2 or Q2, including fixes and follow-up questions. Use new only for work that does not continue an earlier spec.' } },
+    output: { ...output, presentationMeta: (_args, value) => ({ symphonaiSpec: value }), render: (_args, value) => { const delivered = value as { subagentId: string; isNew: boolean; specId?: string; questionId?: string; reviewId?: string; planning?: boolean; label: string }; return [{ type: 'text', text: `${delivered.planning ? 'Planning request' : delivered.reviewId ? `Review ${delivered.reviewId}` : delivered.questionId ? `Question ${delivered.questionId}` : `Spec ${delivered.specId}`} delivered to ${delivered.label} (${delivered.isNew ? 'new agent' : 'existing agent'}).` }] } },
     isConcurrencySafe: () => true,
     async execute(args, exec) {
       const root = caller(exec)
       const role = args.role ?? 'implementer'
-      if (role !== 'implementer' && role !== 'explorer' && role !== 'reviewer') throw new Error('Unknown agent role.')
+      if (role !== 'implementer' && role !== 'explorer' && role !== 'reviewer' && role !== 'planner') throw new Error('Unknown agent role.')
+      const planning = role === 'planner' ? planningSchema.parse(args) : undefined
+      if (args.draft && ['goal', 'edit', 'description', 'acceptance_criteria', 'checks', 'no_checks', 'context', 'contract', 'do_not_touch', 'cwd', 'question', 'spec_ids'].some(field => Reflect.get(args, field) !== undefined)) throw new Error('Send the approved draft without spec overrides.')
+      const approvedDraft = args.draft ? await ctx.symphonaiBoard.plans.resolve(root.id, args.draft) : undefined
       const review = role === 'reviewer' ? reviewRequestSchema.parse(args) : undefined
       const automaticBatch = ctx.symphonaiBoard.reviews.automaticBatch(exec)
       const batch = automaticBatch ?? batchFor(root.agent)
       const question = role === 'explorer' ? questionSchema.parse(args) : undefined
-      const spec = role === 'implementer' ? parseSpec(args) : undefined
+      const spec = role === 'implementer' ? parseSpec(approvedDraft ?? args) : undefined
       exec.signal.throwIfAborted()
       const routing = ctx.get('symphonaiRouting') as { get(exec: Pick<ToolRunContext, 'agent' | 'token'>): { id: Agent['id']; isNew: boolean } }
       const { id: childId, isNew } = routing.get(exec)
       if (!isNew && ctx.agents.get(childId)?.status === 'running') throw new Error(`Agent ${childId} is busy. Wait for it to finish.`)
-      const entry: Entry = { id: randomUUID(), batch_id: batch, ...(review ? { review: { ...review, round: 1, automatic: automaticBatch !== undefined } } : question ? { question } : { spec }) }
+      const entry: Entry = { id: randomUUID(), batch_id: batch, ...(planning ? { planning } : review ? { review: { ...review, round: 1, automatic: automaticBatch !== undefined } } : question ? { question } : { spec }) }
       const selection = isNew ? await ctx.symphonaiBoard.roles.select(role, root.agent, exec.signal) : undefined
       const { label, specId, reviewMessage } = await ctx.symphonaiBoard.store.mutate(root.id, agents => {
-        const specId = review ? nextReviewId(agents) : question ? nextQuestionId(agents) : nextSpecId(agents, args.follows)
+        const specId = planning ? '' : review ? nextReviewId(agents) : question ? nextQuestionId(agents) : nextSpecId(agents, args.follows)
+        const sending = args.draft ? resolveDraft(agents, args.draft, id => ctx.agents.get(id as Agent['id'])?.status === 'running') : undefined
+        const currentAgents = sending ? agents.map(agent => ({ ...agent, entries: agent.entries.map(entry => entry.id === sending.planEntry.id ? { ...entry, plan: { ...entry.plan!, drafts: entry.plan!.drafts.map((draft, index) => index === sending.number - 1 ? { ...draft, sent_as: specId } : draft) } } : entry) })) : [...agents]
         const rounds = agents.flatMap(agent => agent.entries).filter(entry => entry.batch_id === batch && entry.review).length
         if (review && automaticBatch !== undefined && agents.some(agent => agent.entries.some(entry => entry.batch_id === batch && entry.review && review.spec_ids.every(id => entry.review!.spec_ids.includes(id))))) throw new Error('This round has already been reviewed or reserved for review.')
         if (review && rounds >= 2) throw new Error('Review cap reached: two reviews have already started for this batch. Stop and tell the person about remaining must_fix findings.')
         if (review && review.spec_ids.some(id => !agents.some(agent => agent.entries.some(entry => entry.spec_id === id && entry.spec && entry.report)))) throw new Error('Each reviewed spec id must exist and have a report.')
-        const savedEntry: Entry = { ...entry, ...(review ? { review_id: specId, review: { ...review, round: rounds + 1, automatic: automaticBatch !== undefined } } : question ? { question_id: specId } : { spec_id: specId }), ...(args.follows === 'new' ? {} : { follows: args.follows }) }
+        const savedEntry: Entry = { ...entry, ...(args.draft ? { draft_id: args.draft } : {}), ...(planning ? {} : review ? { review_id: specId, review: { ...review, round: rounds + 1, automatic: automaticBatch !== undefined } } : question ? { question_id: specId } : { spec_id: specId }), ...(args.follows === 'new' ? {} : { follows: args.follows }) }
         const prior = agents.find(agent => agent.id === childId)
         const sameRole = agents.filter(agent => (agent.role ?? 'implementer') === role)
         const used = new Set(sameRole.filter(agent => agent.entries.some(entry => entry.error === undefined)).map(agent => agent.number ?? sameRole.indexOf(agent) + 1))
         const number = prior?.number ?? (prior === undefined ? [1, 2, 3].find(number => !used.has(number)) : sameRole.indexOf(prior) + 1)
         if (number === undefined) throw new Error(`No ${role} number is available.`)
-        const label = `${role === 'reviewer' ? 'Reviewer' : role === 'explorer' ? 'Explorer' : 'Implementer'} ${number}`
-        return { agents: prior === undefined ? [...agents, { id: childId, role, label, number, ...(selection?.model ? { model: selection.model } : {}), entries: [savedEntry] }]
-          : agents.map(agent => agent.id === childId ? { ...agent, entries: [...agent.entries, savedEntry] } : agent), result: { label, specId, reviewMessage: review ? reviewPrompt(savedEntry, agents) : undefined } }
+        const label = `${role === 'planner' ? 'Planner' : role === 'reviewer' ? 'Reviewer' : role === 'explorer' ? 'Explorer' : 'Implementer'} ${number}`
+        return { agents: prior === undefined ? [...currentAgents, { id: childId, role, label, number, ...(selection?.model ? { model: selection.model } : {}), entries: [savedEntry] }]
+          : currentAgents.map(agent => agent.id === childId ? { ...agent, entries: [...agent.entries, savedEntry] } : agent), result: { label, specId, reviewMessage: review ? reviewPrompt(savedEntry, agents) : undefined } }
       })
-      const message = reviewMessage ?? (question ? questionPrompt(question, specId, args.follows) : prompt(spec!, specId, !isNew, args.follows))
-      const ids: Record<string, string> = review ? { reviewId: specId } : question ? { questionId: specId } : { specId }
+      const message = planning ? `${args.follows === 'new' ? 'Planning request' : `Follow-up to ${args.follows}. Revise the plan in a new submission.`}\n\n## Goal\n${planning.goal}${planning.context ? `\n\n## Context\n${planning.context}` : ''}` : reviewMessage ?? (question ? questionPrompt(question, specId, args.follows) : prompt(spec!, specId, !isNew, args.follows))
+      const ids: Record<string, string | boolean> = planning ? { planning: true } : review ? { reviewId: specId } : question ? { questionId: specId } : { specId }
       try {
         if (!isNew) {
           await ctx.subagents.sendMessage(root.agent, childId, [{ type: 'text', text: message }], { signal: exec.signal })
-          return { kind: 'activation', subagentId: childId, isNew: false, entryId: entry.id, ...ids, label, description: review ? `Review ${review.spec_ids.join(', ')}` : spec?.description ?? question!.question }
+          return { kind: 'activation', subagentId: childId, isNew: false, entryId: entry.id, ...ids, label, description: planning ? planning.goal : review ? `Review ${review.spec_ids.join(', ')}` : spec?.description ?? question!.question }
         }
         const maxDepth = ctx.subagents.resolveMaxDepth(undefined)
         const started = await ctx.subagents.startActivation({
@@ -167,9 +176,9 @@ export function apply(ctx: Context, config: Config): void {
           await revise(root.id, childId, entry.id, value => ({ ...value, stop_reason: result.stopReason, ...(text ? { unformatted: text } : {}) }))
         }, async () => { await revise(root.id, childId, entry.id, value => ({ ...value, error: 'Agent activation failed.' })) })
           .catch(() => { ctx.logger.warn('Could not save the agent completion fallback.') })
-        return { kind: 'activation', subagentId: started.childId, isNew: true, entryId: entry.id, ...ids, label, description: review ? `Review ${review.spec_ids.join(', ')}` : spec?.description ?? question!.question }
+        return { kind: 'activation', subagentId: started.childId, isNew: true, entryId: entry.id, ...ids, label, description: planning ? planning.goal : review ? `Review ${review.spec_ids.join(', ')}` : spec?.description ?? question!.question }
       } catch (error) {
-        await revise(root.id, childId, entry.id, value => ({ ...value, error: review ? 'Review delivery failed.' : question ? 'Question delivery failed.' : 'Spec delivery failed.' }))
+        await revise(root.id, childId, entry.id, value => ({ ...value, error: planning ? 'Planning request delivery failed.' : review ? 'Review delivery failed.' : question ? 'Question delivery failed.' : 'Spec delivery failed.' }))
         throw error
       }
     },

@@ -35,10 +35,10 @@ export function readActivity(chat: ChatSnapshot): TurnActivity[] {
       if ((node.kind === 'user' || node.kind === 'steering') && source.kind === 'user') human = true
       if (source.kind === 'symphonai-review') agentStarted = true
       if (node.kind === 'turn-trigger' && (source.kind === 'agent-message' || source.kind === 'subagent-settled')) agentStarted = true
-      if (toolName(node) === 'ask_user_question') question = true
+      if (toolName(node) === 'ask_user_question' || toolName(node) === 'request_approval') question = true
       if (node.kind === 'assistant-step') {
         const blocks = Array.isArray(data.blocks) ? data.blocks.map(record) : []
-        if (blocks.some(block => block.kind === 'tool-call' && block.name === 'ask_user_question')) question = true
+        if (blocks.some(block => block.kind === 'tool-call' && (block.name === 'ask_user_question' || block.name === 'request_approval'))) question = true
         if (asksPerson(blocks.filter(block => block.kind === 'text').map(block => block.text).join('\n'))) question = true
       }
     }
