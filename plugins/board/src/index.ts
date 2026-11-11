@@ -5,20 +5,25 @@ import type {} from '@deepseek-ai/dsh-client-connection'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type {} from '@deepseek-ai/dsh-subagent'
 import { WorkStore, validateSessionId } from './store.js'
+import { roleService, type Config } from './settings.js'
+export { Config } from './settings.js'
 import { WORK_ROUTE } from './work.js'
 
 export const name = 'symphonai-board'
-export const inject = ['agents', 'agentPresets', 'subagents']
+export const inject = ['agents', 'agentPresets', 'subagents', 'llm']
 export interface BoardService {
+  roles: ReturnType<typeof roleService>
   store: WorkStore
   root(agent: Agent): { id: string; leader: boolean }
   assertOwner(rootId: string, owner: string, signal: AbortSignal): Promise<void>
 }
 declare module '@deepseek-ai/cordis' { interface Context { symphonaiBoard: BoardService } }
 
-export function apply(ctx: Context): void {
+export function apply(ctx: Context, config: Config): void {
   const store = new WorkStore()
+  const roleSettings = roleService(ctx, config)
   ctx.provide('symphonaiBoard', {
+    roles: roleSettings,
     store,
     root(agent) {
       const preset = ctx.agentPresets.composedPreset(agent.ctx)
@@ -40,6 +45,15 @@ export function apply(ctx: Context): void {
     },
   })
   ctx.inject(['webServer', 'connection'], scope => {
+    scope.effect(() => scope.webServer.register({
+      kind: 'exact', path: '/symphonai/models',
+      resource: async request => {
+        const rejection = scope.connection.requestRejection(request)
+        if (rejection !== undefined) return new Response('unauthorized', { status: rejection })
+        try { return Response.json(await roleSettings.catalog(), { headers: { 'Cache-Control': 'no-store' } }) }
+        catch { return new Response('Models unavailable.', { status: 503 }) }
+      },
+    }))
     scope.effect(() => scope.webServer.register({
       kind: 'exact', path: WORK_ROUTE,
       resource: async request => {

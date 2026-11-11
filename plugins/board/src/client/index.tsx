@@ -1,3 +1,5 @@
+import { RoleSettingsView, type RolesForm } from './settings.js'
+import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import { useEffect } from 'react'
 import { useWork } from './use-work.js'
 import { agentName } from './presentation.js'
@@ -24,6 +26,7 @@ declare module '@deepseek-ai/dsh-api-session-controller/client' {
 
 type SessionProps = ScopeStandardProps<'session'>
 export interface Actions {
+  rolesForm: RolesForm
   openAgents(): void
   openAgent(address: SubagentAddress): void
   retainLeader(id: SessionId): () => void
@@ -67,7 +70,7 @@ function WorkEntry({ entry, waiting }: { entry: Entry; waiting: boolean }) {
       {entry.spec.context ? <><h4>Context</h4><p>{entry.spec.context}</p></> : null}
       {entry.spec.contract ? <><h4>Contract</h4><p>{entry.spec.contract}</p></> : null}
       <h4>Acceptance criteria</h4>{Array.isArray(entry.spec.acceptance_criteria) ? <ol>{entry.spec.acceptance_criteria.map((criterion, index) => <li key={index}>{criterion}</li>)}</ol> : <p>{entry.spec.acceptance_criteria}</p>}
-      {'edit' in entry.spec ? entry.spec.checks?.length ? <><h4>Checks</h4><ol>{entry.spec.checks.map((check, index) => <li key={index}>{check}</li>)}</ol></> : null
+      {'edit' in entry.spec ? entry.spec.checks?.length ? <><h4>Checks</h4><ol>{entry.spec.checks.map((check, index) => <li key={index}>{check}</li>)}</ol></> : entry.spec.no_checks ? <><h4>Checks</h4><p>{entry.spec.no_checks}</p></> : null
         : entry.spec.validation ? <><h4>Validation</h4><p>{entry.spec.validation}</p></> : null}
       {entry.spec.cwd ? <p>Directory: {entry.spec.cwd}</p> : null}</> : <p>{entry.follow_up}</p>}
     {entry.notes?.length ? <section aria-label="Notes"><h4>Notes</h4>{entry.notes.map(note => <div key={note.id}><p>{note.text}</p>{note.error ? <p role="status">{note.error}</p> : null}</div>)}</section> : null}
@@ -76,7 +79,7 @@ function WorkEntry({ entry, waiting }: { entry: Entry; waiting: boolean }) {
     {entry.report ? <section aria-label="Report"><h3>Report</h3><h4>Outcome</h4><p>{entry.report.outcome ?? 'completed'}</p>
       {'criteria' in entry.report ? <>
         <h4>Acceptance criteria</h4><ol>{entry.report.criteria.map(item => <li key={item.number} value={item.number}><span aria-label={item.met ? 'Met' : 'Not met'}>{item.met ? '✓' : '✗'}</span> {item.evidence}</li>)}</ol>
-        {entry.report.checks?.length ? <><h4>Checks</h4><ol>{entry.report.checks.map(item => <li key={item.number} value={item.number}>{'source' in item ? <details><summary>{item.passed ? '✓' : '✗'} Run by the system: {item.command}</summary><p>{item.timed_out ? 'Timeout' : item.aborted ? 'Cancelled' : `Exit code: ${item.exit_code ?? 'unavailable'}`}</p><pre>{item.output}</pre></details> : <><span aria-label={item.passed ? 'Passed' : 'Failed'}>{item.passed ? '✓' : '✗'}</span> Agent-claimed: {item.evidence}</>}</li>)}</ol></> : <p>No checks</p>}
+        {entry.report.checks?.length ? <><h4>Checks</h4><ol>{entry.report.checks.map(item => <li key={item.number} value={item.number}>{'source' in item ? <details><summary>{item.passed ? '✓' : '✗'} Run by the system: {item.command}</summary><p>{item.timed_out ? 'Timeout' : item.aborted ? 'Cancelled' : `Exit code: ${item.exit_code ?? 'unavailable'}`}</p><pre>{item.output}</pre></details> : <><span aria-label={item.passed ? 'Passed' : 'Failed'}>{item.passed ? '✓' : '✗'}</span> Agent-claimed: {item.evidence}</>}</li>)}</ol></> : <p>{entry.spec && 'no_checks' in entry.spec && entry.spec.no_checks ? entry.spec.no_checks : 'No checks'}</p>}
       </> : null}
       <h4>Summary</h4><p>{entry.report.summary}</p>
       <h4>Changed files</h4>{entry.report.changed_files.length ? <ul>{entry.report.changed_files.map((file, index) => <li key={index}>{file}</li>)}</ul> : <p>None.</p>}
@@ -117,12 +120,18 @@ function AgentsPanel(props: ScopeStandardProps<'session'> & Actions) {
         </details>
       </li>)}
     </ul>
+    <RoleSettingsView form={props.rolesForm} />
   </section>
 }
 
 const styles = `
 .symphonai-agents-action{font:inherit;color:inherit;background:transparent;border:1px solid color-mix(in srgb,currentColor 18%,transparent);border-radius:7px;padding:5px 9px;cursor:pointer;white-space:normal}
 .symphonai-agents-panel{box-sizing:border-box;padding:16px;color:inherit;font:inherit;overflow:auto;min-width:0;height:100%}
+.symphonai-role-settings{margin-top:24px;border-top:1px solid color-mix(in srgb,currentColor 15%,transparent);padding-top:12px}
+.symphonai-role-settings fieldset{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0;min-width:0}
+.symphonai-role-settings label{display:flex;align-items:center;gap:6px;min-width:0}
+.symphonai-role-settings select{max-width:100%;min-width:0;font:inherit;color:inherit;background:var(--dsh-surface,Canvas)}
+.symphonai-role-settings p{font-size:12px}
 .symphonai-agents-panel h2{font-size:16px;line-height:1.4;margin:0 0 16px}
 .symphonai-agents-leader{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px;padding:12px 0;border-bottom:1px solid color-mix(in srgb,currentColor 15%,transparent)}
 .symphonai-agents-leader span,.symphonai-agents-status{font-size:12px;opacity:.75}
@@ -147,7 +156,7 @@ const styles = `
 .symphonai-status-strip button:focus-visible,.symphonai-agents-action:focus-visible,.symphonai-agents-row:focus-visible{outline:2px solid currentColor;outline-offset:2px}
 `
 
-export const inject = ['uiConversation', 'slots', 'sessions', 'sidebarRight', 'sidebarRightTabs', 'uiWorkspace']
+export const inject = ['uiConversation', 'slots', 'sessions', 'sidebarRight', 'sidebarRightTabs', 'uiWorkspace', 'configForms']
 export function apply(ctx: Context): void {
   ctx.effect(() => {
     const style = document.createElement('style')
@@ -157,6 +166,7 @@ export function apply(ctx: Context): void {
     return () => style.remove()
   })
   const actions: Actions = {
+    rolesForm: ctx.configForms.get('symphonai-board'),
     openAgents: () => ctx.sidebarRight.openTab(KIND),
     openAgent: address => ctx.uiWorkspace.openSession(address),
     retainLeader: id => {

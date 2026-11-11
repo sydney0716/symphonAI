@@ -34,7 +34,8 @@
         "@deepseek-ai/dsh-client-ui-session",
         "@deepseek-ai/dsh-client-ui-conversation",
         "@deepseek-ai/dsh-client-ui-chat",
-        "@deepseek-ai/dsh-client-ui-tool"
+        "@deepseek-ai/dsh-client-ui-tool",
+        "@deepseek-ai/dsh-client-ui-settings"
       ]
     }
   },
@@ -62,10 +63,14 @@
     "@deepseek-ai/dsh-llm": "0.2.2-rc.1",
     "@deepseek-ai/dsh-client-ui-chat": "0.2.2-rc.1",
     "@deepseek-ai/dsh-client-ui-tool": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-client-ui-primitives": "0.2.2-rc.1"
+    "@deepseek-ai/dsh-client-ui-primitives": "0.2.2-rc.1",
+    "@deepseek-ai/dsh-settings": "0.2.2-rc.1",
+    "@deepseek-ai/dsh-client-ui-settings": "0.2.2-rc.1"
   },
   "dependencies": {
     "@deepseek-ai/dsh-home-paths": "0.2.2-rc.1",
-    "zod": "4.4.3"
+    "zod": "4.4.3",
+    "@deepseek-ai/schemastery": "3.19.0",
+    "@deepseek-ai/dsh-subagent": "0.2.2-rc.1"
   }
 }

@@ -5,8 +5,6 @@
 - insert:
     - id: symphonai-leader-policy
       name: '@symphonai/bundle/leader'
-      config:
-        maxImplementers: 3
     - id: preset-leader
       name: '@deepseek-ai/dsh-agent-preset'
       config:

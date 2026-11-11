@@ -40,7 +40,7 @@ export const entrySchema = z.object({
   notes: z.array(z.object({ id: z.string().uuid(), text, error: z.string().max(1000).optional() })).max(256).optional(),
   check_results: z.array(systemCheckSchema).optional(), report: z.union([systemReportSchema, numberedReportSchema, legacyReportSchema]).optional(), unformatted: z.string().max(20000).optional(), error: z.string().max(1000).optional(), stop_reason: z.string().max(100).optional(),
 }).refine(value => (value.spec === undefined) !== (value.follow_up === undefined), 'Entry needs a spec or follow-up.')
-export const fileSchema = z.object({ version: z.literal(1), agents: z.array(z.object({ id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/), label: z.string().max(200), number: z.number().int().min(1).max(256).optional(), entries: z.array(entrySchema).max(256) })).max(256) }).superRefine((value, context) => {
+export const fileSchema = z.object({ version: z.literal(1), agents: z.array(z.object({ id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/), label: z.string().max(200), model: z.object({ provider: z.string(), model: z.string(), name: z.string(), providerName: z.string() }).optional(), number: z.number().int().min(1).max(256).optional(), entries: z.array(entrySchema).max(256) })).max(256) }).superRefine((value, context) => {
   const agents = new Set<string>(), entries = new Set<string>(), specs = new Set<string>()
   for (const agent of value.agents) {
     if (agents.has(agent.id)) context.addIssue({ code: 'custom', message: 'Duplicate agent id.' })

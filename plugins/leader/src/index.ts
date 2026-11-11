@@ -11,7 +11,7 @@ declare module '@deepseek-ai/cordis' {
 }
 
 export const name = 'symphonai-leader'
-export const inject = ['tools', 'agentPresets', 'agents', 'shell', 'sandbox', 'subagents']
+export const inject = ['tools', 'agentPresets', 'agents', 'shell', 'sandbox', 'subagents', 'symphonaiBoard']
 
 const fileChangingTools = new Set(['write', 'edit', 'apply_patch', 'str_replace_editor'])
 const shellTools = new Set(['bash', 'pwsh'])
@@ -47,22 +47,16 @@ function wrap(service: object, methods: Record<string, (call: Method, ...args: u
   })
 }
 
-export interface Config {
-  maxImplementers?: number
-}
-
-export function apply(ctx: Context, config: Config = {}): void {
-  const maxImplementers = config.maxImplementers ?? 3
-  if (!Number.isSafeInteger(maxImplementers) || maxImplementers < 1) {
-    throw new Error('symphonai-leader: maxImplementers must be a positive safe integer')
-  }
+export function apply(ctx: Context): void {
+  type Role = 'implementer' | 'explorer' | 'reviewer' | 'planner'
+  const roleSettings = () => (ctx.get('symphonaiBoard') as { roles: { settings(): Record<Role, { limit: number }> } }).roles.settings()
   type Session = NonNullable<ToolExecution['agent']>['session']
   type Child = {
     readonly id: NonNullable<ToolExecution['agent']>['id']
     readonly mode?: string
     readonly label?: string
   }
-  type Reservation = { id: Child['id']; isNew: boolean; seenRunning: boolean; delivered: boolean; release?: () => void }
+  type Reservation = { role: Role; id: Child['id']; isNew: boolean; seenRunning: boolean; delivered: boolean; release?: () => void }
   type TeamState = { pending: Map<ToolExecution['token'], Reservation>; tail: Promise<void> }
   const teams = new WeakMap<Session, TeamState>()
   const claims = new Map<Child['id'], Reservation>()
@@ -148,14 +142,21 @@ export function apply(ctx: Context, config: Config = {}): void {
     try {
       exec.signal.throwIfAborted()
       const subagents = ctx.get('subagents') as { listChildren(id: Child['id'], signal: AbortSignal): Promise<readonly Child[]> }
-      const roster = (await subagents.listChildren(agent.id, exec.signal)).filter(child => child.mode === 'continuable')
+      const args = fields(exec.arguments)
+      const role = (args.role ?? 'implementer') as Role
+      const limits = roleSettings()
+      if (!Object.hasOwn(limits, role)) return { kind: 'deny', reason: 'Unknown agent role.' }
+      const limit = limits[role].limit
+      const all = (await subagents.listChildren(agent.id, exec.signal)).filter(child => child.mode === 'continuable')
+      const roster = all.filter(child => (ctx.agents.get(child.id) === undefined ? child.label?.toLowerCase().startsWith(role) : ctx.agentPresets.composedPreset(ctx.agents.get(child.id)!.ctx) === role))
       const known = new Set(roster.map(child => child.id))
       for (const [token, claim] of team.pending) {
         if (known.has(claim.id) && (claim.seenRunning || ctx.agents.get(claim.id)?.status === 'running')) forget(team, token, claim)
       }
       const busy = (id: Child['id']) => ctx.agents.get(id)?.status === 'running' || claims.has(id)
+      const active = new Set([...roster.filter(child => busy(child.id)).map(child => child.id), ...[...team.pending.values()].filter(claim => claim.role === role).map(claim => claim.id)])
+      if (active.size >= limit) return { kind: 'deny', reason: `All ${limit} ${role} agents are busy or starting. Wait for one to finish, then call agent with the next spec.` }
       const members = roster.map(child => `${child.id} (${JSON.stringify(child.label)}) [${busy(child.id) ? 'busy' : 'idle'}]`).join(', ') || 'none'
-      const args = fields(exec.arguments)
       let id: Child['id'] | undefined
       let requested = args.agent_id
       if (args.follows !== 'new') {
@@ -193,11 +194,11 @@ export function apply(ctx: Context, config: Config = {}): void {
       }
       const isNew = id === undefined
       if (isNew) {
-        const occupied = new Set([...known, ...[...team.pending.values()].filter(claim => claim.isNew).map(claim => claim.id)])
-        if (occupied.size >= maxImplementers) return { kind: 'deny', reason: `All ${maxImplementers} agents are busy or starting. Wait for one to finish, then call agent with the next spec.` }
+        const occupied = new Set([...known, ...[...team.pending.values()].filter(claim => claim.isNew && claim.role === role).map(claim => claim.id)])
+        if (occupied.size >= limit) return { kind: 'deny', reason: `All ${limit} agents are busy or starting. Wait for one to finish, then call agent with the next spec.` }
         id = `agent-${(globalThis as typeof globalThis & { crypto: { randomUUID(): string } }).crypto.randomUUID()}` as Child['id']
       }
-      const reservation: Reservation = { id: id!, isNew, seenRunning: false, delivered: false, release }
+      const reservation: Reservation = { role, id: id!, isNew, seenRunning: false, delivered: false, release }
       team.pending.set(exec.token, reservation)
       claims.set(reservation.id, reservation)
       reserved = true

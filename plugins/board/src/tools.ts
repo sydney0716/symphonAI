@@ -121,6 +121,7 @@ export function apply(ctx: Context, config: Config): void {
       const { id: childId, isNew } = routing.get(exec)
       if (!isNew && ctx.agents.get(childId)?.status === 'running') throw new Error(`Agent ${childId} is busy. Wait for it to finish.`)
       const entry: Entry = { id: randomUUID(), spec }
+      const selection = isNew ? await ctx.symphonaiBoard.roles.select('implementer', root.agent, exec.signal) : undefined
       const { label, specId } = await ctx.symphonaiBoard.store.mutate(root.id, agents => {
         const specId = nextSpecId(agents, args.follows)
         const savedEntry: Entry = { ...entry, spec_id: specId, ...(args.follows === 'new' ? {} : { follows: args.follows }) }
@@ -129,7 +130,7 @@ export function apply(ctx: Context, config: Config): void {
         const number = prior?.number ?? (prior === undefined ? [1, 2, 3].find(number => !used.has(number)) : agents.indexOf(prior) + 1)
         if (number === undefined) throw new Error('No implementer number is available.')
         const label = `Implementer ${number}`
-        return { agents: prior === undefined ? [...agents, { id: childId, label, number, entries: [savedEntry] }]
+        return { agents: prior === undefined ? [...agents, { id: childId, label, number, ...(selection?.model ? { model: selection.model } : {}), entries: [savedEntry] }]
           : agents.map(agent => agent.id === childId ? { ...agent, entries: [...agent.entries, savedEntry] } : agent), result: { label, specId } }
       })
       try {
@@ -140,7 +141,7 @@ export function apply(ctx: Context, config: Config): void {
         const maxDepth = ctx.subagents.resolveMaxDepth(undefined)
         const started = await ctx.subagents.startActivation({
           provider: 'spawn', childId, label,
-          request: { prompt: [{ type: 'text', text: prompt(spec, specId, false, args.follows as string) }], parent: root.agent, agentPreset: 'implementer', ...(maxDepth === undefined ? {} : { maxDepth }), ...(spec.cwd === undefined ? {} : { cwd: spec.cwd }) },
+          request: { prompt: [{ type: 'text', text: prompt(spec, specId, false, args.follows as string) }], parent: root.agent, ...(selection?.agentOptions ? { agentOptions: selection.agentOptions } : {}), agentPreset: 'implementer', ...(maxDepth === undefined ? {} : { maxDepth }), ...(spec.cwd === undefined ? {} : { cwd: spec.cwd }) },
           signal: exec.signal, delivery: 'parent',
         })
         void started.result.then(async result => {
