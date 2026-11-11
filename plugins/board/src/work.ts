@@ -25,6 +25,8 @@ export function parseSpec(raw: unknown): z.infer<typeof specSchema> {
 }
 const legacySpecSchema = z.object({ ...commonSpec, scope: z.string().trim().max(20000), acceptance_criteria: text, validation: optionalText })
 const evidence = z.string().trim().min(1).max(2000).refine(value => !/[\r\n\u2028\u2029]/.test(value), 'Evidence must be one line.')
+export const questionSchema = z.object({ question: text, context: optionalText })
+export const answerSchema = z.object({ answer: text, references: list.refine(items => items.every(item => !/[\r\n\u2028\u2029]/.test(item) && /^.+:[1-9]\d*$/.test(item)), 'References must each be one path:line.').optional() })
 const criterion = z.object({ number: z.number().int(), met: z.boolean(), evidence })
 const check = z.object({ number: z.number().int(), passed: z.boolean(), evidence })
 const commonReport = { summary: text, changed_files: z.array(z.string().min(1).max(4096)).max(256), risks_and_notes: optionalText }
@@ -36,11 +38,11 @@ const systemReportSchema = reportSchema.extend({ checks: z.array(systemCheckSche
 const numberedReportSchema = claimedReportSchema.transform(report => ({ ...report, outcome: report.criteria.some(value => !value.met) || report.checks?.some(value => !value.passed) ? 'failed' as const : 'completed' as const }))
 const legacyReportSchema = z.object({ ...commonReport, outcome: z.enum(['completed', 'failed']).default('completed'), validation: text, acceptance_criteria: text })
 export const entrySchema = z.object({
-  id: z.string().uuid(), spec_id: z.string().regex(/^S[1-9]\d{0,8}(?:F[1-9]\d{0,8})?$/).optional(), follows: z.string().max(32).optional(), spec: z.union([savedSpecSchema, legacySpecSchema]).optional(), follow_up: text.optional(),
+  id: z.string().uuid(), question_id: z.string().regex(/^Q[1-9]\d{0,8}$/).optional(), question: questionSchema.optional(), answer: answerSchema.optional(), spec_id: z.string().regex(/^S[1-9]\d{0,8}(?:F[1-9]\d{0,8})?$/).optional(), follows: z.string().max(32).optional(), spec: z.union([savedSpecSchema, legacySpecSchema]).optional(), follow_up: text.optional(),
   notes: z.array(z.object({ id: z.string().uuid(), text, error: z.string().max(1000).optional() })).max(256).optional(),
   check_results: z.array(systemCheckSchema).optional(), report: z.union([systemReportSchema, numberedReportSchema, legacyReportSchema]).optional(), unformatted: z.string().max(20000).optional(), error: z.string().max(1000).optional(), stop_reason: z.string().max(100).optional(),
-}).refine(value => (value.spec === undefined) !== (value.follow_up === undefined), 'Entry needs a spec or follow-up.')
-export const fileSchema = z.object({ version: z.literal(1), agents: z.array(z.object({ id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/), label: z.string().max(200), model: z.object({ provider: z.string(), model: z.string(), name: z.string(), providerName: z.string() }).optional(), number: z.number().int().min(1).max(256).optional(), entries: z.array(entrySchema).max(256) })).max(256) }).superRefine((value, context) => {
+}).refine(value => [value.spec, value.question, value.follow_up].filter(item => item !== undefined).length === 1 && (value.answer === undefined || value.question !== undefined), 'Entry needs exactly one spec, question or legacy follow-up; answers need a question.')
+export const fileSchema = z.object({ version: z.literal(1), agents: z.array(z.object({ id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/), label: z.string().max(200), role: z.enum(['implementer', 'explorer']).optional(), model: z.object({ provider: z.string(), model: z.string(), name: z.string(), providerName: z.string() }).optional(), number: z.number().int().min(1).max(256).optional(), entries: z.array(entrySchema).max(256) })).max(256) }).superRefine((value, context) => {
   const agents = new Set<string>(), entries = new Set<string>(), specs = new Set<string>()
   for (const agent of value.agents) {
     if (agents.has(agent.id)) context.addIssue({ code: 'custom', message: 'Duplicate agent id.' })
@@ -48,9 +50,10 @@ export const fileSchema = z.object({ version: z.literal(1), agents: z.array(z.ob
     for (const entry of agent.entries) {
       if (entries.has(entry.id)) context.addIssue({ code: 'custom', message: 'Duplicate entry id.' })
       entries.add(entry.id)
-      if (entry.spec_id !== undefined) {
-        if (specs.has(entry.spec_id)) context.addIssue({ code: 'custom', message: 'Duplicate spec id.' })
-        specs.add(entry.spec_id)
+      const workId = entry.spec_id ?? entry.question_id
+      if (workId !== undefined) {
+        if (specs.has(workId)) context.addIssue({ code: 'custom', message: 'Duplicate spec id.' })
+        specs.add(workId)
       }
     }
   }
@@ -101,6 +104,18 @@ export function nextSpecId(agents: readonly WorkAgent[], follows: string): strin
   const base = follows === 'new' ? undefined : follows.split('F')[0]
   if (base) return `${base}F${1 + Math.max(0, ...ids.filter(id => id.startsWith(`${base}F`)).map(id => Number(id.split('F')[1])))}`
   return `S${1 + Math.max(0, ...ids.map(id => Number(id.slice(1).split('F')[0])))}`
+}
+
+/** Questions always get the next Q id, including follow-ups. */
+export function nextQuestionId(agents: readonly WorkAgent[]): string {
+  const ids = agents.flatMap(agent => agent.entries.flatMap(entry => entry.question_id ? [Number(entry.question_id.slice(1))] : []))
+  return `Q${1 + Math.max(0, ...ids)}`
+}
+export function questionPrompt(question: z.infer<typeof questionSchema>, id: string, follows: string): string {
+  return `${follows === 'new' ? `Question ${id}` : `Follow-up to ${follows} (${id}). Continue from your earlier work on ${follows}.`}\n\n${question.question}${question.context ? `\n\n## Context\n${question.context}` : ''}`
+}
+export function answerText(id: string, answer: z.infer<typeof answerSchema>): string {
+  return `## Answer to ${id}\n\n${answer.answer}${answer.references?.length ? `\n\n## References\n\n${answer.references.map(reference => `- ${reference}`).join('\n')}` : ''}`
 }
 
 // Structural public service faces keep this plugin independent of shell backend

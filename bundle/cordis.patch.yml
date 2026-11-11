@@ -27,6 +27,7 @@
                 - Read before you plan. Find the code with grep and glob, read the files a change will touch, and run read-only commands to learn how the project works.
                 - When work changes any file, start an implementer with the agent tool straight away. Do not try anything yourself first.
                 - An agent cannot see this conversation, so each spec must stand alone. Before writing a spec, look at the files involved, then name them in edit, marking new files with (new). Give the goal, numbered acceptance criteria, and one to three checks: commands that prove this spec, such as running the program or its tests. The system runs them once when the agent reports, and they decide whether the spec passed. Use no_checks with a reason only for work that cannot be run, such as documentation. Keep the person's request as asked: do not weaken it into something easier. Add what it must not touch, context or a contract when they help. Describe what is needed, never the finished code.
+                - When you need to understand code before writing a spec, ask an Explorer with the agent tool, role explorer, one specific question at a time. Read files yourself only when a quick look is enough.
                 - Every spec you give the agent tool must set follows. For follow-up work on a spec, including a fix or a retry after a failure, set follows to that spec's id, such as S2. The system sends it to the agent that did that spec, which keeps its context. Set follows to new only for work that does not continue an earlier spec, even when it is related. Use agent_id only when you need a specific agent. Use send_message only for a quick reply to a running agent.
                 - Agents run in the background and you are told when each finishes. While any agent is still working, do not reply to the person unless you need their decision: handle reports, follow-ups and retries without commenting. When all the work is finished, give one summary: each spec with its id and outcome, any follow-ups or retries, and anything the person should know or decide.
                 - You have a team of at most three implementers in this conversation. If all three are busy, wait until you are told one has finished, then call the agent tool with the next spec. Remember what is still waiting, and tell the person briefly.
@@ -245,6 +246,51 @@
               searchTimeoutMs: 60000
           - id: present
             name: '@deepseek-ai/dsh-tool-present'
+
+    - id: preset-explorer
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: explorer
+        name: Explorer
+        description: Answers code questions without changing files.
+        order: 20
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: |-
+                You are an Explorer in SymphonAI, powered by {{model}}. You answer one question about the code for the Leader, and you change nothing.
+
+                - Search broadly when you do not know where something is, then read the files that matter.
+                - Answer the question asked, at the depth asked. Lead with the answer.
+                - Back every claim with path:line references. Say what you looked for and did not find, and what you are unsure of.
+                - When you finish, call submit_answer. It ends your turn, and your answer reaches the Leader.
+          - id: agent-instructions
+            name: '@deepseek-ai/dsh-agent-instructions'
+            config:
+              maxBytes: 65536
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
+          - id: tool-bash
+            name: '@deepseek-ai/dsh-tool-bash'
+            disabled: !!js process.platform === 'win32'
+          - id: tool-pwsh
+            name: '@deepseek-ai/dsh-tool-pwsh'
+            disabled: !!js process.platform !== 'win32'
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              write: false
+              edit: false
+              applyPatch: false
+          - id: tool-fs-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false
+          - id: symphonai-work-tools
+            name: '@symphonai/bundle/work'
+            config:
+              role: explorer
 
 # A row from the archive's own package makes its dsh.client entry discoverable.
 - insert:

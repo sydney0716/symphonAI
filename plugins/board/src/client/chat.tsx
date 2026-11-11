@@ -16,7 +16,7 @@ export function useRole(props: ScopeStandardProps<'session'>) {
   const preset = (current?.projectionValues as { agentPreset?: string } | undefined)?.agentPreset
   const parent = current?.origin === 'subagent' ? current.parentId : undefined
   const parentPreset = parent === undefined ? undefined : (byId[parent]?.projectionValues as { agentPreset?: string } | undefined)?.agentPreset
-  return { leader: preset === 'leader', implementer: preset === 'implementer' && parentPreset === 'leader', parent }
+  return { leader: preset === 'leader', implementer: (preset === 'implementer' || preset === 'explorer') && parentPreset === 'leader', parent }
 
 }
 
@@ -34,12 +34,12 @@ function StatusStrip(props: ScopeStandardProps<'session'> & Actions) {
   const hidden = hiddenTurns(turns, anyRunning, show)
   const calls = chat.order.filter(key => { const node = chat.nodes.get(key); return node !== undefined && toolName(node) === 'agent' })
   const css = activityCss(props.sessionId, hidden, calls, chat.timeline.turnOrder.at(-1))
-  return <><style>{css}</style>{agents.length > 0 ? <div className="symphonai-status-strip" aria-label="Implementers">
+  return <><style>{css}</style>{agents.length > 0 ? <div className="symphonai-status-strip" aria-label="Agents">
     {agents.map((agent, index) => {
       const saved = snapshot?.agents.find(saved => saved.id === agent.id)
-      const entry = saved?.entries.findLast(entry => entry.spec)
+      const entry = saved?.entries.findLast(entry => entry.spec || entry.question)
       const status = entryStatus(entry, statuses.get(agent.id)?.running === true)
-      const name = saved ? agentName(saved, snapshot!.agents.indexOf(saved)) : `Implementer ${index + 1}`
+      const name = saved ? agentName(saved, snapshot!.agents.indexOf(saved)) : agent.label ?? `Agent ${index + 1}`
       return <button key={agent.id} type="button" aria-label={`${name}: ${status}`}
         onClick={() => props.openAgent({ parentSessionId: props.sessionId, childSessionId: agent.id, mode: 'continuable' })}>
         <span aria-hidden="true" className={status === 'running' ? 'symphonai-status-spinner' : undefined}>

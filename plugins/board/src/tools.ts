@@ -4,30 +4,32 @@ import { defineTool, type ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-llm/message'
 import type {} from './index.js'
-import { parseSpec, prompt, reportText, completeReport, createCheckRunner, withChecks, checkText, nextSpecId, type Entry } from './work.js'
+import { registerAnswers } from './explorer.js'
+import { questionSchema, nextQuestionId, questionPrompt, parseSpec, prompt, reportText, completeReport, createCheckRunner, withChecks, checkText, nextSpecId, type Entry } from './work.js'
 
 declare module '@deepseek-ai/dsh-llm/message' {
   interface MessageSourceMap { 'symphonai-report-nudge': { kind: 'symphonai-report-nudge' } }
 }
 export const name = 'symphonai-work-tools'
 export const inject = ['tools', 'symphonaiBoard', 'subagents', 'symphonaiRouting', 'agents', 'shell', 'workingDirectory', 'shellEnv']
-export interface Config { role: 'leader' | 'implementer' }
+export interface Config { role: 'leader' | 'implementer' | 'explorer' }
 const output = { schema: { type: 'json' as const }, render: (_args: unknown, value: unknown) => [{ type: 'text' as const, text: JSON.stringify(value) }] }
 const resultItems = (flag: 'met') => ({ type: 'object' as const, additionalProperties: false, properties: { number: { type: 'integer' as const, required: true as const, description: 'The 1-based number from the spec.' }, [flag]: { type: 'boolean' as const, required: true as const }, evidence: { type: 'string' as const, required: true as const, description: 'One line of actual evidence.' } } })
 const field = (required = false) => ({ type: 'string' as const, ...(required ? { required: true as const } : {}) })
 const latestSpec = (entries: readonly Entry[]) => entries.findLast(entry => entry.spec !== undefined && entry.error === undefined)
 
 export function apply(ctx: Context, config: Config): void {
-  if (config.role !== 'leader' && config.role !== 'implementer') throw new Error('Work tools need a leader or implementer role.')
+  if (config.role !== 'leader' && config.role !== 'implementer' && config.role !== 'explorer') throw new Error('Work tools need a Leader, Implementer or Explorer role.')
   const caller = (exec: Pick<ToolRunContext, 'agent'>) => {
     if (exec.agent === undefined) throw new Error('Work tools require a calling agent.')
     const root = ctx.symphonaiBoard.root(exec.agent)
-    if (root.leader !== (config.role === 'leader')) throw new Error('Work tool role does not match the caller.')
+    if (root.leader !== (config.role === 'leader') || ctx.agentPresets.composedPreset(exec.agent.ctx) !== config.role) throw new Error('Work tool role does not match the caller.')
     return { ...root, agent: exec.agent }
   }
   const revise = (root: string, child: string, id: string, change: (entry: Entry) => Entry) => ctx.symphonaiBoard.store.mutate(root, agents => ({
     agents: agents.map(agent => agent.id === child ? { ...agent, entries: agent.entries.map(entry => entry.id === id ? change(entry) : entry) } : agent), result: undefined,
   }))
+  if (config.role === 'explorer') { registerAnswers(ctx); return }
   if (config.role === 'implementer') {
     const runChecks = createCheckRunner(ctx)
     const turns = new WeakMap<Agent['session'], { turn: number; nudged: boolean; concluded: boolean }>()
@@ -96,7 +98,7 @@ export function apply(ctx: Context, config: Config): void {
     const note = { id: randomUUID(), text: message }
     const entryId = await ctx.symphonaiBoard.store.mutate(root.id, agents => {
       const agent = agents.find(value => value.id === target)
-      const entry = latestSpec(agent?.entries ?? [])
+      const entry = agent?.entries.findLast(entry => (entry.spec || entry.question) && entry.error === undefined)
       if (agent === undefined || entry === undefined) throw new Error('No spec exists for this note. Call agent with agent_id and a spec.')
       return { agents: agents.map(value => value.id === target ? { ...value, entries: value.entries.map(value => value.id === entry.id ? { ...value, notes: [...value.notes ?? [], note] } : value) } : value), result: entry.id }
     })
@@ -109,39 +111,45 @@ export function apply(ctx: Context, config: Config): void {
   })
 
   const definition = defineTool({
-    name: 'agent', description: 'Give a self-contained spec to an implementer. Every call must set follows to an earlier spec id or exactly new; for new work, the system picks the longest-idle agent or starts one within the team limit.',
-    parameters: { description: { ...field(true), description: 'Display description, at most 200 characters.' }, goal: field(true), edit: field(true), acceptance_criteria: { type: 'array', required: true, items: { type: 'string' }, description: 'At least one criterion; numbered from 1 in the spec.' }, do_not_touch: field(), context: field(), contract: field(), no_checks: { ...field(), description: 'One-line reason only for work that cannot be run, such as documentation. Supply this or one to three checks, never both.' }, checks: { type: 'array', items: { type: 'string' }, description: 'One to three one-off commands proving this spec. The system runs them once at report time.' }, cwd: field(), agent_id: field(), follows: { type: 'string', required: true, description: 'The spec id this work continues, such as S2, including fixes and retries of that spec. Use new only for work that does not continue an earlier spec.' } },
-    output: { ...output, presentationMeta: (_args, value) => ({ symphonaiSpec: value }), render: (_args, value) => { const delivered = value as { subagentId: string; isNew: boolean; specId: string; label: string }; return [{ type: 'text', text: `Spec ${delivered.specId} delivered to ${delivered.label} (${delivered.isNew ? 'new agent' : 'existing agent'}).` }] } },
+    name: 'agent', description: 'Delegate a spec to an implementer (default role), or one code question to an explorer. Explorer calls need question and optional context, not spec fields. Every call sets follows to an earlier S or Q id or new. New work reuses an idle agent of that role or starts one within its limit.',
+    parameters: { role: { type: 'string', enum: ['implementer', 'explorer'], description: 'Defaults to implementer. Explorers answer code questions and change nothing.' }, question: field(), description: { ...field(), description: 'Display description, at most 200 characters.' }, goal: field(), edit: field(), acceptance_criteria: { type: 'array', items: { type: 'string' }, description: 'At least one criterion; numbered from 1 in the spec.' }, do_not_touch: field(), context: field(), contract: field(), no_checks: { ...field(), description: 'One-line reason only for work that cannot be run, such as documentation. Supply this or one to three checks, never both.' }, checks: { type: 'array', items: { type: 'string' }, description: 'One to three one-off commands proving this spec. The system runs them once at report time.' }, cwd: field(), agent_id: field(), follows: { type: 'string', required: true, description: 'The work id this continues, such as S2 or Q2, including fixes and follow-up questions. Use new only for work that does not continue an earlier spec.' } },
+    output: { ...output, presentationMeta: (_args, value) => ({ symphonaiSpec: value }), render: (_args, value) => { const delivered = value as { subagentId: string; isNew: boolean; specId?: string; questionId?: string; label: string }; return [{ type: 'text', text: `${delivered.questionId ? `Question ${delivered.questionId}` : `Spec ${delivered.specId}`} delivered to ${delivered.label} (${delivered.isNew ? 'new agent' : 'existing agent'}).` }] } },
     isConcurrencySafe: () => true,
     async execute(args, exec) {
       const root = caller(exec)
-      const spec = parseSpec(args)
+      const role = args.role ?? 'implementer'
+      if (role !== 'implementer' && role !== 'explorer') throw new Error('Unknown agent role.')
+      const question = role === 'explorer' ? questionSchema.parse(args) : undefined
+      const spec = role === 'implementer' ? parseSpec(args) : undefined
       exec.signal.throwIfAborted()
       const routing = ctx.get('symphonaiRouting') as { get(exec: Pick<ToolRunContext, 'agent' | 'token'>): { id: Agent['id']; isNew: boolean } }
       const { id: childId, isNew } = routing.get(exec)
       if (!isNew && ctx.agents.get(childId)?.status === 'running') throw new Error(`Agent ${childId} is busy. Wait for it to finish.`)
-      const entry: Entry = { id: randomUUID(), spec }
-      const selection = isNew ? await ctx.symphonaiBoard.roles.select('implementer', root.agent, exec.signal) : undefined
+      const entry: Entry = { id: randomUUID(), ...(question ? { question } : { spec }) }
+      const selection = isNew ? await ctx.symphonaiBoard.roles.select(role, root.agent, exec.signal) : undefined
       const { label, specId } = await ctx.symphonaiBoard.store.mutate(root.id, agents => {
-        const specId = nextSpecId(agents, args.follows)
-        const savedEntry: Entry = { ...entry, spec_id: specId, ...(args.follows === 'new' ? {} : { follows: args.follows }) }
+        const specId = question ? nextQuestionId(agents) : nextSpecId(agents, args.follows)
+        const savedEntry: Entry = { ...entry, ...(question ? { question_id: specId } : { spec_id: specId }), ...(args.follows === 'new' ? {} : { follows: args.follows }) }
         const prior = agents.find(agent => agent.id === childId)
-        const used = new Set(agents.filter(agent => agent.entries.some(entry => entry.error === undefined)).map(agent => agent.number ?? agents.indexOf(agent) + 1))
-        const number = prior?.number ?? (prior === undefined ? [1, 2, 3].find(number => !used.has(number)) : agents.indexOf(prior) + 1)
-        if (number === undefined) throw new Error('No implementer number is available.')
-        const label = `Implementer ${number}`
-        return { agents: prior === undefined ? [...agents, { id: childId, label, number, ...(selection?.model ? { model: selection.model } : {}), entries: [savedEntry] }]
+        const sameRole = agents.filter(agent => (agent.role ?? 'implementer') === role)
+        const used = new Set(sameRole.filter(agent => agent.entries.some(entry => entry.error === undefined)).map(agent => agent.number ?? sameRole.indexOf(agent) + 1))
+        const number = prior?.number ?? (prior === undefined ? [1, 2, 3].find(number => !used.has(number)) : sameRole.indexOf(prior) + 1)
+        if (number === undefined) throw new Error(`No ${role} number is available.`)
+        const label = `${role === 'explorer' ? 'Explorer' : 'Implementer'} ${number}`
+        return { agents: prior === undefined ? [...agents, { id: childId, role, label, number, ...(selection?.model ? { model: selection.model } : {}), entries: [savedEntry] }]
           : agents.map(agent => agent.id === childId ? { ...agent, entries: [...agent.entries, savedEntry] } : agent), result: { label, specId } }
       })
+      const message = question ? questionPrompt(question, specId, args.follows) : prompt(spec!, specId, !isNew, args.follows)
+      const ids: Record<string, string> = question ? { questionId: specId } : { specId }
       try {
         if (!isNew) {
-          await ctx.subagents.sendMessage(root.agent, childId, [{ type: 'text', text: prompt(spec, specId, true, args.follows as string) }], { signal: exec.signal })
-          return { kind: 'activation', subagentId: childId, isNew: false, entryId: entry.id, specId, label, description: spec.description }
+          await ctx.subagents.sendMessage(root.agent, childId, [{ type: 'text', text: message }], { signal: exec.signal })
+          return { kind: 'activation', subagentId: childId, isNew: false, entryId: entry.id, ...ids, label, description: spec?.description ?? question!.question }
         }
         const maxDepth = ctx.subagents.resolveMaxDepth(undefined)
         const started = await ctx.subagents.startActivation({
           provider: 'spawn', childId, label,
-          request: { prompt: [{ type: 'text', text: prompt(spec, specId, false, args.follows as string) }], parent: root.agent, ...(selection?.agentOptions ? { agentOptions: selection.agentOptions } : {}), agentPreset: 'implementer', ...(maxDepth === undefined ? {} : { maxDepth }), ...(spec.cwd === undefined ? {} : { cwd: spec.cwd }) },
+          request: { prompt: [{ type: 'text', text: message }], parent: root.agent, ...(selection?.agentOptions ? { agentOptions: selection.agentOptions } : {}), agentPreset: role, ...(maxDepth === undefined ? {} : { maxDepth }), ...(spec?.cwd === undefined ? {} : { cwd: spec.cwd }) },
           signal: exec.signal, delivery: 'parent',
         })
         void started.result.then(async result => {
@@ -149,9 +157,9 @@ export function apply(ctx: Context, config: Config): void {
           await revise(root.id, childId, entry.id, value => ({ ...value, stop_reason: result.stopReason, ...(text ? { unformatted: text } : {}) }))
         }, async () => { await revise(root.id, childId, entry.id, value => ({ ...value, error: 'Agent activation failed.' })) })
           .catch(() => { ctx.logger.warn('Could not save the agent completion fallback.') })
-        return { kind: 'activation', subagentId: started.childId, isNew: true, entryId: entry.id, specId, label, description: spec.description }
+        return { kind: 'activation', subagentId: started.childId, isNew: true, entryId: entry.id, ...ids, label, description: spec?.description ?? question!.question }
       } catch (error) {
-        await revise(root.id, childId, entry.id, value => ({ ...value, error: 'Spec delivery failed.' }))
+        await revise(root.id, childId, entry.id, value => ({ ...value, error: question ? 'Question delivery failed.' : 'Spec delivery failed.' }))
         throw error
       }
     },

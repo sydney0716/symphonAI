@@ -28,11 +28,11 @@ export function apply(ctx: Context, config: Config): void {
     root(agent) {
       const preset = ctx.agentPresets.composedPreset(agent.ctx)
       if (preset === 'leader') return { id: validateSessionId(agent.id), leader: true }
-      if (preset !== 'implementer' || agent.session.header.origin !== 'subagent' || agent.session.header.parentSession === undefined) {
-        throw new Error('Work tools are available only to the Leader and its implementers.')
+      if ((preset !== 'implementer' && preset !== 'explorer') || agent.session.header.origin !== 'subagent' || agent.session.header.parentSession === undefined) {
+        throw new Error('Work tools are available only to the Leader and its work agents.')
       }
       // Published immutable child metadata names the direct parent. Only a
-      // Leader starts our implementers; implementers cannot start children.
+      // Leader starts our work agents; work agents cannot start children.
       return { id: validateSessionId(agent.session.header.parentSession), leader: false }
     },
     async assertOwner(rootId, owner, signal) {

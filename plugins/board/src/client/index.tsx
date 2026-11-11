@@ -62,6 +62,17 @@ function AgentsAction(props: SessionProps & Actions) {
 }
 
 function WorkEntry({ entry, waiting }: { entry: Entry; waiting: boolean }) {
+  if (entry.question) return <article className="symphonai-work-entry">
+    <h3>{entry.question_id ?? 'Question'}{entry.follows ? ` · Follow-up to ${entry.follows}` : ''}</h3>
+    <h4>Question</h4><p>{entry.question.question}</p>
+    {entry.question.context ? <><h4>Context</h4><p>{entry.question.context}</p></> : null}
+    {entry.notes?.map(note => <div key={note.id}><h4>Note</h4><p>{note.text}</p>{note.error ? <p role="status">{note.error}</p> : null}</div>)}
+    {entry.error ? <p role="status">{entry.error}</p> : null}
+    {entry.stop_reason && entry.stop_reason !== 'completed' ? <p role="status">Agent stopped: {entry.stop_reason}</p> : null}
+    {entry.answer ? <section aria-label="Answer"><h4>Answer</h4><p>{entry.answer.answer}</p>
+      {entry.answer.references?.length ? <><h4>References</h4><ul>{entry.answer.references.map((reference, index) => <li key={index}>{reference}</li>)}</ul></> : null}
+    </section> : entry.unformatted ? <><h4>Unformatted answer</h4><p>{entry.unformatted}</p></> : <p role="status">{waiting && !entry.error ? 'Waiting for answer' : 'No answer was submitted.'}</p>}
+  </article>
   return <article className="symphonai-work-entry">
     <h3>{entry.spec_id ? `${entry.spec_id} · ` : ''}{entry.spec?.description ?? 'Follow-up'}</h3>
     {entry.spec ? <>
@@ -106,17 +117,17 @@ function AgentsPanel(props: ScopeStandardProps<'session'> & Actions) {
       : projection === undefined || (projection.state === 'loading' && rows.length === 0)
         ? <p role="status">Loading agents…</p>
         : rows.length === 0 ? <p>No agents yet.</p> : null}
-    {unavailable ? <p role="status">Specs and reports are unavailable.</p> : snapshot?.error ? <p role="status">{snapshot.error}</p> : null}
+    {unavailable ? <p role="status">Work history is unavailable.</p> : snapshot?.error ? <p role="status">{snapshot.error}</p> : null}
     <ul>
       {rows.map(agent => <li key={agent.id}>
         <details>
           <summary className="symphonai-agents-row" aria-current={agent.id === sessionId ? 'page' : undefined}>
-            <span className="symphonai-agents-label">{(() => { const saved = snapshot?.agents.find(value => value.id === agent.id); return saved ? `${agentName(saved, snapshot!.agents.indexOf(saved))} · ${saved.entries.findLast(entry => entry.spec)?.spec?.description ?? ''}` : `Implementer ${rows.indexOf(agent) + 1}` })()}</span>
+            <span className="symphonai-agents-label">{(() => { const saved = snapshot?.agents.find(value => value.id === agent.id); return saved ? `${agentName(saved, snapshot!.agents.indexOf(saved))} · ${(() => { const entry = saved.entries.findLast(entry => entry.spec || entry.question); return entry?.spec?.description ?? entry?.question?.question ?? '' })()}` : agent.label })()}</span>
             <span className="symphonai-agents-status">{agent.running ? '● Running' : '○ Idle'}</span>
           </summary>
           <button type="button" onClick={() => props.openAgent({ parentSessionId: root, childSessionId: agent.id, mode: 'continuable' })}>Open conversation</button>
           {snapshot?.agents.find(saved => saved.id === agent.id)?.entries.map((entry, index, entries) => <WorkEntry key={entry.id} entry={entry} waiting={agent.running && index === entries.length - 1} />)}
-          {snapshot === undefined && !unavailable ? <p>Loading specs and reports…</p> : null}
+          {snapshot === undefined && !unavailable ? <p>Loading work history…</p> : null}
         </details>
       </li>)}
     </ul>

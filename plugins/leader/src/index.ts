@@ -17,7 +17,7 @@ const fileChangingTools = new Set(['write', 'edit', 'apply_patch', 'str_replace_
 const shellTools = new Set(['bash', 'pwsh'])
 const agentStartingTools = new Set(['agent', 'subagent', 'subagent_fork', 'workflow'])
 const leaderPolicyMarker = Symbol('symphonai-leader-read-only')
-const delegateReason = 'The SymphonAI leader delegates changes to an implementer.'
+const delegateReason = 'SymphonAI Leaders and Explorers use read-only shells.'
 
 type Fields = Record<string, unknown>
 type Method = (...args: unknown[]) => unknown
@@ -145,7 +145,7 @@ export function apply(ctx: Context): void {
       const args = fields(exec.arguments)
       const role = (args.role ?? 'implementer') as Role
       const limits = roleSettings()
-      if (!Object.hasOwn(limits, role)) return { kind: 'deny', reason: 'Unknown agent role.' }
+      if (role !== 'implementer' && role !== 'explorer') return { kind: 'deny', reason: 'Unknown agent role.' }
       const limit = limits[role].limit
       const all = (await subagents.listChildren(agent.id, exec.signal)).filter(child => child.mode === 'continuable')
       const roster = all.filter(child => (ctx.agents.get(child.id) === undefined ? child.label?.toLowerCase().startsWith(role) : ctx.agentPresets.composedPreset(ctx.agents.get(child.id)!.ctx) === role))
@@ -160,14 +160,15 @@ export function apply(ctx: Context): void {
       let id: Child['id'] | undefined
       let requested = args.agent_id
       if (args.follows !== 'new') {
-        const board = ctx.get('symphonaiBoard') as { store: { read(id: string): Promise<{ agents: readonly { id: string; entries: readonly { spec_id?: string }[] }[] }> } } | undefined
+        const board = ctx.get('symphonaiBoard') as { store: { read(id: string): Promise<{ agents: readonly { id: string; role?: string; entries: readonly { spec_id?: string; question_id?: string }[] }[] }> } } | undefined
         if (board === undefined) return { kind: 'deny', reason: 'The spec store is unavailable; the follow-up cannot be routed.' }
         const saved = await board.store.read(agent.id)
-        const owner = typeof args.follows === 'string' ? saved.agents.find(owner => owner.entries.some(entry => entry.spec_id === args.follows)) : undefined
+        const owner = typeof args.follows === 'string' ? saved.agents.find(owner => owner.entries.some(entry => (entry.spec_id ?? entry.question_id) === args.follows)) : undefined
         if (owner === undefined) {
-          const ids = saved.agents.flatMap(owner => owner.entries.flatMap(entry => entry.spec_id ? [entry.spec_id] : []))
+          const ids = saved.agents.flatMap(owner => owner.entries.flatMap(entry => (entry.spec_id ?? entry.question_id) ? [entry.spec_id ?? entry.question_id] : []))
           return { kind: 'deny', reason: `Unknown spec ${String(args.follows)}. Use new or one of the spec ids: ${ids.join(', ') || 'none'}.` }
         }
+        if ((owner.role ?? 'implementer') !== role) return { kind: 'deny', reason: `Work ${String(args.follows)} belongs to role ${owner.role ?? 'implementer'}; use that role for its follow-up.` }
         if (requested !== undefined && requested !== owner.id) return { kind: 'deny', reason: `Spec ${String(args.follows)} belongs to agent ${owner.id}; agent_id must name the same agent.` }
         requested = owner.id
       }
@@ -215,25 +216,25 @@ export function apply(ctx: Context): void {
   })
   // The shell DTO carries the calling session, even for background jobs.
   // Resolve the live Agent's composition, never its parent or saved mode.
-  const isLeaderPolicy = (value: unknown): boolean => {
+  const isReadOnlyPolicy = (value: unknown): boolean => {
     if (value === undefined) return false
     const policy = fields(value)
     if (Reflect.get(policy, leaderPolicyMarker) === true) return true
     if (typeof policy.sessionId !== 'string') return false
     const agent = ctx.agents.get(policy.sessionId as Parameters<typeof ctx.agents.get>[0])
-    return agent !== undefined && ctx.agentPresets.composedPreset(agent.ctx) === 'leader'
+    return agent !== undefined && ['leader', 'explorer'].includes(ctx.agentPresets.composedPreset(agent.ctx) ?? '')
   }
 
   ctx.tools.guard(exec => {
     if (exec.agent === undefined) return
     const preset = ctx.agentPresets.composedPreset(exec.agent.ctx)
-    if (preset === 'implementer' && agentStartingTools.has(exec.name)) {
-      return 'Only the SymphonAI leader starts agents; implementers carry out delegated work.'
+    if ((preset === 'implementer' || preset === 'explorer') && agentStartingTools.has(exec.name)) {
+      return 'Only the SymphonAI leader starts agents; work agents carry out delegated work.'
     }
-    if (preset !== 'leader') return
+    if (preset !== 'leader' && preset !== 'explorer') return
     if (fileChangingTools.has(exec.name)) return `${delegateReason} It cannot edit files.`
     if (agentStartingTools.has(exec.name) && exec.name !== 'agent') {
-      return 'The SymphonAI leader starts implementers only through agent.'
+      return 'The SymphonAI leader starts work agents only through agent.'
     }
     if (shellTools.has(exec.name)) {
       if (fields(ctx.get('shell')).sandboxMode === undefined) return `${delegateReason} Refusing a shell without confinement.`
@@ -253,10 +254,10 @@ export function apply(ctx: Context): void {
       return wrap(service, {
         resolve: (call, request) => {
           const spec = call(request)
-          return isLeaderPolicy(fields(spec).sandboxPolicy) ? readOnlySpec(spec) : spec
+          return isReadOnlyPolicy(fields(spec).sandboxPolicy) ? readOnlySpec(spec) : spec
         },
         execute: (call, spec) => {
-          if (!isLeaderPolicy(fields(spec).sandboxPolicy)) return call(spec)
+          if (!isReadOnlyPolicy(fields(spec).sandboxPolicy)) return call(spec)
           if (Reflect.get(service, 'sandboxMode') === undefined) {
             throw new Error(`${delegateReason} Refusing a shell without confinement.`)
           }
@@ -267,7 +268,7 @@ export function apply(ctx: Context): void {
     if (name === 'sandbox') {
       return wrap(service, {
         confine: async (call, ...args) => {
-          const requireFull = isLeaderPolicy(args[1])
+          const requireFull = isReadOnlyPolicy(args[1])
           const confined = await call(...args)
           if (requireFull && fields(confined).enforcement !== 'full') {
             throw new Error(`${delegateReason} Refusing incomplete read-only shell confinement.`)
