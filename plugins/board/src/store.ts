@@ -14,7 +14,7 @@ const codeOf = (error: unknown): unknown => typeof error === 'object' && error !
 export class WorkStore {
   readonly directory: string
   private readonly tails = new Map<string, Promise<void>>()
-  constructor() { this.directory = dshHomePath('symphonai', 'work') }
+  constructor(private readonly changed?: (id: string) => void) { this.directory = dshHomePath('symphonai', 'work') }
 
   private async serialized<T>(id: string, operation: () => Promise<T>): Promise<T> {
     validateSessionId(id)
@@ -64,6 +64,7 @@ export class WorkStore {
         await writeFile(temporary, JSON.stringify(data) + '\n', { flag: 'wx', mode: 0o600, flush: true })
         await rename(temporary, join(this.directory, `${id}.json`))
       } finally { await rm(temporary, { force: true }) }
+      this.changed?.(id)
       return result
     })
   }

@@ -5,6 +5,7 @@ import { useWork } from './use-work.js'
 import { agentName } from './presentation.js'
 import { registerChat } from './chat.js'
 import type { BoardSnapshot, Entry } from '../work.js'
+
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ScopeStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
@@ -62,6 +63,18 @@ function AgentsAction(props: SessionProps & Actions) {
 }
 
 function WorkEntry({ entry, waiting }: { entry: Entry; waiting: boolean }) {
+  if (entry.review) return <article className="symphonai-work-entry">
+    <h3>{entry.review_id ?? 'Review'} · Round {entry.review.round} of 2</h3>
+    <h4>Specs</h4><p>{entry.review.spec_ids.join(', ')}</p>
+    {entry.review.context ? <><h4>Context</h4><p>{entry.review.context}</p></> : null}
+    {entry.notes?.map(note => <div key={note.id}><h4>Note</h4><p>{note.text}</p>{note.error ? <p role="status">{note.error}</p> : null}</div>)}
+    {entry.error ? <p role="status">{entry.error}</p> : null}
+    {entry.cap_notice ? <p role="status">Review cap reached. Remaining must-fix findings go to the person.</p> : null}
+    {entry.findings !== undefined ? entry.findings.length ? <ol>{[...entry.findings].sort((a, b) => Number(b.severity === 'must_fix') - Number(a.severity === 'must_fix')).map((finding, index) => <li key={index}>
+      <h4>{finding.severity} · {finding.spec_id}</h4><p>{finding.finding}</p><p>{finding.evidence}</p>
+    </li>)}</ol> : <p>No findings.</p> : entry.unformatted ? <><h4>Unformatted review</h4><p>{entry.unformatted}</p></> : <p role="status">{waiting && !entry.error ? 'Waiting for review' : 'No review was submitted.'}</p>}
+    {entry.stop_reason && entry.stop_reason !== 'completed' ? <p role="status">Agent stopped: {entry.stop_reason}</p> : null}
+  </article>
   if (entry.question) return <article className="symphonai-work-entry">
     <h3>{entry.question_id ?? 'Question'}{entry.follows ? ` · Follow-up to ${entry.follows}` : ''}</h3>
     <h4>Question</h4><p>{entry.question.question}</p>
@@ -122,7 +135,7 @@ function AgentsPanel(props: ScopeStandardProps<'session'> & Actions) {
       {rows.map(agent => <li key={agent.id}>
         <details>
           <summary className="symphonai-agents-row" aria-current={agent.id === sessionId ? 'page' : undefined}>
-            <span className="symphonai-agents-label">{(() => { const saved = snapshot?.agents.find(value => value.id === agent.id); return saved ? `${agentName(saved, snapshot!.agents.indexOf(saved))} · ${(() => { const entry = saved.entries.findLast(entry => entry.spec || entry.question); return entry?.spec?.description ?? entry?.question?.question ?? '' })()}` : agent.label })()}</span>
+            <span className="symphonai-agents-label">{(() => { const saved = snapshot?.agents.find(value => value.id === agent.id); return saved ? `${agentName(saved, snapshot!.agents.indexOf(saved))} · ${(() => { const entry = saved.entries.findLast(entry => entry.spec || entry.question || entry.review); return entry?.spec?.description ?? entry?.question?.question ?? (entry?.review ? `Review ${entry.review.spec_ids.join(', ')}` : '') })()}` : agent.label })()}</span>
             <span className="symphonai-agents-status">{agent.running ? '● Running' : '○ Idle'}</span>
           </summary>
           <button type="button" onClick={() => props.openAgent({ parentSessionId: root, childSessionId: agent.id, mode: 'continuable' })}>Open conversation</button>

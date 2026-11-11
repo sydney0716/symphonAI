@@ -33,6 +33,7 @@
                 - You have a team of at most three implementers in this conversation. If all three are busy, wait until you are told one has finished, then call the agent tool with the next spec. Remember what is still waiting, and tell the person briefly.
                 - Give agents working at the same time separate files. If two tasks touch the same files, run them one after the other.
                 - Check the work when an agent reports. Read the changed files and run read-only checks. If a check needs to write, such as a test run, have an agent run it and report the result.
+                - When a review has must_fix findings, send each as a follow-up spec with follows set to its spec id, without asking the person. Put suggestions in your final summary. If a review is the second for the same work and must_fix findings remain, stop and tell the person instead.
                 - When a call is refused, read the reason and change course. Do not retry it.
                 - Do what was asked and no more.
                 - Ask the person only for what only they can answer.
@@ -291,6 +292,51 @@
             name: '@symphonai/bundle/work'
             config:
               role: explorer
+
+    - id: preset-reviewer
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: reviewer
+        name: Reviewer
+        description: Reviews changes against specs without changing files.
+        order: 30
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: |-
+                You are a Reviewer in SymphonAI, powered by {{model}}. You check changes against their specs, and you change nothing.
+
+                - Read each spec and its report, then read the changed files and their git diff.
+                - Look for what is wrong: criteria not really met, behaviour that does not match the spec, changes outside the spec's scope, errors not handled, and anything a careful reviewer would flag. Do not restate what is fine.
+                - Mark each finding must_fix if the spec is not met or something is broken, and suggestion otherwise. Prefer few, specific findings.
+                - When you finish, call submit_review. It ends your turn, and your findings reach the Leader.
+          - id: agent-instructions
+            name: '@deepseek-ai/dsh-agent-instructions'
+            config:
+              maxBytes: 65536
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
+          - id: tool-bash
+            name: '@deepseek-ai/dsh-tool-bash'
+            disabled: !!js process.platform === 'win32'
+          - id: tool-pwsh
+            name: '@deepseek-ai/dsh-tool-pwsh'
+            disabled: !!js process.platform !== 'win32'
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              write: false
+              edit: false
+              applyPatch: false
+          - id: tool-fs-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false
+          - id: symphonai-work-tools
+            name: '@symphonai/bundle/work'
+            config:
+              role: reviewer
 
 # A row from the archive's own package makes its dsh.client entry discoverable.
 - insert:

@@ -17,7 +17,7 @@ const fileChangingTools = new Set(['write', 'edit', 'apply_patch', 'str_replace_
 const shellTools = new Set(['bash', 'pwsh'])
 const agentStartingTools = new Set(['agent', 'subagent', 'subagent_fork', 'workflow'])
 const leaderPolicyMarker = Symbol('symphonai-leader-read-only')
-const delegateReason = 'SymphonAI Leaders and Explorers use read-only shells.'
+const delegateReason = 'SymphonAI Leaders, Explorers and Reviewers use read-only shells.'
 
 type Fields = Record<string, unknown>
 type Method = (...args: unknown[]) => unknown
@@ -145,7 +145,7 @@ export function apply(ctx: Context): void {
       const args = fields(exec.arguments)
       const role = (args.role ?? 'implementer') as Role
       const limits = roleSettings()
-      if (role !== 'implementer' && role !== 'explorer') return { kind: 'deny', reason: 'Unknown agent role.' }
+      if (role !== 'implementer' && role !== 'explorer' && role !== 'reviewer') return { kind: 'deny', reason: 'Unknown agent role.' }
       const limit = limits[role].limit
       const all = (await subagents.listChildren(agent.id, exec.signal)).filter(child => child.mode === 'continuable')
       const roster = all.filter(child => (ctx.agents.get(child.id) === undefined ? child.label?.toLowerCase().startsWith(role) : ctx.agentPresets.composedPreset(ctx.agents.get(child.id)!.ctx) === role))
@@ -160,12 +160,12 @@ export function apply(ctx: Context): void {
       let id: Child['id'] | undefined
       let requested = args.agent_id
       if (args.follows !== 'new') {
-        const board = ctx.get('symphonaiBoard') as { store: { read(id: string): Promise<{ agents: readonly { id: string; role?: string; entries: readonly { spec_id?: string; question_id?: string }[] }[] }> } } | undefined
+        const board = ctx.get('symphonaiBoard') as { store: { read(id: string): Promise<{ agents: readonly { id: string; role?: string; entries: readonly { spec_id?: string; question_id?: string; review_id?: string }[] }[] }> } } | undefined
         if (board === undefined) return { kind: 'deny', reason: 'The spec store is unavailable; the follow-up cannot be routed.' }
         const saved = await board.store.read(agent.id)
-        const owner = typeof args.follows === 'string' ? saved.agents.find(owner => owner.entries.some(entry => (entry.spec_id ?? entry.question_id) === args.follows)) : undefined
+        const owner = typeof args.follows === 'string' ? saved.agents.find(owner => owner.entries.some(entry => (entry.spec_id ?? entry.question_id ?? entry.review_id) === args.follows)) : undefined
         if (owner === undefined) {
-          const ids = saved.agents.flatMap(owner => owner.entries.flatMap(entry => (entry.spec_id ?? entry.question_id) ? [entry.spec_id ?? entry.question_id] : []))
+          const ids = saved.agents.flatMap(owner => owner.entries.flatMap(entry => (entry.spec_id ?? entry.question_id ?? entry.review_id) ? [entry.spec_id ?? entry.question_id ?? entry.review_id] : []))
           return { kind: 'deny', reason: `Unknown spec ${String(args.follows)}. Use new or one of the spec ids: ${ids.join(', ') || 'none'}.` }
         }
         if ((owner.role ?? 'implementer') !== role) return { kind: 'deny', reason: `Work ${String(args.follows)} belongs to role ${owner.role ?? 'implementer'}; use that role for its follow-up.` }
@@ -222,16 +222,16 @@ export function apply(ctx: Context): void {
     if (Reflect.get(policy, leaderPolicyMarker) === true) return true
     if (typeof policy.sessionId !== 'string') return false
     const agent = ctx.agents.get(policy.sessionId as Parameters<typeof ctx.agents.get>[0])
-    return agent !== undefined && ['leader', 'explorer'].includes(ctx.agentPresets.composedPreset(agent.ctx) ?? '')
+    return agent !== undefined && ['leader', 'explorer', 'reviewer'].includes(ctx.agentPresets.composedPreset(agent.ctx) ?? '')
   }
 
   ctx.tools.guard(exec => {
     if (exec.agent === undefined) return
     const preset = ctx.agentPresets.composedPreset(exec.agent.ctx)
-    if ((preset === 'implementer' || preset === 'explorer') && agentStartingTools.has(exec.name)) {
+    if ((preset === 'implementer' || preset === 'explorer' || preset === 'reviewer') && agentStartingTools.has(exec.name)) {
       return 'Only the SymphonAI leader starts agents; work agents carry out delegated work.'
     }
-    if (preset !== 'leader' && preset !== 'explorer') return
+    if (preset !== 'leader' && preset !== 'explorer' && preset !== 'reviewer') return
     if (fileChangingTools.has(exec.name)) return `${delegateReason} It cannot edit files.`
     if (agentStartingTools.has(exec.name) && exec.name !== 'agent') {
       return 'The SymphonAI leader starts work agents only through agent.'

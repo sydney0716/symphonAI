@@ -5,13 +5,15 @@ import type {} from '@deepseek-ai/dsh-client-connection'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type {} from '@deepseek-ai/dsh-subagent'
 import { WorkStore, validateSessionId } from './store.js'
+import { createReviewCoordinator } from './reviews.js'
 import { roleService, type Config } from './settings.js'
 export { Config } from './settings.js'
 import { WORK_ROUTE } from './work.js'
 
 export const name = 'symphonai-board'
-export const inject = ['agents', 'agentPresets', 'subagents', 'llm']
+export const inject = ['agents', 'agentPresets', 'subagents', 'llm', 'tools']
 export interface BoardService {
+  reviews: ReturnType<typeof createReviewCoordinator>
   roles: ReturnType<typeof roleService>
   store: WorkStore
   root(agent: Agent): { id: string; leader: boolean }
@@ -20,15 +22,18 @@ export interface BoardService {
 declare module '@deepseek-ai/cordis' { interface Context { symphonaiBoard: BoardService } }
 
 export function apply(ctx: Context, config: Config): void {
-  const store = new WorkStore()
+  let reviews: ReturnType<typeof createReviewCoordinator> | undefined
+  const store = new WorkStore(root => reviews?.schedule(root))
+  reviews = createReviewCoordinator(ctx, store)
   const roleSettings = roleService(ctx, config)
   ctx.provide('symphonaiBoard', {
+    reviews,
     roles: roleSettings,
     store,
     root(agent) {
       const preset = ctx.agentPresets.composedPreset(agent.ctx)
       if (preset === 'leader') return { id: validateSessionId(agent.id), leader: true }
-      if ((preset !== 'implementer' && preset !== 'explorer') || agent.session.header.origin !== 'subagent' || agent.session.header.parentSession === undefined) {
+      if ((preset !== 'implementer' && preset !== 'explorer' && preset !== 'reviewer') || agent.session.header.origin !== 'subagent' || agent.session.header.parentSession === undefined) {
         throw new Error('Work tools are available only to the Leader and its work agents.')
       }
       // Published immutable child metadata names the direct parent. Only a
