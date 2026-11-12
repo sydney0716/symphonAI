@@ -29,12 +29,13 @@ function StatusStrip(props: ScopeStandardProps<'session'> & Actions) {
   const [show, toggle] = useActivity(props.sessionId)
   const agents = (projections[props.sessionId]?.values.subagentCatalog ?? []).filter(agent => agent.mode === 'continuable')
   if (!role.leader) return null
+  const waiting = snapshot?.queue?.filter(item => item.state === 'queued').length ?? 0
   const anyRunning = agents.some(agent => statuses.get(agent.id)?.running === true)
   const turns = readActivity(chat)
   const hidden = hiddenTurns(turns, anyRunning, show)
   const calls = chat.order.filter(key => { const node = chat.nodes.get(key); return node !== undefined && toolName(node) === 'agent' })
   const css = activityCss(props.sessionId, hidden, calls, chat.timeline.turnOrder.at(-1))
-  return <><style>{css}</style>{agents.length > 0 ? <div className="symphonai-status-strip" aria-label="Agents">
+  return <><style>{css}</style>{(agents.length > 0 || waiting > 0) ? <div className="symphonai-status-strip" aria-label="Agents">
     {agents.map((agent, index) => {
       const saved = snapshot?.agents.find(saved => saved.id === agent.id)
       const entry = saved?.entries.findLast(entry => entry.spec || entry.question || entry.review || entry.planning)
@@ -47,6 +48,7 @@ function StatusStrip(props: ScopeStandardProps<'session'> & Actions) {
         </span>{name}
       </button>
     })}
+    {waiting > 0 ? <button type="button" onClick={props.openAgents}>{waiting} waiting</button> : null}
     <button type="button" className="symphonai-show-activity" aria-pressed={show} onClick={toggle}>{show ? 'Hide activity' : 'Show activity'}</button>
   </div> : null}</>
 }
@@ -79,7 +81,7 @@ export function registerChat(ctx: Context, actions: Actions): void {
         const role = useRole(props)
         const [show] = useActivity(props.sessionId)
         const source = props.node.data.source as { kind?: string; senderSessionId?: string } | undefined
-        if (role.leader && !show && (source?.kind === 'agent-message' || source?.kind === 'subagent-settled' || source?.kind === 'symphonai-review')) return null
+        if (role.leader && !show && (source?.kind === 'agent-message' || source?.kind === 'subagent-settled' || source?.kind === 'symphonai-review' || source?.kind === 'symphonai-queue')) return null
         if (role.implementer && source?.kind === 'agent-message' && source.senderSessionId === role.parent) {
           const data = { ...props.node.data, kind: 'user', source: { kind: 'user' }, content: stripAgentPrefix(props.node.data.content, source.senderSessionId!) }
           return <User {...props} node={{ ...props.node, kind: 'user', data }} renderSlotChain={() => null} />

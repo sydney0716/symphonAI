@@ -1,0 +1,58 @@
+import {randomUUID} from 'node:crypto'
+import type {Context} from '@deepseek-ai/cordis'
+import type {Agent} from '@deepseek-ai/dsh-agent'
+import type {ToolExecution} from '@deepseek-ai/dsh-tools'
+import type {WorkStore} from './store.js'
+import type {QueueItem} from './work.js'
+import type {} from './index.js'
+
+declare module '@deepseek-ai/dsh-llm/message' { interface MessageSourceMap { 'symphonai-queue': {kind:'symphonai-queue'} } }
+export function createQueue(ctx:Context,store:WorkStore){
+ const reporting=new Map<string,number>()
+ const forced=new Map<string,{loop_id?:string;batch_id:string;original_batch:string;resolving?:boolean;continuing?:boolean;immediate?:boolean}>(),paused=new Set<string>(),held=new Set<string>()
+ const calls=new Map<string,QueueItem>(),timers=new Map<string,ReturnType<typeof setTimeout>>(),draining=new Set<string>(),dirty=new Set<string>(),lifetime=new AbortController()
+ const notify=(leader:Agent,text:string)=>leader.steer({id:randomUUID() as Parameters<Agent['steer']>[0]['id'],role:'user',source:{kind:'symphonai-queue'},content:[{type:'text',text}]})
+ const blockFailed=async(root:string)=>{
+  const snapshot=await store.read(root),lines:string[]=[],blocked=new Map<string,string>()
+  for(const item of snapshot.queue??[]){
+   if(item.state!=='queued'||!item.entry.draft_id)continue
+   const [planId]=item.entry.draft_id.split('.'),plan=snapshot.agents.flatMap(agent=>agent.entries).find(entry=>entry.plan_id===planId)?.plan
+   const draft=plan?.drafts[Number(item.entry.draft_id.split('.')[1])-1]
+   for(const n of draft?.after??[]){
+    const dependency=plan!.drafts[n-1]?.sent_as
+    const work=dependency?snapshot.agents.flatMap(agent=>agent.entries).filter(entry=>entry.spec_id===dependency||entry.spec_id?.startsWith(`${dependency}F`)).at(-1):undefined
+    if(work&&(work.report&&work.report.outcome!=='completed'||work.error||work.stop_reason&&work.stop_reason!=='completed')){
+     const reason=`${planId}.${n} did not complete.`;blocked.set(item.id,reason);lines.push(`${item.entry.draft_id} (${item.work_id}) blocked: ${reason}`);break
+    }
+   }
+  }
+  if(blocked.size)await store.transact(root,current=>({data:{...current,queue:current.queue?.map(item=>blocked.has(item.id)&&item.state==='queued'?{...item,state:'blocked' as const,reason:blocked.get(item.id)!}:item),agents:current.agents.map(agent=>({...agent,entries:agent.entries.map(entry=>entry.plan?{...entry,plan:{...entry.plan,drafts:entry.plan.drafts.map(draft=>[...blocked.keys()].some(id=>snapshot.queue?.find(item=>item.id===id)?.work_id===draft.sent_as)?{...draft,sent_as:undefined}:draft)}}:entry)}))},result:undefined}))
+  return lines
+ }
+ const schedule=(root:string,external=false)=>{
+  if(lifetime.signal.aborted||paused.has(root)||held.has(root))return
+  if(draining.has(root)){if(external)dirty.add(root);return}if(timers.has(root))return
+  timers.set(root,setTimeout(()=>{timers.delete(root);draining.add(root);void drain(root).catch(()=>ctx.logger.warn('Queue delivery could not complete.')).finally(()=>{draining.delete(root);if(dirty.delete(root))schedule(root)})},0))
+ }
+ const drain=async(root:string)=>{
+  const leader=ctx.agents.get(root as Agent['id']);if(!leader||ctx.agentPresets.composedPreset(leader.ctx)!=='leader')return
+  const lines=reporting.get(root)?[]:await blockFailed(root);if(lines.length)notify(leader,lines.join('\n'))
+  const snapshot=await store.read(root)
+  for(const item of (snapshot.queue??[]).filter(item=>item.state==='queued').sort((a,b)=>a.queued_at-b.queued_at)){
+   if(lifetime.signal.aborted)return
+   if(item.entry.loop_id){const loop=(await store.read(root)).loops?.find(loop=>loop.id===item.entry.loop_id);if(loop?.state!=='running'&&!(loop?.state==='needs_attention'&&item.entry.resolving))continue}
+   if((await store.read(root)).queue?.find(value=>value.id===item.id)?.state!=='queued')continue
+   const id=randomUUID();calls.set(id,item)
+   try{
+    const result=(await ctx.tools.execute({agent:leader,signal:lifetime.signal,calls:[{type:'tool-call',id:id as ToolExecution['callId'],name:'agent',arguments:JSON.stringify(item.args)}]})).results[0]?.result
+    if(!result||result.isError){await store.transact(root,current=>({data:{...current,queue:current.queue?.map(value=>value.id===item.id&&value.state==='queued'?{...value,state:'blocked' as const,reason:'Delivery failed; inspect the saved work.'}:value)},result:undefined}));if(item.entry.loop_id)await ctx.symphonaiBoard.loops.decisions.update(root,item.entry.loop_id,loop=>({...loop,state:'needs_attention',reason:`${item.work_id} queue delivery failed; inspect its saved work.`,conflict_spec:item.work_id}));notify(leader,`${item.work_id} blocked: queue delivery failed. Read its saved work.`)}
+   }finally{calls.delete(id)}
+  }
+ }
+ ctx.on('agent/status',({agent,status})=>{if(status!=='running'&&agent.session.header.parentSession)schedule(agent.session.header.parentSession,true)})
+ ctx.on('tools/execute',async(exec,next)=>{const parent=exec.name==='submit_report'?exec.agent?.session.header.parentSession:undefined;if(parent)reporting.set(parent,(reporting.get(parent)??0)+1);try{return await next()}finally{if(parent){reporting.set(parent,(reporting.get(parent)??1)-1);schedule(parent,true)}if(exec.agent&&exec.name==='agent'&&!calls.has(exec.callId))schedule(exec.agent.id,true)}})
+ ctx.effect(()=>()=>{lifetime.abort();for(const timer of timers.values())clearTimeout(timer)})
+ return{hold:(root:string)=>held.add(root),release:(root:string)=>{held.delete(root);schedule(root,true)},schedule,forced:(id:string)=>forced.get(id),async enqueuePlan(leader:Agent,args:Record<string,unknown>[],context:{loop_id?:string;batch_id:string;original_batch:string;resolving?:boolean;continuing?:boolean;immediate?:boolean}){
+  paused.add(leader.id);try{for(const value of args){const id=randomUUID();forced.set(id,context);try{const result=(await ctx.tools.execute({agent:leader,signal:lifetime.signal,calls:[{type:'tool-call',id:id as ToolExecution['callId'],name:'agent',arguments:JSON.stringify(value)}]})).results[0]?.result;if(!result||result.isError)throw new Error('Could not queue every loop draft.')}finally{forced.delete(id)}}}finally{paused.delete(leader.id);schedule(leader.id)}
+ },current:(id:string)=>calls.get(id),blockFailed}
+}

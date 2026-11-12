@@ -78,8 +78,9 @@ export function registerApprovals(ctx: Context): void {
         if (entry.plan.decision) return entry.plan.decision
         const questions = ctx.get('userQuestions') as Questions | undefined
         if (!questions) throw new Error('The user-questions service is unavailable; the plan remains unapproved.')
+        const execution = await ctx.symphonaiBoard.loops.preview(leader, entry)
         const id = randomUUID()
-        const result = await questions.ask({ agent: leader, signal: exec.signal, questions: [{ id, question: `Approve plan ${entry.plan_id}?`, detail: planText(entry), intent: { kind: 'plan-review', approve: 'Approve' }, options: [{ label: 'Approve' }, { label: 'Revise', description: 'Provide a note about what should change.' }, { label: 'Cancel' }] }] })
+        const result = await questions.ask({ agent: leader, signal: exec.signal, questions: [{ id, question: `Approve plan ${entry.plan_id}?`, detail: execution.detail + '\n\n' + planText(entry), intent: { kind: 'plan-review', approve: 'Approve' }, options: [{ label: 'Approve' }, { label: 'Revise', description: 'Provide a note about what should change.' }, { label: 'Cancel' }] }] })
         const answer = result.answers[0]
         if (result.answers.length !== 1 || answer?.id !== id) throw new Error('No matching person answer was received; the plan remains unapproved.')
         const choice = answer.custom?.trim() ? 'Revise' : answer.selected.length === 1 ? answer.selected[0] : undefined
@@ -104,7 +105,9 @@ export function registerApprovals(ctx: Context): void {
       if (!pending) { pending = run(); active.set(key, pending) }
       try {
         const decision = await pending
-        return { planId, ...decision, ...(decision.state === 'revise' ? { next: `Start a new Planner turn with follows: ${args.plan_id}, including the revision note. The revised plan needs fresh approval.` } : {}) }
+        const entry = (await store.read(root.id)).agents.flatMap(agent => agent.entries).find(entry => entry.plan_id === planId)!
+        const execution = decision.state === 'approved' ? await ctx.symphonaiBoard.loops.start(leader, entry) : undefined
+        return { planId, ...decision, ...(execution ? { execution } : {}), ...(decision.state === 'revise' ? { next: `Start a new Planner turn with follows: ${args.plan_id}, including the revision note. The revised plan needs fresh approval.` } : {}) }
       } finally { if (active.get(key) === pending) active.delete(key) }
     },
   }))

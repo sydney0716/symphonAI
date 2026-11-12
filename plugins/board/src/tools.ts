@@ -7,12 +7,14 @@ import type {} from './index.js'
 import { registerReads } from './read-work.js'
 import { validateSizes } from './limits.js'
 import { requestFor, specMessage, leanReport, recordDelivery, effectiveSpec } from './messages.js'
+import { registerCancellation } from './recovery.js'
+import { registerLoopDecisions } from './decisions.js'
 import { registerPlans, registerApprovals } from './planner.js'
 import { resolveDraft } from './plans.js'
 import { registerReviews } from './reviewer.js'
 import { batchFor } from './reviews.js'
 import { registerAnswers } from './explorer.js'
-import { planningSchema, reviewRequestSchema, nextReviewId, reviewPrompt, questionSchema, nextQuestionId, questionPrompt, parseSpec, prompt, reportText, completeReport, createCheckRunner, withChecks, checkText, nextSpecId, firstLine, type Entry } from './work.js'
+import { planningSchema, reviewRequestSchema, nextReviewId, reviewPrompt, questionSchema, nextQuestionId, questionPrompt, parseSpec, prompt, reportText, completeReport, createCheckRunner, withChecks, checkText, nextSpecId, firstLine, workAgents, type Entry } from './work.js'
 
 declare module '@deepseek-ai/dsh-llm/message' {
   interface MessageSourceMap { 'symphonai-report-nudge': { kind: 'symphonai-report-nudge' } }
@@ -79,7 +81,9 @@ export function apply(ctx: Context, config: Config): void {
         const checks = await runChecks(root.id, root.agent, entry, exec)
         const report = withChecks(input, checks)
         const saved = await ctx.symphonaiBoard.store.mutate(root.id, agents => ({ agents: agents.map(value => value.id === root.agent.id ? { ...value, entries: value.entries.map(value => value.id === entry.id ? { ...value, report } : value) } : value), result: { id: entry.id, report } }))
-        const deliveredText = leanReport(entry.spec_id ?? entry.id, saved.report)
+        const loopNotice = await ctx.symphonaiBoard.loops.complete(root.id, entry.id)
+        const blocked = await ctx.symphonaiBoard.queue.blockFailed(root.id)
+        const deliveredText = leanReport(entry.spec_id ?? entry.id, saved.report) + (loopNotice ? '\n' + loopNotice : '') + (blocked.length ? '\n' + blocked.join('\n') : '')
         let delivered = false
         try {
           await ctx.subagents.sendMessage(root.agent, root.id as Agent['id'], [{ type: 'text', text: deliveredText }], { signal: exec.signal })
@@ -99,6 +103,19 @@ export function apply(ctx: Context, config: Config): void {
   }
 
   registerApprovals(ctx)
+  registerLoopDecisions(ctx)
+  registerCancellation(ctx)
+  ctx.tools.register(defineTool({ name: 'unqueue', description: 'Remove queued work by its id. Running work is not affected.', parameters: { id: { type: 'string', required: true } }, output,
+    async execute(args, exec) {
+      const root = caller(exec)
+      await ctx.symphonaiBoard.store.transact(root.id, current => {
+        const item = current.queue?.find(item => item.work_id === args.id && item.state === 'queued')
+        if (!item) throw new Error('No queued item has that id; running work is not affected.')
+        return { data: { ...current, queue: current.queue?.map(value => value.id === item.id ? { ...value, state: 'removed' as const, reason: 'Removed by Leader.' } : value), agents: current.agents.map(agent => ({ ...agent, entries: agent.entries.map(entry => entry.plan ? { ...entry, plan: { ...entry.plan, drafts: entry.plan.drafts.map(draft => draft.sent_as === item.work_id ? { ...draft, sent_as: undefined } : draft) } } : entry) })) }, result: undefined }
+      })
+      return { id: args.id, state: 'removed' }
+    }
+  }))
   ctx.on('tools/execute', async (exec, next) => {
     if (exec.name !== 'send_message' || exec.agent === undefined) return next()
     const root = caller(exec)
@@ -127,38 +144,53 @@ export function apply(ctx: Context, config: Config): void {
   const definition = defineTool({
     name: 'agent', description: 'Delegate a spec to an implementer (default role), one code question to an explorer, spec_ids to a reviewer, or goal/context to a planner. Use draft to send an approved plan draft as new Implementer work. Explorer calls need question and optional context, not spec fields. Every call sets follows to an earlier S, Q, R or P id or new. New work reuses an idle agent of that role or starts one within its limit.',
     parameters: { role: { type: 'string', enum: ['implementer', 'explorer', 'reviewer', 'planner'], description: 'Defaults to implementer. Explorers answer code questions; Reviewers check spec_ids. Both change nothing.' }, draft: { ...field(), description: 'Send an approved plan draft, such as P1.2. No spec overrides; dependencies must have completed.' }, spec_ids: { type: 'array', items: { type: 'string' }, description: 'Reviewer only: ids of specs with reports to review.' }, question: field(), description: { ...field(), description: 'Display description, at most 200 characters.' }, goal: { ...field(), description: 'At most 800 characters; for a follow-up, only what changes.' }, edit: { ...field(), description: 'Files/folders this spec may change. Optional on follow-ups: inherited from parent.' }, acceptance_criteria: { type: 'array', items: { type: 'string' }, description: 'At least one criterion, at most 300 characters each; this follow-up’s own criteria.' }, do_not_touch: field(), context: { ...field(), description: 'At most 2000 characters; inherited if omitted on a follow-up.' }, contract: { ...field(), description: 'At most 2000 characters.' }, no_checks: { ...field(), description: 'One-line reason only for work that cannot be run, such as documentation. Supply this or one to three checks, never both.' }, checks: { type: 'array', items: { type: 'string' }, description: 'One to three output-verifying commands, at most 300 characters each. The system runs them once at report time.' }, cwd: field(), agent_id: field(), follows: { type: 'string', required: true, description: 'The work id this continues, such as S2 or Q2, including fixes and follow-up questions. Use new only for work that does not continue an earlier spec.' } },
-    output: { ...output, presentationMeta: (_args, value) => ({ symphonaiSpec: value }), render: (_args, value) => { const delivered = value as { subagentId: string; isNew: boolean; specId?: string; questionId?: string; reviewId?: string; planning?: boolean; label: string }; return [{ type: 'text', text: `${delivered.planning ? 'Planning request' : delivered.reviewId ? `Review ${delivered.reviewId}` : delivered.questionId ? `Question ${delivered.questionId}` : `Spec ${delivered.specId}`} delivered to ${delivered.label} (${delivered.isNew ? 'new agent' : 'existing agent'}).` }] } },
+    output: { ...output, presentationMeta: (_args, value) => ({ symphonaiSpec: value }), render: (_args, value) => { if (value && typeof value === 'object' && 'kind' in value && value.kind === 'queued') return [{ type: 'text', text: String(value.text) }]; const delivered = value as { subagentId: string; isNew: boolean; specId?: string; questionId?: string; reviewId?: string; planning?: boolean; label: string }; return [{ type: 'text', text: `${delivered.planning ? 'Planning request' : delivered.reviewId ? `Review ${delivered.reviewId}` : delivered.questionId ? `Question ${delivered.questionId}` : `Spec ${delivered.specId}`} delivered to ${delivered.label} (${delivered.isNew ? 'new agent' : 'existing agent'}).` }] } },
     isConcurrencySafe: () => true,
-    async execute(args, exec) {
+    async execute(args, exec): Promise<import('@deepseek-ai/dsh-tools').ToolExecutionSuccess['value']> {
       const root = caller(exec)
       const role = args.role ?? 'implementer'
       if (role !== 'implementer' && role !== 'explorer' && role !== 'reviewer' && role !== 'planner') throw new Error('Unknown agent role.')
       validateSizes(args)
+      const forced = ctx.symphonaiBoard.queue.forced(exec.callId)
+      const queueItem = ctx.symphonaiBoard.queue.current(exec.callId)
       const planning = role === 'planner' ? planningSchema.parse(args) : undefined
       if (args.draft && ['goal', 'edit', 'description', 'acceptance_criteria', 'checks', 'no_checks', 'context', 'contract', 'do_not_touch', 'cwd', 'question', 'spec_ids'].some(field => Reflect.get(args, field) !== undefined)) throw new Error('Send the approved draft without spec overrides.')
-      const approvedDraft = args.draft ? await ctx.symphonaiBoard.plans.resolve(root.id, args.draft) : undefined
+      const approvedDraft = args.draft ? await ctx.symphonaiBoard.plans.resolve(root.id, args.draft, queueItem?.work_id) : undefined
       const review = role === 'reviewer' ? reviewRequestSchema.parse(args) : undefined
       const automaticBatch = ctx.symphonaiBoard.reviews.automaticBatch(exec)
-      const batch = automaticBatch ?? batchFor(root.agent)
+      let batch = forced?.batch_id ?? queueItem?.entry.batch_id ?? automaticBatch ?? batchFor(root.agent)
       const question = role === 'explorer' ? questionSchema.parse(args) : undefined
       const before = await ctx.symphonaiBoard.store.read(root.id)
-      const parent = role === 'implementer' && args.follows !== 'new' ? before.agents.flatMap(agent => agent.entries).find(entry => entry.spec_id === args.follows) : undefined
-      const spec = role === 'implementer' ? parseSpec(approvedDraft ?? args, parent?.spec ? effectiveSpec(parent, before.agents) : undefined) : undefined
+      const parent = role === 'implementer' && args.follows !== 'new' ? workAgents(before).flatMap(agent => agent.entries).find(entry => entry.spec_id === args.follows) : undefined
+      if (parent?.loop_id) batch = parent.batch_id!
+      const reviewedLoops = review?.spec_ids.map(id => before.agents.flatMap(agent => agent.entries).find(entry => entry.spec_id === id)?.loop_id).filter(Boolean)
+      const loopId = forced?.loop_id ?? queueItem?.entry.loop_id ?? parent?.loop_id ?? (reviewedLoops?.length && new Set(reviewedLoops).size === 1 ? reviewedLoops[0] : undefined)
+      const requestSource = forced?.original_batch ?? batchFor(root.agent)
+      const spec = role === 'implementer' ? parseSpec(approvedDraft ?? args, parent?.spec ? effectiveSpec(parent, workAgents(before)) : undefined) : undefined
       exec.signal.throwIfAborted()
-      const routing = ctx.get('symphonaiRouting') as { get(exec: Pick<ToolRunContext, 'agent' | 'token'>): { id: Agent['id']; isNew: boolean } }
-      const { id: childId, isNew } = routing.get(exec)
-      if (!isNew && ctx.agents.get(childId)?.status === 'running') throw new Error(`Agent ${childId} is busy. Wait for it to finish.`)
-      const entry: Entry = { id: randomUUID(), batch_id: batch, ...(spec ? { request: requestFor(root.agent, batch), request_changed: !parent || parent.batch_id !== batch, own_fields: parent ? Object.keys(args).filter(field => ['goal', 'description', 'edit', 'do_not_touch', 'context', 'contract', 'acceptance_criteria', 'checks', 'no_checks', 'cwd'].includes(field)) : undefined } : {}), ...(planning ? { planning } : review ? { review: { ...review, round: 1, automatic: automaticBatch !== undefined } } : question ? { question } : { spec }) }
-      const selection = isNew ? await ctx.symphonaiBoard.roles.select(role, root.agent, exec.signal) : undefined
-      const { label, specId, message, sharedPlan } = await ctx.symphonaiBoard.store.mutate(root.id, agents => {
-        const specId = planning ? '' : review ? nextReviewId(agents) : question ? nextQuestionId(agents) : nextSpecId(agents, args.follows)
-        const sending = args.draft ? resolveDraft(agents, args.draft, id => ctx.agents.get(id as Agent['id'])?.status === 'running') : undefined
+      const routing = ctx.get('symphonaiRouting') as { get(exec: Pick<ToolRunContext, 'agent' | 'token'>): { id: Agent['id']; isNew: boolean; queued?: boolean; reason?: string; target_agent?: string } }
+      const { id: childId, isNew, queued, reason, target_agent } = routing.get(exec)
+      if (!queued && !isNew && ctx.agents.get(childId)?.status === 'running') throw new Error(`Agent ${childId} is busy. Wait for it to finish.`)
+      if(loopId){const state=before.loops?.find(loop=>loop.id===loopId)?.state;if(state!=='running'&&!(state==='needs_attention'&&(forced?.resolving||queueItem?.entry.resolving)))throw new Error(`Loop ${loopId} is ${state??'unavailable'}; new deliveries are paused.`)}
+      const entry: Entry = queueItem?.entry ?? { id: randomUUID(), batch_id: batch, loop_id: loopId, resolving: forced?.resolving, continuing: forced?.continuing, ...(spec ? { request: requestFor(root.agent, requestSource), request_source: requestSource, request_changed: !parent || (parent.request_source ?? parent.batch_id) !== requestSource, own_fields: parent ? Object.keys(args).filter(field => ['goal', 'description', 'edit', 'do_not_touch', 'context', 'contract', 'acceptance_criteria', 'checks', 'no_checks', 'cwd'].includes(field)) : undefined } : {}), ...(planning ? { planning } : review ? { review: { ...review, round: 1, automatic: automaticBatch !== undefined } } : question ? { question } : { spec }) }
+      const selection = !queued && isNew ? await ctx.symphonaiBoard.roles.select(role, root.agent, exec.signal) : undefined
+      const { label, specId, message: initialMessage, sharedPlan, queueText } = await ctx.symphonaiBoard.store.transact<{ label: string; specId: string; message: string; sharedPlan?: string; queueText?: string }>(root.id, current => {
+        const agents = current.agents
+        const ids = workAgents(current)
+        if (queueItem && queued) return { data: current, result: { label: '', specId: queueItem.work_id, message: '', sharedPlan: undefined, queueText: `${queueItem.work_id} queued: waiting ${reason}.` } }
+        if (queued && (current.queue ?? []).filter(item => item.state === 'queued').length >= 16) throw new Error('Queue full (16). Wait for work to finish.')
+        const specId = queueItem?.work_id ?? (planning ? entry.id : review ? nextReviewId(ids) : question ? nextQuestionId(ids) : nextSpecId(ids, args.follows))
+        const sending = args.draft ? resolveDraft(agents, args.draft, id => ctx.agents.get(id as Agent['id'])?.status === 'running', true, queueItem?.work_id) : undefined
         const currentAgents = sending ? agents.map(agent => ({ ...agent, entries: agent.entries.map(entry => entry.id === sending.planEntry.id ? { ...entry, plan: { ...entry.plan!, drafts: entry.plan!.drafts.map((draft, index) => index === sending.number - 1 ? { ...draft, sent_as: specId } : draft) } } : entry) })) : [...agents]
-        const rounds = agents.flatMap(agent => agent.entries).filter(entry => entry.batch_id === batch && entry.review).length
+        const rounds = ids.flatMap(agent => agent.entries).filter(entry => entry.id !== queueItem?.entry.id && entry.batch_id === batch && entry.review).length
         if (review && automaticBatch !== undefined && agents.some(agent => agent.entries.some(entry => entry.batch_id === batch && entry.review && review.spec_ids.every(id => entry.review!.spec_ids.includes(id))))) throw new Error('This round has already been reviewed or reserved for review.')
         if (review && rounds >= 2) throw new Error('Review cap reached: two reviews have already started for this batch. Stop and tell the person about remaining must_fix findings.')
         if (review && review.spec_ids.some(id => !agents.some(agent => agent.entries.some(entry => entry.spec_id === id && entry.spec && entry.report)))) throw new Error('Each reviewed spec id must exist and have a report.')
-        const savedEntry: Entry = { ...entry, ...(parent && spec ? { spec: { ...spec, ...(!entry.own_fields?.includes('context') ? { context: undefined } : {}), ...(!entry.own_fields?.includes('do_not_touch') ? { do_not_touch: undefined } : {}) } } : {}), ...((args.draft ?? parent?.draft_id) ? { draft_id: args.draft ?? parent?.draft_id } : {}), ...(planning ? {} : review ? { review_id: specId, review: { ...review, round: rounds + 1, automatic: automaticBatch !== undefined } } : question ? { question_id: specId } : { spec_id: specId }), ...(args.follows === 'new' ? {} : { follows: args.follows }) }
+        const savedEntry: Entry = queueItem?.entry ?? { ...entry, ...(parent && spec ? { spec: { ...spec, ...(!entry.own_fields?.includes('context') ? { context: undefined } : {}), ...(!entry.own_fields?.includes('do_not_touch') ? { do_not_touch: undefined } : {}) } } : {}), ...((args.draft ?? parent?.draft_id) ? { draft_id: args.draft ?? parent?.draft_id } : {}), ...(planning ? {} : review ? { review_id: specId, review: { ...review, round: rounds + 1, automatic: automaticBatch !== undefined } } : question ? { question_id: specId } : { spec_id: specId }), ...(args.follows === 'new' ? {} : { follows: args.follows }) }
+        if (queued) {
+          const text = `${specId} queued: waiting ${reason}.`
+          return { data: { ...current, agents: currentAgents, queue: [...current.queue ?? [], { id: entry.id, work_id: specId, role, entry: savedEntry, args: { ...args }, reason: reason ?? `for a free ${role}`, queued_at: Date.now(), target_agent, state: 'queued' as const }] }, result: { label: '', specId, message: '', sharedPlan: undefined, queueText: text } }
+        }
         const prior = agents.find(agent => agent.id === childId)
         const sameRole = agents.filter(agent => (agent.role ?? 'implementer') === role)
         const used = new Set(sameRole.filter(agent => agent.entries.some(entry => entry.error === undefined)).map(agent => agent.number ?? sameRole.indexOf(agent) + 1))
@@ -168,12 +200,19 @@ export function apply(ctx: Context, config: Config): void {
         const sharedEntry = sending?.planEntry ?? (parent?.draft_id ? agents.flatMap(agent => agent.entries).find(entry => entry.plan_id === parent.draft_id!.split('.')[0]) : undefined)
         const shared = sharedEntry?.plan?.shared ? { id: sharedEntry.plan_id!, text: sharedEntry.plan.shared, received: prior?.shared_plans?.includes(sharedEntry.plan_id!) === true } : undefined
         const message = planning ? `${args.follows === 'new' ? 'Planning request' : `Follow-up to ${args.follows}. Revise the plan in a new submission.`}\n\n## Goal\n${planning.goal}${planning.context ? `\n\n## Context\n${planning.context}` : ''}` : review ? reviewPrompt(savedEntry, agents) : question ? questionPrompt(question, specId, args.follows) : specMessage(savedEntry, !isNew, parent, shared)
-        return { agents: prior === undefined ? [...currentAgents, { id: childId, role, label, number, ...(selection?.model ? { model: selection.model } : {}), entries: [savedEntry] }]
-          : currentAgents.map(agent => agent.id === childId ? { ...agent, entries: [...agent.entries, savedEntry] } : agent), result: { label, specId, message, sharedPlan: shared?.id } }
+        const deliveredAgents = prior === undefined ? [...currentAgents, { id: childId, role, label, number, ...(selection?.model ? { model: selection.model } : {}), entries: [savedEntry] }]
+          : currentAgents.map(agent => agent.id === childId ? { ...agent, entries: [...agent.entries, savedEntry] } : agent)
+        return { data: { ...current, agents: deliveredAgents, queue: queueItem ? current.queue?.map(item => item.id === queueItem.id ? { ...item, state: 'delivered' as const, target_agent: childId } : item) : current.queue }, result: { label, specId, message, sharedPlan: shared?.id, queueText: undefined } }
       })
+      if (queueText) return { kind: 'queued', workId: specId, text: queueText }
       const ids: Record<string, string | boolean> = planning ? { planning: true } : review ? { reviewId: specId } : question ? { questionId: specId } : { specId }
       try {
+      const currentEntry = (await ctx.symphonaiBoard.store.read(root.id)).agents.find(agent => agent.id === childId)!.entries.find(value => value.id === entry.id)!
+      const workspace = await ctx.symphonaiBoard.loops.beforeDelivery(root.id, childId, currentEntry, parent)
+      const loop = workspace && review ? (await ctx.symphonaiBoard.store.read(root.id)).loops?.find(loop => loop.id === currentEntry.loop_id) : undefined
+      const message = initialMessage + (currentEntry.resolving ? '\nThe host started the rebase. Edit the conflicted files and report; the host stages and continues the rebase before integrating your report.' : '') + (loop ? `\nLoop branch: ${loop.branch}; base: ${loop.base}. Read git diff ${loop.base}..HEAD in ${workspace}.` : '')
         if (!isNew) {
+          if (workspace && ctx.agents.get(childId)) await ctx.symphonaiBoard.loops.directory().set(ctx.agents.get(childId)!, workspace, exec.signal)
           await ctx.subagents.sendMessage(root.agent, childId, [{ type: 'text', text: message }], { signal: exec.signal })
           await recordDelivery(ctx.symphonaiBoard.store, root.id, childId, entry.id, role === 'implementer' ? 'spec' : role === 'reviewer' ? 'review request' : role === 'planner' ? 'planning request' : 'question', message, sharedPlan)
           return { kind: 'activation', subagentId: childId, isNew: false, entryId: entry.id, ...ids, label, description: planning ? planning.goal : review ? `Review ${review.spec_ids.join(', ')}` : spec?.description ?? question!.question }
@@ -181,7 +220,7 @@ export function apply(ctx: Context, config: Config): void {
         const maxDepth = ctx.subagents.resolveMaxDepth(undefined)
         const started = await ctx.subagents.startActivation({
           provider: 'spawn', childId, label,
-          request: { prompt: [{ type: 'text', text: message }], parent: root.agent, ...(selection?.agentOptions ? { agentOptions: selection.agentOptions } : {}), agentPreset: role, ...(maxDepth === undefined ? {} : { maxDepth }), ...(spec?.cwd === undefined ? {} : { cwd: spec.cwd }) },
+          request: { prompt: [{ type: 'text', text: message }], parent: root.agent, ...(selection?.agentOptions ? { agentOptions: selection.agentOptions } : {}), agentPreset: role, ...(maxDepth === undefined ? {} : { maxDepth }), ...(workspace ? { cwd: workspace } : spec?.cwd === undefined ? {} : { cwd: spec.cwd }) },
           signal: exec.signal, delivery: 'parent',
         })
         await recordDelivery(ctx.symphonaiBoard.store, root.id, childId, entry.id, role === 'implementer' ? 'spec' : role === 'reviewer' ? 'review request' : role === 'planner' ? 'planning request' : 'question', message, sharedPlan)
@@ -192,6 +231,7 @@ export function apply(ctx: Context, config: Config): void {
           .catch(() => { ctx.logger.warn('Could not save the agent completion fallback.') })
         return { kind: 'activation', subagentId: started.childId, isNew: true, entryId: entry.id, ...ids, label, description: planning ? planning.goal : review ? `Review ${review.spec_ids.join(', ')}` : spec?.description ?? question!.question }
       } catch (error) {
+        if(entry.loop_id)await ctx.symphonaiBoard.loops.decisions.update(root.id,entry.loop_id,loop=>({...loop,state:'needs_attention',reason:`${specId} delivery failed; inspect its saved work.`,conflict_spec:specId}))
         await revise(root.id, childId, entry.id, value => ({ ...value, error: planning ? 'Planning request delivery failed.' : review ? 'Review delivery failed.' : question ? 'Question delivery failed.' : 'Spec delivery failed.' }))
         throw error
       }

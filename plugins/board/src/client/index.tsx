@@ -149,6 +149,14 @@ function WorkEntryBody({ entry, waiting }: { entry: Entry; waiting: boolean }) {
   </article>
 }
 
+function QueueRows({ snapshot, target }: { snapshot?: BoardSnapshot; target?: string }) {
+  const waiting = (snapshot?.queue ?? []).filter(item => item.state === 'queued').sort((a,b) => a.queued_at-b.queued_at)
+  return <>{(snapshot?.queue ?? []).filter(item => item.state !== 'delivered' && item.target_agent === target).map(item => <section key={item.id}>
+    <h3>{item.work_id} · {item.state}{item.state === 'queued' ? ` · ${waiting.findIndex(value => value.id === item.id)+1} in queue` : ''}</h3>
+    <p>{item.reason}</p><WorkEntry entry={item.entry} waiting={false}/>
+  </section>)}</>
+}
+
 function AgentsPanel(props: ScopeStandardProps<'session'> & Actions) {
   const { root, agents, projection, sessionId } = useAgents(props)
   useEffect(() => props.retainLeader(root), [root, props.retainLeader])
@@ -156,7 +164,7 @@ function AgentsPanel(props: ScopeStandardProps<'session'> & Actions) {
   const rows = [...agents, ...(snapshot?.agents.filter(saved => !agents.some(agent => agent.id === saved.id)).map(saved => ({ id: saved.id as SessionId, label: saved.label, running: false })) ?? [])]
   return <section className="symphonai-agents-panel" aria-label="Agents">
     <h2>Agents</h2>
-    {snapshot ? <p className="symphonai-message-size">Conversation total: {Math.ceil(snapshot.agents.reduce((total, agent) => total + agent.entries.reduce((total, entry) => total + (entry.deliveries?.reduce((total, item) => total + item.characters, 0) ?? 0), 0), 0) / 4)} ≈ tokens (measured deliveries only)</p> : null}
+    {snapshot ? <p className="symphonai-message-size">Conversation total: {Math.ceil([...snapshot.agents, { entries: (snapshot.queue ?? []).filter(item => item.state !== 'delivered').map(item => item.entry) }].reduce((total, agent) => total + agent.entries.reduce((total, entry) => total + (entry.deliveries?.reduce((total, item) => total + item.characters, 0) ?? 0), 0), 0) / 4)} ≈ tokens (measured deliveries only)</p> : null}
     <div className="symphonai-agents-leader">
       <strong>Leader</strong>
       <span>{sessionId === root ? 'Current conversation' : 'Leader conversation'}</span>
@@ -176,10 +184,13 @@ function AgentsPanel(props: ScopeStandardProps<'session'> & Actions) {
           </summary>
           <button type="button" onClick={() => props.openAgent({ parentSessionId: root, childSessionId: agent.id, mode: 'continuable' })}>Open conversation</button>
           {snapshot?.agents.find(saved => saved.id === agent.id)?.entries.map((entry, index, entries) => <WorkEntry key={entry.id} entry={entry} waiting={agent.running && index === entries.length - 1} />)}
+          <QueueRows snapshot={snapshot} target={agent.id}/>
           {snapshot === undefined && !unavailable ? <p>Loading work history…</p> : null}
         </details>
       </li>)}
     </ul>
+    {snapshot?.queue?.some(item => item.state !== 'delivered' && !item.target_agent) ? <section><h3>Waiting</h3><QueueRows snapshot={snapshot}/></section> : null}
+    {snapshot?.loops?.map(loop => <section key={loop.id}><h3>{loop.id} · {loop.branch} · {loop.state}{loop.resumed ? ' · resumed' : ''}</h3>{loop.unknown_worktrees?.map(path => <p key={path}>unknown worktree · {path}</p>)}{loop.decision ? <p>Decision: {loop.decision}</p> : null}{loop.final_checks?.map((check,index) => <p key={`check-${index}`}>{check.passed ? '✓' : '✗'} {check.command} · exit {check.exit_code ?? '—'}<br />{check.output}</p>)}{loop.reason ? <p>{loop.reason}</p> : null}{loop.warnings?.map((warning,index) => <p key={index}>{warning}</p>)}<ul>{snapshot.agents.flatMap(agent => agent.entries).filter(entry => entry.loop_id === loop.id).map(entry => <li key={entry.id}>{entry.spec_id ?? entry.review_id ?? 'Work'}{entry.continuing ? ' · continuing' : ''}{entry.worktree && !entry.worktree_removed ? ` · ${entry.worktree}` : ''}{entry.commit ? ` · commit ${entry.commit}` : ''}</li>)}</ul></section>)}
     <RoleSettingsView form={props.rolesForm} />
   </section>
 }

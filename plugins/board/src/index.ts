@@ -5,6 +5,8 @@ import type {} from '@deepseek-ai/dsh-client-connection'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type {} from '@deepseek-ai/dsh-subagent'
 import { WorkStore, validateSessionId } from './store.js'
+import { createLoops } from './loops.js'
+import { createQueue } from './queue.js'
 import { createPlanService } from './plans.js'
 import { createReviewCoordinator } from './reviews.js'
 import { roleService, type Config } from './settings.js'
@@ -14,6 +16,8 @@ import { WORK_ROUTE } from './work.js'
 export const name = 'symphonai-board'
 export const inject = ['agents', 'agentPresets', 'subagents', 'llm', 'tools']
 export interface BoardService {
+  loops: ReturnType<typeof createLoops>
+  queue: ReturnType<typeof createQueue>
   plans: ReturnType<typeof createPlanService>
   reviews: ReturnType<typeof createReviewCoordinator>
   roles: ReturnType<typeof roleService>
@@ -24,11 +28,17 @@ export interface BoardService {
 declare module '@deepseek-ai/cordis' { interface Context { symphonaiBoard: BoardService } }
 
 export function apply(ctx: Context, config: Config): void {
+  let loops: ReturnType<typeof createLoops> | undefined
+  let queue: ReturnType<typeof createQueue> | undefined
   let reviews: ReturnType<typeof createReviewCoordinator> | undefined
-  const store = new WorkStore(root => reviews?.schedule(root))
+  const store = new WorkStore(root => { reviews?.schedule(root); queue?.schedule(root); loops?.schedule(root) })
+  loops = createLoops(ctx, store)
+  queue = createQueue(ctx, store)
   reviews = createReviewCoordinator(ctx, store)
   const roleSettings = roleService(ctx, config)
   ctx.provide('symphonaiBoard', {
+    loops,
+    queue,
     plans: createPlanService(ctx, store),
     reviews,
     roles: roleSettings,
@@ -70,6 +80,7 @@ export function apply(ctx: Context, config: Config): void {
         const id = new URL(request.url).searchParams.get('session') ?? ''
         try { validateSessionId(id) } catch { return new Response('Invalid conversation id.', { status: 400 }) }
         try {
+          const leader=ctx.agents.get(id as Agent['id']);if(leader&&ctx.agentPresets.composedPreset(leader.ctx)==='leader')loops?.recovery.schedule(leader)
           return Response.json(await store.read(id), { headers: { 'Cache-Control': 'no-store' } })
         } catch {
           return Response.json({ version: 1, agents: [], error: 'Specs and reports could not be loaded.' }, { status: 503, headers: { 'Cache-Control': 'no-store' } })

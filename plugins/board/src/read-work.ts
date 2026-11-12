@@ -1,7 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { fullSpec, fullReport, recordDelivery } from './messages.js'
-import { prompt } from './work.js'
+import { prompt, workAgents } from './work.js'
 import type {} from './index.js'
 export function registerReads(ctx: Context): void {
   for (const name of ['read_spec', 'read_report'] as const) ctx.tools.register(defineTool({
@@ -13,7 +13,7 @@ export function registerReads(ctx: Context): void {
       const root = ctx.symphonaiBoard.root(exec.agent)
       const snapshot = await ctx.symphonaiBoard.store.read(root.id)
       const draftMatch = /^(P[1-9]\d{0,8})\.([1-9]\d{0,2})$/.exec(args.id)
-      const owner = snapshot.agents.find(agent => agent.entries.some(entry => (entry.spec_id ?? entry.question_id ?? entry.review_id ?? entry.plan_id) === (draftMatch?.[1] ?? args.id) || (!draftMatch && entry.id === args.id)))
+      const owner = workAgents(snapshot).find(agent => agent.entries.some(entry => (entry.spec_id ?? entry.question_id ?? entry.review_id ?? entry.plan_id) === (draftMatch?.[1] ?? args.id) || (!draftMatch && entry.id === args.id)))
       const entry = owner?.entries.find(entry => (entry.spec_id ?? entry.question_id ?? entry.review_id ?? entry.plan_id) === (draftMatch?.[1] ?? args.id) || (!draftMatch && entry.id === args.id))
       if (!entry) throw new Error('Unknown work id.')
       const measured = async (text: string, agentId = owner!.id, entryId = entry.id) => {

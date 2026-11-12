@@ -33,7 +33,7 @@ export function readActivity(chat: ChatSnapshot): TurnActivity[] {
       const data = record(node.data), source = record(data.source)
       if (node.kind === 'question-reply') { human = true; question = true }
       if ((node.kind === 'user' || node.kind === 'steering') && source.kind === 'user') human = true
-      if (source.kind === 'symphonai-review') agentStarted = true
+      if (source.kind === 'symphonai-review' || source.kind === 'symphonai-queue') agentStarted = true
       if (node.kind === 'turn-trigger' && (source.kind === 'agent-message' || source.kind === 'subagent-settled')) agentStarted = true
       if (toolName(node) === 'ask_user_question' || toolName(node) === 'request_approval') question = true
       if (node.kind === 'assistant-step') {

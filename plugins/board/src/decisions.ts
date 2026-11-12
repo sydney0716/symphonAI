@@ -1,0 +1,131 @@
+import {randomUUID} from 'node:crypto'
+import type {Context} from '@deepseek-ai/cordis'
+import type {Agent} from '@deepseek-ai/dsh-agent'
+import {defineTool} from '@deepseek-ai/dsh-tools'
+import type {WorkStore} from './store.js'
+import {checksFor,type Loop,type Entry,type BoardSnapshot} from './work.js'
+import {git,serial,exists} from './git.js'
+import {reviewPending} from './loops.js'
+import type {} from './index.js'
+interface Questions {ask(request:{agent:Agent;signal:AbortSignal;questions:{id:string;question:string;detail:string;options:{label:string;description?:string}[]}[]}):Promise<{answers:{id:string;selected:string[];custom?:string}[]}>}
+interface Shell {sandboxMode?:string;resolve(request:unknown):unknown;execute(spec:unknown):Promise<{readOutput():{delta:string};result():Promise<{exitCode:number|null;timedOut:boolean;aborted:boolean}>}>}
+export function createDecisions(ctx:Context,store:WorkStore){
+ const checkAgents=new Set<string>(),checkFinished=new Map<string,{promise:Promise<void>;resolve:()=>void}>()
+ const questionControllers=new Map<string,AbortController>(),checkControllers=new Map<string,AbortController>()
+ const lifetime=new AbortController(),active=new Map<string,Promise<void>>(),checking=new Set<string>(),asked=new Set<string>()
+ const update=async(root:string,id:string,change:(loop:Loop)=>Loop)=>store.transact(root,current=>({data:{...current,loops:current.loops?.map(loop=>loop.id===id?change(loop):loop)},result:undefined}))
+ const notify=(leader:Agent,text:string)=>leader.steer({id:randomUUID() as Parameters<Agent['steer']>[0]['id'],role:'user',source:{kind:'symphonai-queue'},content:[{type:'text',text}]})
+ const entries=(snapshot:BoardSnapshot,id:string)=>snapshot.agents.flatMap(agent=>agent.entries).filter(entry=>entry.loop_id===id)
+ const removeQueue=async(root:string,id:string)=>store.transact(root,current=>({data:{...current,queue:current.queue?.map(item=>item.entry.loop_id===id&&item.state==='queued'?{...item,state:'removed' as const,reason:'Loop stopped.'}:item)},result:undefined}))
+ const finish=async(leader:Agent,loop:Loop,decision:'Keep'|'Discard')=>{
+  await update(leader.id,loop.id,value=>({...value,decision,decision_pending:true}))
+  await removeQueue(leader.id,loop.id)
+  const snapshot=await store.read(leader.id),work=entries(snapshot,loop.id);loop=snapshot.loops?.find(value=>value.id===loop.id)??loop
+  let commits=0;try{commits=(await git(loop.repo,'log',`${loop.base}..${loop.branch}`,'--format=%s')).split('\n').filter(Boolean).length}catch{if(decision==='Keep')throw new Error('The loop branch is missing; cannot keep it.')}
+  await serial(loop.repo,async()=>{
+   const paths=new Set([...work.flatMap(entry=>entry.worktree?[entry.worktree]:[]),loop.integration_path])
+   for(const path of paths)if(await exists(path))await git(loop.repo,'worktree','remove','--force',path)
+   const branches=new Set(work.flatMap(entry=>entry.work_branch?[entry.work_branch]:[]));if(decision==='Discard')branches.add(loop.branch)
+   for(const branch of branches){let present=true;try{await git(loop.repo,'show-ref','--verify','--quiet','refs/heads/'+branch)}catch{present=false}if(present)await git(loop.repo,'branch','-D',branch)}
+  })
+  await update(leader.id,loop.id,value=>({...value,state:value.cancel_requested?'cancelled':decision==='Keep'?'kept':'discarded',decision,decision_pending:false,question_id:undefined}))
+  await store.mutate(leader.id,agents=>({agents:agents.map(agent=>({...agent,entries:agent.entries.map(entry=>entry.loop_id===loop.id&&entry.worktree?{...entry,worktree_removed:true}:entry)})),result:undefined}))
+  notify(leader,`${loop.id} ${loop.cancel_requested?'cancelled, ':''}${decision==='Keep'?'kept on '+loop.branch:'discarded'}: ${commits} commits, final checks ${loop.final_checks?.filter(check=>check.passed).length??0}/${loop.final_checks?.length??0} passed.`)
+ }
+ const finalChecks=async(leader:Agent,loop:Loop)=>{
+  const key=`${leader.id}:${loop.id}`;if(checking.has(key))return;checking.add(key)
+  let resolveCheck!:()=>void;const checkPromise=new Promise<void>(resolve=>{resolveCheck=resolve});checkFinished.set(key,{promise:checkPromise,resolve:resolveCheck})
+  const controller=new AbortController();checkControllers.set(key,controller)
+  let checkAgent:Agent|undefined,disposeCheck:(()=>Promise<void>)|undefined,oldDirectory:string|undefined
+  try{
+   await update(leader.id,loop.id,value=>({...value,state:'checking',final_checks:[]}))
+   const snapshot=await store.read(leader.id),plan=snapshot.agents.flatMap(agent=>agent.entries).find(entry=>entry.plan_id===loop.plan_id)?.plan
+   const work=entries(snapshot,loop.id).filter(entry=>entry.spec).sort((a,b)=>{
+    const order=(entry:Entry)=>entry.draft_id?Number(entry.draft_id.split('.')[1]):plan?.drafts.findIndex(draft=>draft.sent_as===entry.spec_id?.split('F')[0])??999
+    return order(a)-order(b)
+   })
+   const owner=snapshot.agents.find(owner=>owner.entries.some(entry=>entry.loop_id===loop.id&&entry.spec))
+   checkAgent=owner?ctx.agents.get(owner.id as Agent['id']):undefined
+   if(!checkAgent){
+    const handle=await ctx.agents.create({sessionId:`loop-check-${randomUUID()}` as Agent['id'],parentAgent:leader,meta:{cwd:loop.integration_path,agentPreset:'implementer',parentSession:leader.id,origin:'subagent',delegationDepth:1},setup:async scope=>{await ctx.agentPresets.mount(scope,'implementer')}})
+    checkAgent=handle.agent;disposeCheck=handle.dispose
+   }
+   checkAgents.add(checkAgent.id);try{oldDirectory=await ctx.symphonaiBoard.loops.directory().ensure(checkAgent)}catch{/* The completed spec tree may already be retired. */}
+   ctx.symphonaiBoard.loops.workspaces.set(checkAgent.id,loop.integration_path)
+   await ctx.symphonaiBoard.loops.directory().set(checkAgent,loop.integration_path)
+   const records:NonNullable<Loop['final_checks']>=[],shell=ctx.get('shell') as Shell
+   const environment=ctx.get('shellEnv') as {collect(exec:unknown):unknown},policy=ctx.get('sandboxPolicy') as {resolve(request:{session:Agent['session']}):unknown}|undefined
+   for(const entry of work)for(const command of checksFor(entry.spec!)){
+    let output='',exit_code:number|null=null,passed=false
+    try{
+     const signal=AbortSignal.any([lifetime.signal,controller.signal,AbortSignal.timeout(120000)])
+     const spec=shell.resolve({command,workdir:loop.integration_path,timeoutMs:120000,signal,dshEnv:environment.collect({agent:checkAgent,signal,name:'symphonai_final_check'}),...(shell.sandboxMode===undefined?{}:{sandboxPolicy:policy?.resolve({session:checkAgent.session})})})
+     const execution=await shell.execute(spec),read=()=>{try{output=(output+execution.readOutput().delta).slice(-500)}catch{}}
+     const timer=setInterval(read,25)
+     try{const result=await execution.result();read();exit_code=result.exitCode;passed=exit_code===0&&!result.timedOut&&!result.aborted}finally{clearInterval(timer)}
+    }catch{output=output||'Final check could not execute.'}
+    if(lifetime.signal.aborted||controller.signal.aborted)return
+    records.push({spec_id:entry.spec_id!,command,exit_code,passed,output});await update(leader.id,loop.id,value=>({...value,final_checks:[...records]}))
+   }
+   if(!controller.signal.aborted)await update(leader.id,loop.id,value=>({...value,state:'awaiting_decision'}))
+  }catch{if(!controller.signal.aborted&&!lifetime.signal.aborted)await update(leader.id,loop.id,value=>({...value,state:'needs_attention',reason:'Final checks could not start in the integration worktree.'}))}
+  finally{
+   try{if(checkAgent){if(disposeCheck)await disposeCheck();else if(oldDirectory&&await exists(oldDirectory))await ctx.symphonaiBoard.loops.directory().set(checkAgent,oldDirectory)}}
+   finally{if(checkAgent){checkAgents.delete(checkAgent.id);if(oldDirectory)ctx.symphonaiBoard.loops.workspaces.set(checkAgent.id,oldDirectory);else ctx.symphonaiBoard.loops.workspaces.delete(checkAgent.id)}checking.delete(key);checkControllers.delete(key);checkFinished.get(key)?.resolve();checkFinished.delete(key)}
+  }
+ }
+ const ask=async(leader:Agent,id:string):Promise<void>=>{
+  const key=`${leader.id}:${id}`,prior=active.get(key);if(prior)return prior;asked.add(key)
+  const run=async()=>{
+   const snapshot=await store.read(leader.id),loop=snapshot.loops?.find(loop=>loop.id===id)
+   if(!loop||!['awaiting_decision','needs_attention'].includes(loop.state))return
+   const attention=loop.state==='needs_attention',questions=ctx.get('userQuestions') as Questions|undefined;if(!questions)return
+   const controller=new AbortController();questionControllers.set(key,controller)
+   const questionId=randomUUID();await update(leader.id,id,value=>({...value,question_id:questionId}))
+   try{
+   const summary=snapshot.agents.flatMap(agent=>agent.entries).find(entry=>entry.plan_id===loop.plan_id)?.plan?.summary??loop.plan_id
+   const commits=await git(loop.repo,'log',`${loop.base}..${loop.branch}`,'--reverse','--format=%s'),files=(await git(loop.repo,'diff','--numstat',`${loop.base}..${loop.branch}`)).split('\n').slice(0,20).join('\n')
+   const checkLines=(loop.final_checks??[]).map(check=>`${check.passed?'✓':'✗'} ${check.command}`).join('\n')
+   const compact=(text:string,budget:number)=>{const lines=text.split('\n').filter(Boolean),width=Math.max(2,Math.floor(budget/Math.max(1,lines.length))-1);return lines.map(line=>line.length>width?line.slice(0,width-1)+'…':line).join('\n').slice(0,budget)}
+   const detail=(attention?loop.reason??'Loop needs attention.':`${summary.slice(0,120)}\n${compact(commits,420)}\n${compact(files,400)}\n${compact(checkLines,540)}`).slice(0,1500)
+    const result=await questions.ask({agent:leader,signal:AbortSignal.any([lifetime.signal,controller.signal]),questions:[{id:questionId,question:attention?`${id} needs attention. What next?`:`Keep loop ${id} on ${loop.branch}?`,detail,options:attention?[{label:'Resolve'},{label:'Keep what is done'},{label:'Discard'}]:[{label:'Keep',description:'The branch stays for you to merge or open a pull request. Worktrees are removed.'},{label:'Discard',description:'Delete the branch and all its worktrees.'}]}]})
+    if(controller.signal.aborted||lifetime.signal.aborted)return
+    const answer=result.answers[0];if(result.answers.length!==1||answer?.id!==questionId||answer.custom!==undefined||answer.selected.length!==1)return
+    const choice=answer.selected[0]
+    if(choice==='Discard'||!attention&&choice==='Keep')await finish(leader,loop,choice as 'Keep'|'Discard')
+    else if(attention&&choice==='Keep what is done'){await removeQueue(leader.id,id);await finalChecks(leader,loop);return 'again'}
+    else if(attention&&choice==='Resolve'){
+     const parent=entries(snapshot,id).findLast(entry=>entry.spec_id===loop.conflict_spec)
+     if(!parent?.spec){notify(leader,`${id} cannot resolve automatically: no conflicting spec is available.`);return}
+     const tip=await git(loop.repo,'rev-parse',loop.branch)
+     await ctx.symphonaiBoard.queue.enqueuePlan(leader,[{follows:parent.spec_id,goal:`Rebase your branch onto ${tip} and resolve the conflicts in ${loop.conflict_files?.join(', ')??'the worktree'}, keeping both changes’ intent.`,checks:checksFor(parent.spec),...(checksFor(parent.spec).length?{}:{checks:undefined,no_checks:'no_checks' in parent.spec?parent.spec.no_checks:'No checks in parent spec.'}),acceptance_criteria:parent.spec.acceptance_criteria}],{loop_id:id,batch_id:loop.batch_id,original_batch:loop.original_batch,resolving:true})
+    }
+   }catch{if(!lifetime.signal.aborted)ctx.logger.warn('Loop question remains unanswered.')}
+   finally{questionControllers.delete(key);await update(leader.id,id,value=>({...value,question_id:undefined}))}
+  }
+  const pending=run().then(value=>{if(value==='again')setTimeout(()=>{void ask(leader,id)},0)}).finally(()=>active.delete(key));active.set(key,pending);return pending
+ }
+ const done=(snapshot:BoardSnapshot,loop:Loop)=>{
+  if(snapshot.queue?.some(item=>item.state==='queued'&&item.entry.loop_id===loop.id)||reviewPending(snapshot,loop.batch_id))return false
+  const work=entries(snapshot,loop.id)
+  if(!work.some(entry=>entry.spec))return false
+  if(snapshot.queue?.some(item=>item.entry.loop_id===loop.id&&item.state==='blocked'&&!work.some(entry=>(entry.follows===item.work_id||item.entry.draft_id&&entry.draft_id===item.entry.draft_id)&&entry.report?.outcome==='completed'&&entry.integration==='done')))return false
+  if(snapshot.agents.some(agent=>agent.entries.some(entry=>entry.loop_id===loop.id)&&ctx.agents.get(agent.id as Agent['id'])?.status==='running'))return false
+  return work.filter(entry=>entry.spec).every(entry=>work.some(next=>next.follows===entry.spec_id)||entry.report?.outcome==='completed'&&entry.integration==='done')
+ }
+ const evaluate=async(root:string)=>{
+  const leader=ctx.agents.get(root as Agent['id']);if(!leader||ctx.symphonaiBoard.loops.recovery.isRecovering(root))return
+  for(const loop of (await store.read(root)).loops??[]){
+   if(loop.state==='needs_attention'){if(!active.has(`${root}:${loop.id}`)&&!asked.has(`${root}:${loop.id}`))void ask(leader,loop.id);continue}
+   if(loop.state==='running')asked.delete(`${root}:${loop.id}`)
+   if(loop.state==='running'&&done(await store.read(root),loop)){await finalChecks(leader,loop);void ask(leader,loop.id)}
+  }
+ }
+ ctx.effect(()=>()=>lifetime.abort())
+ return{isCheckingAgent:(id:string)=>checkAgents.has(id),evaluate,ask,finalChecks,finish,removeQueue,update,async dismiss(root:string,id:string){const key=`${root}:${id}`;questionControllers.get(key)?.abort();checkControllers.get(key)?.abort();await active.get(key);await checkFinished.get(key)?.promise}}
+}
+export function registerLoopDecisions(ctx:Context){ctx.tools.register(defineTool({name:'loop_decision',description:'Ask the person the open question for a loop again. This tool never decides.',parameters:{loop_id:{type:'string',required:true}},output:{schema:{type:'json'},render:(_args,value)=>[{type:'text',text:JSON.stringify(value)}]},async execute(args,exec){
+ if(!exec.agent||ctx.agentPresets.composedPreset(exec.agent.ctx)!=='leader')throw new Error('Only the Leader asks loop decisions.')
+ const loop=(await ctx.symphonaiBoard.store.read(exec.agent.id)).loops?.find(loop=>loop.id===args.loop_id);if(!loop)throw new Error('Unknown loop id.')
+ await ctx.symphonaiBoard.loops.decisions.ask(exec.agent,loop.id);return{loopId:loop.id,state:(await ctx.symphonaiBoard.store.read(exec.agent.id)).loops?.find(value=>value.id===loop.id)?.state??loop.state}
+}}))}

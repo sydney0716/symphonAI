@@ -13,7 +13,7 @@ export function specMessage(entry: Entry, reused: boolean, parent?: Entry, share
   if (parent) {
     const own = entry.own_fields ?? Object.keys(spec)
     message = `Follow-up to ${parent.spec_id} (${entry.spec_id}). Continue from your earlier work on ${parent.spec_id}.`
-    if (entry.request !== undefined && entry.batch_id !== parent.batch_id) message += `\n\n${quoteRequest(entry.request)}`
+    if (entry.request !== undefined && entry.request_changed === true) message += `\n\n${quoteRequest(entry.request)}`
     const numbered = (items: readonly string[]) => items.map((item, index) => `${index + 1}. ${item}`).join('\n')
     const scope = 'edit' in spec ? [own.includes('edit') ? `Edit only: ${spec.edit}` : '', own.includes('do_not_touch') ? `Do not touch: ${spec.do_not_touch ?? 'None.'}` : ''].filter(Boolean).join('\n') : ''
     const sections: [string, string | undefined, boolean][] = [
@@ -46,10 +46,10 @@ export function leanReview(entry: Entry): string {
     + (fixes.length ? entry.review!.round === 2 ? '\nReview cap reached. Stop and tell the person about remaining must_fix findings.' : '\nSend must_fix follow-ups with follows set to their spec id.' : '')
 }
 export async function recordDelivery(store: WorkStore, root: string, child: string, id: string, kind: string, text: string, sharedPlan?: string): Promise<void> {
-  await store.mutate(root, agents => ({ agents: agents.map(agent => agent.id === child ? {
+  await store.transact(root, current => ({ data: { ...current, queue: current.queue?.map(item => item.entry.id === id && item.state !== 'delivered' ? { ...item, entry: { ...item.entry, deliveries: [...item.entry.deliveries ?? [], { kind, characters: text.length }] } } : item), agents: current.agents.map(agent => agent.id === child ? {
     ...agent, ...(sharedPlan ? { shared_plans: [...new Set([...agent.shared_plans ?? [], sharedPlan])] } : {}),
     entries: agent.entries.map(entry => entry.id === id ? { ...entry, deliveries: [...entry.deliveries ?? [], { kind, characters: text.length }] } : entry),
-  } : agent), result: undefined }))
+  } : agent) }, result: undefined }))
 }
 
 export function fullPlan(entry: Entry): string {

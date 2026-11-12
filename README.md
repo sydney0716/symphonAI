@@ -177,3 +177,13 @@ open "$DSH_DESKTOP_APP"
 ```
 
 Disabling/removing the bundle removes its two presets, default override, and guard. Use new conversations for the stock-behavior check: live agents may retain retired preset revisions until disposed. No Harness source or shipped bundle is modified. Leader shell writes are confined under spec 01b; saved permission choices remain unchanged when the bundle is removed.
+
+## Waiting work (05a)
+
+Valid work queues when role capacity is full, its follow-up owner is busy, or approved draft dependencies are unfinished. It receives its S/Q/R id immediately (pending planning keeps its request UUID), and the tool reports a single queued line. The plugin drains through the ordinary agent router and reservations; the Leader must not repeat queued calls. At most 16 items wait. `unqueue` removes a waiting item by id. Failed dependencies block their drafts and are named in the failed report; after a repair, the draft can be sent again. Queue state/reason/order appears in the panel and waiting count in the strip. Queued work prevents premature automatic review. Queue persistence is implemented; restart delivery is added in 05d.
+
+Approved plans in a committed git repository run as loops on `symphonai/<summary>` branches. The approval explains that uncommitted changes are excluded. Each spec runs in an isolated worktree; host git squashes completed work into the loop branch. The person's checkout stays in place. Ignored dependency folders are linked; ignored `.worktreeinclude` matches are copied opaquely. Conflicts pause delivery and retain worktrees. Without a committed repository, approval uses the earlier manual draft workflow.
+
+When a loop and its reviews finish, combined checks run and a question asks **Keep** or **Discard**. Keep retains its branch for a merge or pull request and removes worktrees; Discard deletes its branches and worktrees. `loop_decision` reopens a dismissed question. Conflicts ask whether to resolve in the retained spec worktree, keep what is done, or discard. Only the person's answer makes that decision.
+
+Opening a saved conversation recovers its loops and queued work. Interrupted specs continue with their owner in the same worktree; missing worktrees pause the loop. `cancel_loop` removes waiting work, interrupts running agents, and asks Keep/Discard; the saved result is `cancelled` with the person's choice. The panel marks resumed/continuing work and lists unknown worktree folders, which are left alone. Reused agents' file policy follows only their host-assigned worktree; the Leader and read-only roles retain their restrictions.

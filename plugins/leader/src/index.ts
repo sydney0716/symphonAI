@@ -5,7 +5,7 @@ import type { ToolExecution } from '@deepseek-ai/dsh-tools'
 declare module '@deepseek-ai/cordis' {
   interface Context {
     symphonaiRouting: {
-      get(exec: Pick<ToolExecution, 'agent' | 'token'>): { id: NonNullable<ToolExecution['agent']>['id']; isNew: boolean }
+      get(exec: Pick<ToolExecution, 'agent' | 'token'>): { id: NonNullable<ToolExecution['agent']>['id']; isNew: boolean; queued?: boolean; reason?: string; target_agent?: string }
     }
   }
 }
@@ -56,7 +56,7 @@ export function apply(ctx: Context): void {
     readonly mode?: string
     readonly label?: string
   }
-  type Reservation = { role: Role; id: Child['id']; isNew: boolean; seenRunning: boolean; delivered: boolean; release?: () => void }
+  type Reservation = { queued?: boolean; reason?: string; target_agent?: string; role: Role; id: Child['id']; isNew: boolean; seenRunning: boolean; delivered: boolean; release?: () => void }
   type TeamState = { pending: Map<ToolExecution['token'], Reservation>; tail: Promise<void> }
   const teams = new WeakMap<Session, TeamState>()
   const claims = new Map<Child['id'], Reservation>()
@@ -70,7 +70,7 @@ export function apply(ctx: Context): void {
     get(exec) {
       const chosen = exec.agent === undefined ? undefined : teams.get(exec.agent.session)?.pending.get(exec.token)
       if (chosen === undefined) throw new Error('No Leader routing reservation exists for this spec.')
-      return { id: chosen.id, isNew: chosen.isNew }
+      return { id: chosen.id, isNew: chosen.isNew, queued: chosen.queued, reason: chosen.reason, target_agent: chosen.target_agent }
     },
   })
   ctx.on('agent/status', ({ agent, status }) => {
@@ -97,7 +97,7 @@ export function apply(ctx: Context): void {
     if (team === undefined || reservation === undefined) return
     reservation.release?.()
     reservation.release = undefined
-    if (result.isError && !reservation.delivered && !reservation.seenRunning) forget(team, exec.token, reservation)
+    if (reservation.queued || result.isError && !reservation.delivered && !reservation.seenRunning) forget(team, exec.token, reservation)
   })
   // Keep admission serialized through delivery, but never through the child's
   // work or the ordered batch result commits. Successful claims bridge the
@@ -121,6 +121,7 @@ export function apply(ctx: Context): void {
     } finally {
       reservation?.release?.()
       if (reservation !== undefined) reservation.release = undefined
+      if (team && reservation?.queued) forget(team, exec.token, reservation)
     }
   })
 
@@ -143,8 +144,19 @@ export function apply(ctx: Context): void {
       exec.signal.throwIfAborted()
       const subagents = ctx.get('subagents') as { listChildren(id: Child['id'], signal: AbortSignal): Promise<readonly Child[]> }
       const args = fields(exec.arguments)
+      const boardQueue = ctx.get('symphonaiBoard') as { queue: { forced(callId: string): unknown; current(callId: string): { work_id: string } | undefined } }
+      const forced=boardQueue.queue.forced(exec.callId) as {continuing?:boolean;immediate?:boolean}|undefined
+      const pendingItem = (boardQueue.queue.current(exec.callId) ?? (forced?.continuing&&forced.immediate?{work_id:'',entry:{continuing:true,follows:args.follows}}:undefined)) as {work_id:string;entry?:{continuing?:boolean;follows?:string}}|undefined
+      const wait = async (reason: string, target_agent?: string) => {
+        const reservation: Reservation = { role: (args.role ?? 'implementer') as Role, id: agent.id, isNew: false, seenRunning: false, delivered: false, queued: true, reason, target_agent, release }
+        team!.pending.set(exec.token, reservation); reserved = true
+        const decision = await next()
+        if (decision.kind === 'deny' || decision.kind === 'cancel') { release(); forget(team!, exec.token, reservation) }
+        return decision
+      }
+
       if (args.draft !== undefined && (typeof args.draft !== 'string' || args.follows !== 'new' || (args.role !== undefined && args.role !== 'implementer'))) return { kind: 'deny', reason: 'Send a draft as new Implementer work, with follows set to new.' }
-      const draft = args.draft === undefined ? undefined : await (ctx.get('symphonaiBoard') as { plans: { resolve(root: string, id: string): Promise<{ agent_id?: string }> } }).plans.resolve(agent.id, args.draft as string)
+      const draft = args.draft === undefined ? undefined : await (ctx.get('symphonaiBoard') as { plans: { resolve(root: string, id: string, reserved?: string): Promise<{ agent_id?: string; wait_reason?: string }> } }).plans.resolve(agent.id, args.draft as string, pendingItem?.work_id)
       const role = (args.role ?? 'implementer') as Role
       const limits = roleSettings()
       if (role !== 'implementer' && role !== 'explorer' && role !== 'reviewer' && role !== 'planner') return { kind: 'deny', reason: 'Unknown agent role.' }
@@ -155,19 +167,29 @@ export function apply(ctx: Context): void {
       for (const [token, claim] of team.pending) {
         if (known.has(claim.id) && (claim.seenRunning || ctx.agents.get(claim.id)?.status === 'running')) forget(team, token, claim)
       }
-      const busy = (id: Child['id']) => ctx.agents.get(id)?.status === 'running' || claims.has(id)
+      const recoveryStore=ctx.get('symphonaiBoard') as {store:{read(id:string):Promise<{agents:{id:string;entries:{loop_id?:string;spec_id?:string;spec?:unknown;report?:unknown;error?:string;stop_reason?:string}[]}[];loops?:{id:string;state:string;cancel_requested?:boolean}[];queue?:{state:string;target_agent?:string;entry:{continuing?:boolean;follows?:string}}[]}>}}
+      const durable=await recoveryStore.store.read(agent.id)
+      const unfinished=new Set(durable.agents.filter(owner=>{const entry=owner.entries.at(-1);return entry?.spec&&!(entry.loop_id&&durable.loops?.some(loop=>loop.id===entry.loop_id&&(loop.cancel_requested||['kept','discarded','cancelled'].includes(loop.state))))&&!entry.report&&!entry.error&&!entry.stop_reason&&!(pendingItem?.entry?.continuing&&pendingItem.entry.follows===entry.spec_id)}).map(owner=>owner.id))
+      for(const item of durable.queue??[])if(item.state==='queued'&&item.entry.continuing&&item.target_agent&&!(pendingItem?.entry?.continuing&&pendingItem.entry.follows===item.entry.follows))unfinished.add(item.target_agent)
+      const checkingBoard=ctx.get('symphonaiBoard') as {loops:{decisions:{isCheckingAgent(id:string):boolean}}}
+      const busy = (id: Child['id']) => ctx.agents.get(id)?.status === 'running' || claims.has(id) || unfinished.has(id) || checkingBoard.loops.decisions.isCheckingAgent(id)
       const active = new Set([...roster.filter(child => busy(child.id)).map(child => child.id), ...[...team.pending.values()].filter(claim => claim.role === role).map(claim => claim.id)])
-      if (active.size >= limit) return { kind: 'deny', reason: `All ${limit} ${role} agents are busy or starting. Wait for one to finish, then call agent with the next spec.` }
+
       const members = roster.map(child => `${child.id} (${JSON.stringify(child.label)}) [${busy(child.id) ? 'busy' : 'idle'}]`).join(', ') || 'none'
       let id: Child['id'] | undefined
       let requested = args.agent_id ?? draft?.agent_id
       if (draft?.agent_id && args.agent_id !== undefined && args.agent_id !== draft.agent_id) return { kind: 'deny', reason: 'agent_id must match the approved draft.' }
       if (args.follows !== 'new') {
-        const board = ctx.get('symphonaiBoard') as { store: { read(id: string): Promise<{ agents: readonly { id: string; role?: string; entries: readonly { spec_id?: string; question_id?: string; review_id?: string; plan_id?: string }[] }[] }> } } | undefined
+        const board = ctx.get('symphonaiBoard') as { store: { read(id: string): Promise<{ queue?: readonly { work_id: string; role: string; state: string; target_agent?: string }[]; agents: readonly { id: string; role?: string; entries: readonly { spec_id?: string; question_id?: string; review_id?: string; plan_id?: string }[] }[] }> } } | undefined
         if (board === undefined) return { kind: 'deny', reason: 'The spec store is unavailable; the follow-up cannot be routed.' }
         const saved = await board.store.read(agent.id)
         const owner = typeof args.follows === 'string' ? saved.agents.find(owner => owner.entries.some(entry => (entry.spec_id ?? entry.question_id ?? entry.review_id ?? entry.plan_id) === args.follows)) : undefined
         if (owner === undefined) {
+          const pending = saved.queue?.find(item => item.work_id === args.follows && item.state === 'queued')
+          if (pending) {
+            if (pending.role !== role || requested !== undefined && requested !== pending.target_agent) return { kind: 'deny', reason: 'The queued parent must keep its role and eventual owner; omit agent_id.' }
+            return wait(`for the agent assigned to ${String(args.follows)}, its owner`, pending.target_agent)
+          }
           const ids = saved.agents.flatMap(owner => owner.entries.flatMap(entry => (entry.spec_id ?? entry.question_id ?? entry.review_id ?? entry.plan_id) ? [entry.spec_id ?? entry.question_id ?? entry.review_id ?? entry.plan_id] : []))
           return { kind: 'deny', reason: `Unknown spec ${String(args.follows)}. Use new or one of the spec ids: ${ids.join(', ') || 'none'}.` }
         }
@@ -178,9 +200,11 @@ export function apply(ctx: Context): void {
       if (requested !== undefined) {
         const target = roster.find(child => child.id === requested)
         if (target === undefined) return { kind: 'deny', reason: `Unknown or unavailable agent. Your agents: ${members}.` }
-        if (busy(target.id)) return { kind: 'deny', reason: args.follows !== 'new'
-          ? `Agent ${target.id}, the owner of ${String(args.follows)}, is busy. Wait for it to finish, then send the follow-up with follows set to ${String(args.follows)}.`
-          : `Agent ${target.id} is busy. Wait for it to finish.` }
+        if (busy(target.id)) {
+          if (args.follows !== 'new') return wait(`for agent ${target.label ?? target.id}, the owner of ${String(args.follows)}`, target.id)
+          if (active.size >= limit) return wait(`for a free ${role}`, target.id)
+          return { kind: 'deny', reason: `Agent ${target.id} is busy. Wait for it to finish.` }
+        }
         id = target.id
       } else {
         const idle = roster.filter(child => !busy(child.id))
@@ -196,10 +220,13 @@ export function apply(ctx: Context): void {
         idle.sort((a, b) => idleSince.get(a.id)! - idleSince.get(b.id)! || a.id.localeCompare(b.id))
         id = idle.find(child => !busy(child.id))?.id
       }
+      if (draft?.wait_reason) return wait(draft.wait_reason, typeof requested === 'string' ? requested : undefined)
+      if (active.size >= limit) return wait(`for a free ${role}`, typeof requested === 'string' ? requested : undefined)
+      if (forced&&!forced.immediate) return wait('for loop delivery', typeof requested === 'string' ? requested : undefined)
       const isNew = id === undefined
       if (isNew) {
         const occupied = new Set([...known, ...[...team.pending.values()].filter(claim => claim.isNew && claim.role === role).map(claim => claim.id)])
-        if (occupied.size >= limit) return { kind: 'deny', reason: `All ${limit} agents are busy or starting. Wait for one to finish, then call agent with the next spec.` }
+        if (occupied.size >= limit) return wait(`for a free ${role}`)
         id = `agent-${(globalThis as typeof globalThis & { crypto: { randomUUID(): string } }).crypto.randomUUID()}` as Child['id']
       }
       const reservation: Reservation = { role, id: id!, isNew, seenRunning: false, delivered: false, release }

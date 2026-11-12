@@ -53,10 +53,16 @@ export class WorkStore {
   read(id: string): Promise<BoardSnapshot> { return this.serialized(id, () => this.load(id)) }
 
   mutate<T>(id: string, change: (agents: readonly WorkAgent[]) => { agents: WorkAgent[]; result: T } | Promise<{ agents: WorkAgent[]; result: T }>): Promise<T> {
-    return this.serialized(id, async () => {
-      const current = await this.load(id)
+    return this.transact(id, async current => {
       const { agents, result } = await change(current.agents)
-      const data = fileSchema.parse({ version: 1, agents })
+      return { data: { ...current, agents }, result }
+    })
+  }
+
+  transact<T>(id: string, change: (current: BoardSnapshot) => { data: BoardSnapshot; result: T } | Promise<{ data: BoardSnapshot; result: T }>): Promise<T> {
+    return this.serialized(id, async () => {
+      const { data: raw, result } = await change(await this.load(id))
+      const data = fileSchema.parse(raw)
       if (Buffer.byteLength(JSON.stringify(data)) > 16 * 1024 * 1024) throw new Error('Work history exceeds 16 MiB.')
       await mkdir(this.directory, { recursive: true, mode: 0o700 })
       const temporary = join(this.directory, `${id}.tmp-${randomUUID()}`)
