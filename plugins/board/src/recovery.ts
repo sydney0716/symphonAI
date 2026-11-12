@@ -24,17 +24,20 @@ export function createRecovery(ctx:Context,store:WorkStore){
    await serial(repo,async()=>{const paths=(await git(repo,'worktree','list','--porcelain')).split('\n').filter(line=>line.startsWith('worktree ')).map(line=>line.slice(9));if((await Promise.all(paths.map(exists))).some(present=>!present))await git(repo,'worktree','prune','--expire','now')})
   }
  }
- const recover=async(leader:Agent)=>{
+ const recover=async(leader:Agent,mode:'restart'|'stop'='restart')=>{
+  if(ctx.symphonaiBoard.stops.isHeld(leader.id))return
   if(seen.has(leader.id))return;seen.add(leader.id);recovering.add(leader.id);ctx.symphonaiBoard.queue.hold(leader.id)
   try{
    const initial=await store.read(leader.id),loops=initial.loops??[]
    await discover(leader.id,loops)
    for(const loop of loops.filter(loop=>['running','checking','awaiting_decision','needs_attention'].includes(loop.state))){
+    if(loop.creation_pending||loop.initial_queued===false){const plan=initial.agents.flatMap(owner=>owner.entries).find(entry=>entry.plan_id===loop.plan_id);if(plan)await ctx.symphonaiBoard.loops.start(leader,plan)}
     const decisions=ctx.symphonaiBoard.loops.decisions
     await decisions.update(leader.id,loop.id,value=>({...value,resumed:true,question_id:undefined}))
     if(loop.decision_pending&&loop.decision){await decisions.finish(leader,loop,loop.decision);continue}
     const continued:string[]=[]
     if(loop.state==='running'){
+     for(const entry of initial.agents.flatMap(owner=>owner.entries).filter(entry=>entry.loop_id===loop.id&&entry.integrating))await ctx.symphonaiBoard.loops.complete(leader.id,entry.id)
      for(const owner of initial.agents){
       const entry=owner.entries.at(-1);if(entry?.loop_id!==loop.id||!entry.spec)continue
       if(entry.worktree&&!entry.worktree_removed&&!await exists(entry.worktree)){
@@ -55,7 +58,7 @@ export function createRecovery(ctx:Context,store:WorkStore){
     if(current.state==='checking'){await decisions.finalChecks(leader,current);void decisions.ask(leader,loop.id)}
     else if(['awaiting_decision','needs_attention'].includes(current.state))void decisions.ask(leader,loop.id)
     const count=(await store.read(leader.id)).queue?.filter(item=>item.state==='queued'&&item.entry.loop_id===loop.id).length??0
-    notify(leader,`${loop.id} resumed after restart: ${continued.length?continued.join(', ')+' continuing, ':''}${count} queued.`)
+    if(mode==='restart')notify(leader,`${loop.id} resumed after restart: ${continued.length?continued.join(', ')+' continuing, ':''}${count} queued.`)
    }
    // Standalone phase-04 specs also reserve an owner while their queue survives.
    for(const owner of initial.agents){
@@ -79,6 +82,7 @@ export function createRecovery(ctx:Context,store:WorkStore){
   ctx.symphonaiBoard.queue.release(leader.id);ctx.symphonaiBoard.reviews.schedule(leader.id);ctx.symphonaiBoard.loops.schedule(leader.id)
  }
  const schedule=(leader:Agent)=>{
+  if(ctx.symphonaiBoard.stops.isHeld(leader.id))return
   if(seen.has(leader.id)||pending.has(leader.id))return
   recovering.add(leader.id);ctx.symphonaiBoard.queue.hold(leader.id)
   const promise=new Promise<void>(resolve=>setTimeout(resolve,0)).then(()=>recover(leader)).finally(()=>pending.delete(leader.id));pending.set(leader.id,promise);void promise.catch(()=>{})
@@ -101,7 +105,7 @@ export function createRecovery(ctx:Context,store:WorkStore){
  }
  ctx.on('agent/created',({agent})=>{if(ctx.agentPresets.composedPreset(agent.ctx)==='leader')schedule(agent);return undefined})
  ctx.effect(()=>()=>lifetime.abort())
- return{schedule,recover,cancel,isRecovering:(root:string)=>recovering.has(root),settled:(root:string)=>pending.get(root)??Promise.resolve()}
+ return{schedule,recover,async resume(leader:Agent){seen.delete(leader.id);await recover(leader,'stop')},cancel,isRecovering:(root:string)=>recovering.has(root),settled:(root:string)=>pending.get(root)??Promise.resolve()}
 }
 export function registerCancellation(ctx:Context){ctx.tools.register(defineTool({name:'cancel_loop',description:'Stop a loop and its queued work, then ask the person whether to keep what is done.',parameters:{loop_id:{type:'string',required:true}},output:{schema:{type:'json'},render:(_args,value)=>[{type:'text',text:JSON.stringify(value)}]},async execute(args,exec){
  if(!exec.agent||ctx.agentPresets.composedPreset(exec.agent.ctx)!=='leader')throw new Error('Only the Leader cancels loops.')

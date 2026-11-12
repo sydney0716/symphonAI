@@ -44,9 +44,9 @@ export function registerPlans(ctx: Context): void {
       })
       const deliveredText = planText(saved)
       let delivered = false
-      try { await ctx.subagents.sendMessage(agent, root.id as Agent['id'], [{ type: 'text', text: deliveredText }], { signal: exec.signal }); delivered = true; await recordDelivery(ctx.symphonaiBoard.store, root.id, agent.id, saved.id, 'plan', deliveredText) } catch { /* Keep the saved plan and conclude. */ }
+      try { if(ctx.symphonaiBoard.stops.isHeld(root.id))await ctx.symphonaiBoard.stops.keep(root.id,deliveredText);else await ctx.subagents.sendMessage(agent, root.id as Agent['id'], [{ type: 'text', text: deliveredText }], { signal: exec.signal }); delivered = !ctx.symphonaiBoard.stops.isHeld(root.id); if(delivered)await recordDelivery(ctx.symphonaiBoard.store, root.id, agent.id, saved.id, 'plan', deliveredText) } catch { if(ctx.symphonaiBoard.stops.isHeld(root.id))await ctx.symphonaiBoard.stops.keep(root.id,deliveredText); /* Keep the saved plan and conclude. */ }
       turns.set(agent.session, { nudged: true, concluded: true }); exec.concludeTurn()
-      return { entryId: saved.id, planId: saved.plan_id!, saved: true, delivered, ...(delivered ? {} : { error: 'Plan saved, but delivery to the Leader failed. Your turn is ending.' }) }
+      return { entryId: saved.id, planId: saved.plan_id!, saved: true, delivered, ...(ctx.symphonaiBoard.stops.isHeld(root.id)?{held:true}:delivered ? {} : { error: 'Plan saved, but delivery to the Leader failed. Your turn is ending.' }) }
     },
   }))
 }
@@ -80,7 +80,7 @@ export function registerApprovals(ctx: Context): void {
         if (!questions) throw new Error('The user-questions service is unavailable; the plan remains unapproved.')
         const execution = await ctx.symphonaiBoard.loops.preview(leader, entry)
         const id = randomUUID()
-        const result = await questions.ask({ agent: leader, signal: exec.signal, questions: [{ id, question: `Approve plan ${entry.plan_id}?`, detail: execution.detail + '\n\n' + planText(entry), intent: { kind: 'plan-review', approve: 'Approve' }, options: [{ label: 'Approve' }, { label: 'Revise', description: 'Provide a note about what should change.' }, { label: 'Cancel' }] }] })
+        const result = await questions.ask({ agent: leader, signal: ctx.symphonaiBoard.stops.questionSignal(), questions: [{ id, question: `Approve plan ${entry.plan_id}?`, detail: execution.detail + '\n\n' + planText(entry), intent: { kind: 'plan-review', approve: 'Approve' }, options: [{ label: 'Approve' }, { label: 'Revise', description: 'Provide a note about what should change.' }, { label: 'Cancel' }] }] })
         const answer = result.answers[0]
         if (result.answers.length !== 1 || answer?.id !== id) throw new Error('No matching person answer was received; the plan remains unapproved.')
         const choice = answer.custom?.trim() ? 'Revise' : answer.selected.length === 1 ? answer.selected[0] : undefined
@@ -94,7 +94,7 @@ export function registerApprovals(ctx: Context): void {
         await save() // Revise closes the old draft immediately, even if note collection is cancelled.
         if (choice === 'Revise' && !decision.note) {
           const noteId = randomUUID()
-          const noteAnswer = await questions.ask({ agent: leader, signal: exec.signal, questions: [{ id: noteId, question: `What should change in plan ${entry.plan_id}?`, detail: 'Describe the revision for the Planner. The old plan is not approved.' }] })
+          const noteAnswer = await questions.ask({ agent: leader, signal: ctx.symphonaiBoard.stops.questionSignal(), questions: [{ id: noteId, question: `What should change in plan ${entry.plan_id}?`, detail: 'Describe the revision for the Planner. The old plan is not approved.' }] })
           const note = noteAnswer.answers.length === 1 && noteAnswer.answers[0]?.id === noteId ? noteAnswer.answers[0].custom?.trim() : undefined
           if (!note || note.length > 20000) throw new Error('Revision requested, but no valid revision note was received. The plan remains unapproved.')
           decision = { ...decision, note }; await save()

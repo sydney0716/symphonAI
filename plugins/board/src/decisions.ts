@@ -16,7 +16,7 @@ export function createDecisions(ctx:Context,store:WorkStore){
  const update=async(root:string,id:string,change:(loop:Loop)=>Loop)=>store.transact(root,current=>({data:{...current,loops:current.loops?.map(loop=>loop.id===id?change(loop):loop)},result:undefined}))
  const notify=(leader:Agent,text:string)=>leader.steer({id:randomUUID() as Parameters<Agent['steer']>[0]['id'],role:'user',source:{kind:'symphonai-queue'},content:[{type:'text',text}]})
  const entries=(snapshot:BoardSnapshot,id:string)=>snapshot.agents.flatMap(agent=>agent.entries).filter(entry=>entry.loop_id===id)
- const removeQueue=async(root:string,id:string)=>store.transact(root,current=>({data:{...current,queue:current.queue?.map(item=>item.entry.loop_id===id&&item.state==='queued'?{...item,state:'removed' as const,reason:'Loop stopped.'}:item)},result:undefined}))
+ const removeQueue=async(root:string,id:string)=>store.transact(root,current=>({data:{...current,queue:current.queue?.map(item=>item.entry.loop_id===id&&(item.state==='queued'||item.state==='held')?{...item,state:'removed' as const,reason:'Loop stopped.'}:item)},result:undefined}))
  const finish=async(leader:Agent,loop:Loop,decision:'Keep'|'Discard')=>{
   await update(leader.id,loop.id,value=>({...value,decision,decision_pending:true}))
   await removeQueue(leader.id,loop.id)
@@ -33,6 +33,7 @@ export function createDecisions(ctx:Context,store:WorkStore){
   notify(leader,`${loop.id} ${loop.cancel_requested?'cancelled, ':''}${decision==='Keep'?'kept on '+loop.branch:'discarded'}: ${commits} commits, final checks ${loop.final_checks?.filter(check=>check.passed).length??0}/${loop.final_checks?.length??0} passed.`)
  }
  const finalChecks=async(leader:Agent,loop:Loop)=>{
+  if(ctx.symphonaiBoard.stops.isHeld(leader.id)){await update(leader.id,loop.id,value=>({...value,state:'paused',paused_from:'checking'}));return}
   const key=`${leader.id}:${loop.id}`;if(checking.has(key))return;checking.add(key)
   let resolveCheck!:()=>void;const checkPromise=new Promise<void>(resolve=>{resolveCheck=resolve});checkFinished.set(key,{promise:checkPromise,resolve:resolveCheck})
   const controller=new AbortController();checkControllers.set(key,controller)
@@ -56,6 +57,7 @@ export function createDecisions(ctx:Context,store:WorkStore){
    const records:NonNullable<Loop['final_checks']>=[],shell=ctx.get('shell') as Shell
    const environment=ctx.get('shellEnv') as {collect(exec:unknown):unknown},policy=ctx.get('sandboxPolicy') as {resolve(request:{session:Agent['session']}):unknown}|undefined
    for(const entry of work)for(const command of checksFor(entry.spec!)){
+    if(ctx.symphonaiBoard.stops.isHeld(leader.id)||controller.signal.aborted)return
     let output='',exit_code:number|null=null,passed=false
     try{
      const signal=AbortSignal.any([lifetime.signal,controller.signal,AbortSignal.timeout(120000)])
@@ -67,7 +69,7 @@ export function createDecisions(ctx:Context,store:WorkStore){
     if(lifetime.signal.aborted||controller.signal.aborted)return
     records.push({spec_id:entry.spec_id!,command,exit_code,passed,output});await update(leader.id,loop.id,value=>({...value,final_checks:[...records]}))
    }
-   if(!controller.signal.aborted)await update(leader.id,loop.id,value=>({...value,state:'awaiting_decision'}))
+   if(!controller.signal.aborted&&!ctx.symphonaiBoard.stops.isHeld(leader.id))await update(leader.id,loop.id,value=>({...value,state:'awaiting_decision'}))
   }catch{if(!controller.signal.aborted&&!lifetime.signal.aborted)await update(leader.id,loop.id,value=>({...value,state:'needs_attention',reason:'Final checks could not start in the integration worktree.'}))}
   finally{
    try{if(checkAgent){if(disposeCheck)await disposeCheck();else if(oldDirectory&&await exists(oldDirectory))await ctx.symphonaiBoard.loops.directory().set(checkAgent,oldDirectory)}}
@@ -114,7 +116,7 @@ export function createDecisions(ctx:Context,store:WorkStore){
   return work.filter(entry=>entry.spec).every(entry=>work.some(next=>next.follows===entry.spec_id)||entry.report?.outcome==='completed'&&entry.integration==='done')
  }
  const evaluate=async(root:string)=>{
-  const leader=ctx.agents.get(root as Agent['id']);if(!leader||ctx.symphonaiBoard.loops.recovery.isRecovering(root))return
+  const leader=ctx.agents.get(root as Agent['id']);if(!leader||ctx.symphonaiBoard.stops.isHeld(root)||ctx.symphonaiBoard.loops.recovery.isRecovering(root))return
   for(const loop of (await store.read(root)).loops??[]){
    if(loop.state==='needs_attention'){if(!active.has(`${root}:${loop.id}`)&&!asked.has(`${root}:${loop.id}`))void ask(leader,loop.id);continue}
    if(loop.state==='running')asked.delete(`${root}:${loop.id}`)
@@ -122,7 +124,7 @@ export function createDecisions(ctx:Context,store:WorkStore){
   }
  }
  ctx.effect(()=>()=>lifetime.abort())
- return{isCheckingAgent:(id:string)=>checkAgents.has(id),evaluate,ask,finalChecks,finish,removeQueue,update,async dismiss(root:string,id:string){const key=`${root}:${id}`;questionControllers.get(key)?.abort();checkControllers.get(key)?.abort();await active.get(key);await checkFinished.get(key)?.promise}}
+ return{pauseChecks(root:string){const pending:Promise<void>[]=[];for(const [key,controller] of checkControllers)if(key.startsWith(root+':')){controller.abort();const done=checkFinished.get(key);if(done)pending.push(done.promise)}return Promise.all(pending)},isCheckingAgent:(id:string)=>checkAgents.has(id),evaluate,ask,finalChecks,finish,removeQueue,update,async dismiss(root:string,id:string){const key=`${root}:${id}`;questionControllers.get(key)?.abort();checkControllers.get(key)?.abort();await active.get(key);await checkFinished.get(key)?.promise}}
 }
 export function registerLoopDecisions(ctx:Context){ctx.tools.register(defineTool({name:'loop_decision',description:'Ask the person the open question for a loop again. This tool never decides.',parameters:{loop_id:{type:'string',required:true}},output:{schema:{type:'json'},render:(_args,value)=>[{type:'text',text:JSON.stringify(value)}]},async execute(args,exec){
  if(!exec.agent||ctx.agentPresets.composedPreset(exec.agent.ctx)!=='leader')throw new Error('Only the Leader asks loop decisions.')

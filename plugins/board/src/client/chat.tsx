@@ -29,13 +29,14 @@ function StatusStrip(props: ScopeStandardProps<'session'> & Actions) {
   const [show, toggle] = useActivity(props.sessionId)
   const agents = (projections[props.sessionId]?.values.subagentCatalog ?? []).filter(agent => agent.mode === 'continuable')
   if (!role.leader) return null
-  const waiting = snapshot?.queue?.filter(item => item.state === 'queued').length ?? 0
+  const waiting = snapshot?.queue?.filter(item => item.state === 'queued' || item.state === 'held').length ?? 0
   const anyRunning = agents.some(agent => statuses.get(agent.id)?.running === true)
   const turns = readActivity(chat)
   const hidden = hiddenTurns(turns, anyRunning, show)
   const calls = chat.order.filter(key => { const node = chat.nodes.get(key); return node !== undefined && toolName(node) === 'agent' })
   const css = activityCss(props.sessionId, hidden, calls, chat.timeline.turnOrder.at(-1))
-  return <><style>{css}</style>{(agents.length > 0 || waiting > 0) ? <div className="symphonai-status-strip" aria-label="Agents">
+  return <><style>{css}</style>{(agents.length > 0 || waiting > 0 || snapshot?.stop?.active) ? <div className="symphonai-status-strip" aria-label="Agents">
+    {snapshot?.stop?.active ? <button type="button" onClick={props.openAgents}>Stopped</button> : null}
     {agents.map((agent, index) => {
       const saved = snapshot?.agents.find(saved => saved.id === agent.id)
       const entry = saved?.entries.findLast(entry => entry.spec || entry.question || entry.review || entry.planning)

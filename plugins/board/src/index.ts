@@ -5,6 +5,7 @@ import type {} from '@deepseek-ai/dsh-client-connection'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type {} from '@deepseek-ai/dsh-subagent'
 import { WorkStore, validateSessionId } from './store.js'
+import { createStops } from './stops.js'
 import { createLoops } from './loops.js'
 import { createQueue } from './queue.js'
 import { createPlanService } from './plans.js'
@@ -16,6 +17,7 @@ import { WORK_ROUTE } from './work.js'
 export const name = 'symphonai-board'
 export const inject = ['agents', 'agentPresets', 'subagents', 'llm', 'tools']
 export interface BoardService {
+  stops: ReturnType<typeof createStops>
   loops: ReturnType<typeof createLoops>
   queue: ReturnType<typeof createQueue>
   plans: ReturnType<typeof createPlanService>
@@ -32,11 +34,13 @@ export function apply(ctx: Context, config: Config): void {
   let queue: ReturnType<typeof createQueue> | undefined
   let reviews: ReturnType<typeof createReviewCoordinator> | undefined
   const store = new WorkStore(root => { reviews?.schedule(root); queue?.schedule(root); loops?.schedule(root) })
+  const stops = createStops(ctx, store)
   loops = createLoops(ctx, store)
   queue = createQueue(ctx, store)
   reviews = createReviewCoordinator(ctx, store)
   const roleSettings = roleService(ctx, config)
   ctx.provide('symphonaiBoard', {
+    stops,
     loops,
     queue,
     plans: createPlanService(ctx, store),

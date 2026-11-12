@@ -120,7 +120,7 @@ function WorkEntryBody({ entry, waiting }: { entry: Entry; waiting: boolean }) {
   </article>
   const show = (field: string) => !entry.own_fields || entry.own_fields.includes(field)
   return <article className="symphonai-work-entry">
-    <h3>{entry.spec_id ? `${entry.spec_id} · ` : ''}{entry.spec?.description ?? 'Follow-up'}</h3>
+    <h3>{entry.stopped ? 'stopped · ' : ''}{entry.spec_id ? `${entry.spec_id} · ` : ''}{entry.spec?.description ?? 'Follow-up'}</h3>
     {entry.follows ? <p><a href={`#symphonai-${entry.follows}`}>Parent {entry.follows}</a></p> : null}
     {entry.request !== undefined && (!entry.follows || entry.request_changed) ? <><h4>Request</h4><blockquote><p>{entry.request}</p></blockquote></> : null}
     {entry.spec ? <>
@@ -190,7 +190,8 @@ function AgentsPanel(props: ScopeStandardProps<'session'> & Actions) {
       </li>)}
     </ul>
     {snapshot?.queue?.some(item => item.state !== 'delivered' && !item.target_agent) ? <section><h3>Waiting</h3><QueueRows snapshot={snapshot}/></section> : null}
-    {snapshot?.loops?.map(loop => <section key={loop.id}><h3>{loop.id} · {loop.branch} · {loop.state}{loop.resumed ? ' · resumed' : ''}</h3>{loop.unknown_worktrees?.map(path => <p key={path}>unknown worktree · {path}</p>)}{loop.decision ? <p>Decision: {loop.decision}</p> : null}{loop.final_checks?.map((check,index) => <p key={`check-${index}`}>{check.passed ? '✓' : '✗'} {check.command} · exit {check.exit_code ?? '—'}<br />{check.output}</p>)}{loop.reason ? <p>{loop.reason}</p> : null}{loop.warnings?.map((warning,index) => <p key={index}>{warning}</p>)}<ul>{snapshot.agents.flatMap(agent => agent.entries).filter(entry => entry.loop_id === loop.id).map(entry => <li key={entry.id}>{entry.spec_id ?? entry.review_id ?? 'Work'}{entry.continuing ? ' · continuing' : ''}{entry.worktree && !entry.worktree_removed ? ` · ${entry.worktree}` : ''}{entry.commit ? ` · commit ${entry.commit}` : ''}</li>)}</ul></section>)}
+    {snapshot?.stop?.active ? <p role="status">stopped by you · {new Date(snapshot.stop.time).toLocaleString()}</p> : null}
+    {snapshot?.loops?.map(loop => <section key={loop.id}><h3>{loop.id} · {loop.branch} · {loop.state}{loop.resumed ? ' · resumed' : ''}</h3>{loop.unknown_worktrees?.map(path => <p key={path}>unknown worktree · {path}</p>)}{loop.decision ? <p>Decision: {loop.decision}</p> : null}{loop.final_checks?.map((check,index) => <p key={`check-${index}`}>{check.passed ? '✓' : '✗'} {check.command} · exit {check.exit_code ?? '—'}<br />{check.output}</p>)}{loop.reason ? <p>{loop.reason}</p> : null}{loop.warnings?.map((warning,index) => <p key={index}>{warning}</p>)}<ul>{snapshot.agents.flatMap(agent => agent.entries).filter(entry => entry.loop_id === loop.id).map(entry => <li key={entry.id}>{entry.spec_id ?? entry.review_id ?? 'Work'}{entry.stopped ? ' · stopped' : entry.continuing ? ' · continuing' : ''}{entry.worktree && !entry.worktree_removed ? ` · ${entry.worktree}` : ''}{entry.commit ? ` · commit ${entry.commit}` : ''}</li>)}</ul></section>)}
     <RoleSettingsView form={props.rolesForm} />
   </section>
 }

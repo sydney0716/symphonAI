@@ -27,7 +27,7 @@ export function createReviewCoordinator(ctx: Context, store: WorkStore) {
   const lifetime = new AbortController()
   const notify = (leader: Agent, text: string) => leader.steer({ id: randomUUID() as Parameters<Agent['steer']>[0]['id'], role: 'user', source: { kind: 'symphonai-review' }, content: [{ type: 'text', text }] })
   const check = async (root: string) => {
-    if (ctx.symphonaiBoard.loops.recovery.isRecovering(root) || executing.get(root)?.size || lifetime.signal.aborted) return
+    if (ctx.symphonaiBoard.stops.isHeld(root) || ctx.symphonaiBoard.loops.recovery.isRecovering(root) || executing.get(root)?.size || lifetime.signal.aborted) return
     const leader = ctx.agents.get(root as Agent['id'])
     if (!leader || ctx.agentPresets.composedPreset(leader.ctx) !== 'leader') return
     const children = await ctx.subagents.listChildren(leader.id, lifetime.signal)

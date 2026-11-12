@@ -43,13 +43,13 @@ export function registerAnswers(ctx: Context): void {
       const deliveredText = leanAnswer(saved.question_id!, answer)
       let delivered = false
       try {
-        await ctx.subagents.sendMessage(agent, root.id as Agent['id'], [{ type: 'text', text: deliveredText }], { signal: exec.signal })
-        delivered = true
-        await recordDelivery(ctx.symphonaiBoard.store, root.id, agent.id, saved.id, 'answer', deliveredText)
-      } catch { /* Keep the saved answer and conclude, as for submit_report. */ }
+        if(ctx.symphonaiBoard.stops.isHeld(root.id))await ctx.symphonaiBoard.stops.keep(root.id,deliveredText);else await ctx.subagents.sendMessage(agent, root.id as Agent['id'], [{ type: 'text', text: deliveredText }], { signal: exec.signal })
+        delivered = !ctx.symphonaiBoard.stops.isHeld(root.id)
+        if(delivered)await recordDelivery(ctx.symphonaiBoard.store, root.id, agent.id, saved.id, 'answer', deliveredText)
+      } catch { if(ctx.symphonaiBoard.stops.isHeld(root.id))await ctx.symphonaiBoard.stops.keep(root.id,deliveredText); /* Keep the saved answer and conclude, as for submit_report. */ }
       turns.set(agent.session, { nudged: true, concluded: true })
       exec.concludeTurn()
-      return { entryId: saved.id, questionId: saved.question_id!, saved: true, delivered, ...(delivered ? {} : { error: 'Answer saved, but delivery to the Leader failed. Your turn is ending.' }) }
+      return { entryId: saved.id, questionId: saved.question_id!, saved: true, delivered, ...(ctx.symphonaiBoard.stops.isHeld(root.id)?{held:true}:delivered ? {} : { error: 'Answer saved, but delivery to the Leader failed. Your turn is ending.' }) }
     },
   }))
 }
