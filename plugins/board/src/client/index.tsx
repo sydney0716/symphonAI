@@ -62,7 +62,15 @@ function AgentsAction(props: SessionProps & Actions) {
   </button>
 }
 
-function WorkEntry({ entry, waiting }: { entry: Entry; waiting: boolean }) {
+function WorkEntry(props: { entry: Entry; waiting: boolean }) {
+  const entry = props.entry
+  return <section id={`symphonai-${entry.spec_id ?? entry.question_id ?? entry.review_id ?? entry.plan_id ?? entry.id}`}>
+    {entry.deliveries?.length ? <p className="symphonai-message-size">{entry.deliveries.map((delivery, index) => <span key={index}>{index ? ' · ' : ''}{delivery.kind}: {Math.ceil(delivery.characters / 4)} ≈ tokens</span>)}</p> : <p className="symphonai-message-size">≈ tokens: not measured (older or undelivered work)</p>}
+    <WorkEntryBody {...props} />
+  </section>
+}
+
+function WorkEntryBody({ entry, waiting }: { entry: Entry; waiting: boolean }) {
   if (entry.planning) return <article className="symphonai-work-entry">
     <h3>{entry.plan_id ?? 'Planning request'}{entry.follows ? ` · Follow-up to ${entry.follows}` : ''}</h3>
     <h4>Goal</h4><p>{entry.planning.goal}</p>
@@ -70,6 +78,7 @@ function WorkEntry({ entry, waiting }: { entry: Entry; waiting: boolean }) {
     {entry.error ? <p role="status">{entry.error}</p> : null}
     {entry.notes?.map(note => <div key={note.id}><h4>Note</h4><p>{note.text}</p>{note.error ? <p role="status">{note.error}</p> : null}</div>)}
     {entry.plan ? <section aria-label="Plan"><h4>Summary</h4><p>{entry.plan.summary}</p>
+      {entry.plan.shared ? <><h4>Shared ({entry.plan_id})</h4><p>{entry.plan.shared}</p></> : null}
       <p role="status">{entry.plan.decision?.state === 'approved' ? 'Approved' : entry.plan.decision?.state === 'cancelled' ? 'Cancelled' : entry.plan.decision?.state === 'revise' ? 'Revision requested; waiting for a revised plan and approval' : 'Waiting for approval'}</p>
       {entry.plan.decision?.note ? <><h4>Revision note</h4><p>{entry.plan.decision.note}</p></> : null}
       <ol>{entry.plan.drafts.map((draft, index) => <li key={index}>
@@ -109,17 +118,20 @@ function WorkEntry({ entry, waiting }: { entry: Entry; waiting: boolean }) {
       {entry.answer.references?.length ? <><h4>References</h4><ul>{entry.answer.references.map((reference, index) => <li key={index}>{reference}</li>)}</ul></> : null}
     </section> : entry.unformatted ? <><h4>Unformatted answer</h4><p>{entry.unformatted}</p></> : <p role="status">{waiting && !entry.error ? 'Waiting for answer' : 'No answer was submitted.'}</p>}
   </article>
+  const show = (field: string) => !entry.own_fields || entry.own_fields.includes(field)
   return <article className="symphonai-work-entry">
     <h3>{entry.spec_id ? `${entry.spec_id} · ` : ''}{entry.spec?.description ?? 'Follow-up'}</h3>
+    {entry.follows ? <p><a href={`#symphonai-${entry.follows}`}>Parent {entry.follows}</a></p> : null}
+    {entry.request !== undefined && (!entry.follows || entry.request_changed) ? <><h4>Request</h4><blockquote><p>{entry.request}</p></blockquote></> : null}
     {entry.spec ? <>
       <h4>Goal</h4><p>{entry.spec.goal}</p>
-      <h4>Scope</h4>{'edit' in entry.spec ? <><p>Edit only: {entry.spec.edit}</p>{entry.spec.do_not_touch ? <p>Do not touch: {entry.spec.do_not_touch}</p> : null}</> : <p>{entry.spec.scope}</p>}
-      {entry.spec.context ? <><h4>Context</h4><p>{entry.spec.context}</p></> : null}
-      {entry.spec.contract ? <><h4>Contract</h4><p>{entry.spec.contract}</p></> : null}
+      {show('edit') || show('do_not_touch') ? <><h4>Scope</h4>{'edit' in entry.spec ? <>{show('edit') ? <p>Edit only: {entry.spec.edit}</p> : null}{show('do_not_touch') && entry.spec.do_not_touch ? <p>Do not touch: {entry.spec.do_not_touch}</p> : null}</> : <p>{entry.spec.scope}</p>}</> : null}
+      {show('context') && entry.spec.context ? <><h4>Context</h4><p>{entry.spec.context}</p></> : null}
+      {show('contract') && entry.spec.contract ? <><h4>Contract</h4><p>{entry.spec.contract}</p></> : null}
       <h4>Acceptance criteria</h4>{Array.isArray(entry.spec.acceptance_criteria) ? <ol>{entry.spec.acceptance_criteria.map((criterion, index) => <li key={index}>{criterion}</li>)}</ol> : <p>{entry.spec.acceptance_criteria}</p>}
       {'edit' in entry.spec ? entry.spec.checks?.length ? <><h4>Checks</h4><ol>{entry.spec.checks.map((check, index) => <li key={index}>{check}</li>)}</ol></> : entry.spec.no_checks ? <><h4>Checks</h4><p>{entry.spec.no_checks}</p></> : null
         : entry.spec.validation ? <><h4>Validation</h4><p>{entry.spec.validation}</p></> : null}
-      {entry.spec.cwd ? <p>Directory: {entry.spec.cwd}</p> : null}</> : <p>{entry.follow_up}</p>}
+      {show('cwd') && entry.spec.cwd ? <p>Directory: {entry.spec.cwd}</p> : null}</> : <p>{entry.follow_up}</p>}
     {entry.notes?.length ? <section aria-label="Notes"><h4>Notes</h4>{entry.notes.map(note => <div key={note.id}><p>{note.text}</p>{note.error ? <p role="status">{note.error}</p> : null}</div>)}</section> : null}
     {entry.stop_reason && entry.stop_reason !== 'completed' ? <p role="status">Agent stopped: {entry.stop_reason}</p> : null}
     {entry.error ? <p role="status">{entry.error}</p> : null}
@@ -144,6 +156,7 @@ function AgentsPanel(props: ScopeStandardProps<'session'> & Actions) {
   const rows = [...agents, ...(snapshot?.agents.filter(saved => !agents.some(agent => agent.id === saved.id)).map(saved => ({ id: saved.id as SessionId, label: saved.label, running: false })) ?? [])]
   return <section className="symphonai-agents-panel" aria-label="Agents">
     <h2>Agents</h2>
+    {snapshot ? <p className="symphonai-message-size">Conversation total: {Math.ceil(snapshot.agents.reduce((total, agent) => total + agent.entries.reduce((total, entry) => total + (entry.deliveries?.reduce((total, item) => total + item.characters, 0) ?? 0), 0), 0) / 4)} ≈ tokens (measured deliveries only)</p> : null}
     <div className="symphonai-agents-leader">
       <strong>Leader</strong>
       <span>{sessionId === root ? 'Current conversation' : 'Leader conversation'}</span>
@@ -188,6 +201,7 @@ const styles = `
 .symphonai-agents-row:hover,.symphonai-agents-row[aria-current]{background:color-mix(in srgb,currentColor 8%,transparent)}
 .symphonai-agents-label{overflow-wrap:anywhere;min-width:0;flex:1 1 110px}
 .symphonai-agents-status{white-space:nowrap}
+.symphonai-message-size{font-size:12px;opacity:.75;overflow-wrap:anywhere}
 .symphonai-work-entry{padding:10px 0;border-bottom:1px solid color-mix(in srgb,currentColor 15%,transparent);overflow-wrap:anywhere}
 .symphonai-work-entry h3{font-size:14px;margin:12px 0 8px}
 .symphonai-work-entry h4{font-size:13px;margin:10px 0 4px}

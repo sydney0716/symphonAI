@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { validateSizes } from './limits.js'
+import { recordDelivery } from './messages.js'
 import { planInputSchema, nextPlanId, planText, type Entry } from './work.js'
 import type {} from './index.js'
 const latestPlanning = (entries: readonly Entry[]) => entries.findLast(entry => entry.planning && !entry.error)
@@ -22,7 +24,7 @@ export function registerPlans(ctx: Context): void {
   })
   ctx.tools.register(defineTool({
     name: 'submit_plan', description: 'Save a summary and complete draft Implementer specs, deliver the plan to the Leader and end your turn. Drafts start no work and require the person’s approval.',
-    parameters: { summary: field(true), drafts: { type: 'array', required: true, items: { type: 'object', additionalProperties: false, properties: {
+    parameters: { summary: field(true), shared: { ...field(), description: 'Shared layout/interfaces used by every draft, stored once. Do not repeat this in drafts.' }, drafts: { type: 'array', required: true, items: { type: 'object', additionalProperties: false, properties: {
       description: field(true), goal: field(true), edit: field(true), acceptance_criteria: strings(true), checks: strings(), no_checks: field(), context: field(), contract: field(), do_not_touch: field(), cwd: field(), agent_id: field(),
       after: { type: 'array', items: { type: 'integer' }, description: 'Optional draft numbers this depends on. Omit or use [] for independent work. No self-dependency or cycles.' },
     } } } },
@@ -31,6 +33,7 @@ export function registerPlans(ctx: Context): void {
       const agent = exec.agent
       if (!agent || ctx.agentPresets.composedPreset(agent.ctx) !== 'planner') throw new Error('submit_plan is available only to Planners.')
       const root = ctx.symphonaiBoard.root(agent)
+      validateSizes(args)
       const plan = planInputSchema.parse(args)
       const saved = await ctx.symphonaiBoard.store.mutate(root.id, agents => {
         const entry = latestPlanning(agents.find(value => value.id === agent.id)?.entries ?? [])
@@ -39,8 +42,9 @@ export function registerPlans(ctx: Context): void {
         const completed = { ...entry, plan_id: nextPlanId(agents), plan }
         return { agents: agents.map(value => value.id === agent.id ? { ...value, entries: value.entries.map(value => value.id === entry.id ? completed : value) } : value), result: completed }
       })
+      const deliveredText = planText(saved)
       let delivered = false
-      try { await ctx.subagents.sendMessage(agent, root.id as Agent['id'], [{ type: 'text', text: planText(saved) }], { signal: exec.signal }); delivered = true } catch { /* Keep the saved plan and conclude. */ }
+      try { await ctx.subagents.sendMessage(agent, root.id as Agent['id'], [{ type: 'text', text: deliveredText }], { signal: exec.signal }); delivered = true; await recordDelivery(ctx.symphonaiBoard.store, root.id, agent.id, saved.id, 'plan', deliveredText) } catch { /* Keep the saved plan and conclude. */ }
       turns.set(agent.session, { nudged: true, concluded: true }); exec.concludeTurn()
       return { entryId: saved.id, planId: saved.plan_id!, saved: true, delivered, ...(delivered ? {} : { error: 'Plan saved, but delivery to the Leader failed. Your turn is ending.' }) }
     },

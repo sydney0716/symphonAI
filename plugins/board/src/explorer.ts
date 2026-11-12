@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { validateSizes } from './limits.js'
+import { leanAnswer, recordDelivery } from './messages.js'
 import { answerSchema, answerText, type Entry } from './work.js'
 import type {} from './index.js'
 
@@ -24,12 +26,13 @@ export function registerAnswers(ctx: Context): void {
   })
   ctx.tools.register(defineTool({
     name: 'submit_answer', description: 'Save your answer to the latest question, deliver it to the Leader, and end your turn.',
-    parameters: { answer: { type: 'string', required: true }, references: { type: 'array', items: { type: 'string' }, description: 'Optional references, each one path:line on a single line.' } },
+    parameters: { answer: { type: 'string', required: true, description: 'At most 4000 characters. Lead with the answer.' }, references: { type: 'array', items: { type: 'string' }, description: 'Optional references, each one path:line on a single line.' } },
     output: { schema: { type: 'json' }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
     async execute(args, exec) {
       const agent = exec.agent
       if (!agent || ctx.agentPresets.composedPreset(agent.ctx) !== 'explorer') throw new Error('submit_answer is available only to Explorers.')
       const root = ctx.symphonaiBoard.root(agent)
+      validateSizes(args)
       const answer = answerSchema.parse(args)
       const saved = await ctx.symphonaiBoard.store.mutate(root.id, agents => {
         const entry = latestQuestion(agents.find(value => value.id === agent.id)?.entries ?? [])
@@ -37,10 +40,12 @@ export function registerAnswers(ctx: Context): void {
         if (entry.answer) throw new Error('This question already has an answer. Wait for the next question.')
         return { agents: agents.map(value => value.id === agent.id ? { ...value, entries: value.entries.map(value => value.id === entry.id ? { ...value, answer } : value) } : value), result: entry }
       })
+      const deliveredText = leanAnswer(saved.question_id!, answer)
       let delivered = false
       try {
-        await ctx.subagents.sendMessage(agent, root.id as Agent['id'], [{ type: 'text', text: answerText(saved.question_id!, answer) }], { signal: exec.signal })
+        await ctx.subagents.sendMessage(agent, root.id as Agent['id'], [{ type: 'text', text: deliveredText }], { signal: exec.signal })
         delivered = true
+        await recordDelivery(ctx.symphonaiBoard.store, root.id, agent.id, saved.id, 'answer', deliveredText)
       } catch { /* Keep the saved answer and conclude, as for submit_report. */ }
       turns.set(agent.session, { nudged: true, concluded: true })
       exec.concludeTurn()

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { leanReview, recordDelivery } from './messages.js'
 import { findingsSchema, sortFindings, reviewText, type Entry } from './work.js'
 import type {} from './index.js'
 const latestReview = (entries: readonly Entry[]) => entries.findLast(entry => entry.review && !entry.error)
@@ -21,7 +22,7 @@ export function registerReviews(ctx: Context): void {
   ctx.tools.register(defineTool({
     name: 'submit_review', description: 'Save findings for the latest review, deliver must-fix findings first to the Leader and end your turn. An empty list means no findings.',
     parameters: { findings: { type: 'array', required: true, items: { type: 'object', additionalProperties: false, properties: {
-      spec_id: { type: 'string', required: true }, severity: { type: 'string', enum: ['must_fix', 'suggestion'], required: true }, finding: { type: 'string', required: true }, evidence: { type: 'string', required: true, description: 'One line naming a path:line.' },
+      spec_id: { type: 'string', required: true }, severity: { type: 'string', enum: ['must_fix', 'suggestion'], required: true }, finding: { type: 'string', required: true }, evidence: { type: 'string', required: true, description: 'One line of evidence. Use path:line for a specific location; otherwise describe the observation.' },
     } } } },
     output: { schema: { type: 'json' }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
     async execute(args, exec) {
@@ -37,8 +38,9 @@ export function registerReviews(ctx: Context): void {
         const completed = { ...entry, findings, ...(entry.review!.round === 2 && findings.some(finding => finding.severity === 'must_fix') ? { cap_notice: true } : {}) }
         return { agents: agents.map(value => value.id === agent.id ? { ...value, entries: value.entries.map(value => value.id === entry.id ? completed : value) } : value), result: completed }
       })
+      const deliveredText = leanReview(saved)
       let delivered = false
-      try { await ctx.subagents.sendMessage(agent, root.id as Agent['id'], [{ type: 'text', text: reviewText(saved) }], { signal: exec.signal }); delivered = true } catch { /* Preserve the review and conclude, as for reports. */ }
+      try { await ctx.subagents.sendMessage(agent, root.id as Agent['id'], [{ type: 'text', text: deliveredText }], { signal: exec.signal }); delivered = true; await recordDelivery(ctx.symphonaiBoard.store, root.id, agent.id, saved.id, 'review', deliveredText) } catch { /* Preserve the review and conclude, as for reports. */ }
       turns.set(agent.session, { nudged: true, concluded: true })
       exec.concludeTurn()
       return { entryId: saved.id, reviewId: saved.review_id!, saved: true, delivered, round: saved.review!.round, ...(delivered ? {} : { error: 'Review saved, but delivery to the Leader failed. Your turn is ending.' }) }
