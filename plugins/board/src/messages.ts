@@ -23,7 +23,7 @@ export function specMessage(entry: Entry, reused: boolean, parent?: Entry, share
     ]
     for (const [title, value, included] of sections) if (included) message += `\n\n## ${title}\n${value || 'None.'}`
   } else {
-    message = `${entry.request === undefined ? '' : quoteRequest(entry.request) + '\n\n'}${reused ? `New spec ${entry.spec_id}. Your earlier work is not part of it.` : `Spec ${entry.spec_id}`}\n${firstLine(spec.goal)}\nread_spec ${entry.spec_id} for full spec.`
+    message = `${entry.request === undefined ? '' : quoteRequest(entry.request) + '\n\n'}${prompt(spec, entry.spec_id!, reused)}`
   }
   if (shared?.text) message += shared.received ? `\nShared section ${shared.id} as before.` : `\n\n## Shared (${shared.id})\n${shared.text}`
   return message

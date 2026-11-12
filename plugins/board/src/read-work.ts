@@ -1,6 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { fullSpec, fullReport } from './messages.js'
+import { fullSpec, fullReport, recordDelivery } from './messages.js'
 import { prompt } from './work.js'
 import type {} from './index.js'
 export function registerReads(ctx: Context): void {
@@ -16,6 +16,10 @@ export function registerReads(ctx: Context): void {
       const owner = snapshot.agents.find(agent => agent.entries.some(entry => (entry.spec_id ?? entry.question_id ?? entry.review_id ?? entry.plan_id) === (draftMatch?.[1] ?? args.id) || (!draftMatch && entry.id === args.id)))
       const entry = owner?.entries.find(entry => (entry.spec_id ?? entry.question_id ?? entry.review_id ?? entry.plan_id) === (draftMatch?.[1] ?? args.id) || (!draftMatch && entry.id === args.id))
       if (!entry) throw new Error('Unknown work id.')
+      const measured = async (text: string, agentId = owner!.id, entryId = entry.id) => {
+        try { await recordDelivery(ctx.symphonaiBoard.store, root.id, agentId, entryId, 'read', text) } catch { /* Reading must succeed even when measurement cannot be saved. */ }
+        return text
+      }
       const preset = ctx.agentPresets.composedPreset(exec.agent.ctx)
       const restricted = preset === 'implementer' || preset === 'explorer'
       if (draftMatch) {
@@ -24,11 +28,11 @@ export function registerReads(ctx: Context): void {
         const sentOwner = draft.sent_as ? snapshot.agents.find(agent => agent.entries.some(entry => entry.spec_id === draft.sent_as)) : undefined
         if (restricted && sentOwner?.id !== exec.agent.id) throw new Error('You can read only your own conversation’s work ids.')
         const sent = sentOwner?.entries.find(entry => entry.spec_id === draft.sent_as)
-        if (name === 'read_report') return sent ? fullReport(sent) : 'Draft has not been sent; no report yet.'
-        return `${entry.plan?.shared ? `## Shared (${entry.plan_id})\n${entry.plan.shared}\n\n` : ''}${prompt(draft, args.id).replace(/^Spec /, 'Draft ')}\nAfter: ${draft.after?.join(', ') || 'none'}${draft.cwd ? `\nDirectory: ${draft.cwd}` : ''}${draft.agent_id ? `\nAgent: ${draft.agent_id}` : ''}`
+        if (name === 'read_report') return sent ? measured(fullReport(sent), sentOwner!.id, sent.id) : measured('Draft has not been sent; no report yet.')
+        return measured(`${entry.plan?.shared ? `## Shared (${entry.plan_id})\n${entry.plan.shared}\n\n` : ''}${prompt(draft, args.id).replace(/^Spec /, 'Draft ')}\nAfter: ${draft.after?.join(', ') || 'none'}${draft.cwd ? `\nDirectory: ${draft.cwd}` : ''}${draft.agent_id ? `\nAgent: ${draft.agent_id}` : ''}`)
       }
       if (restricted && owner?.id !== exec.agent.id) throw new Error('You can read only your own conversation’s work ids.')
-      return name === 'read_spec' ? fullSpec(entry, snapshot.agents) + (entry.notes?.length ? `\n\n## Notes\n${entry.notes.map(note => `${note.id}: ${note.text}${note.error ? ` (${note.error})` : ''}`).join('\n\n')}` : '') : fullReport(entry)
+      return measured(name === 'read_spec' ? fullSpec(entry, snapshot.agents) + (entry.notes?.length ? `\n\n## Notes\n${entry.notes.map(note => `${note.id}: ${note.text}${note.error ? ` (${note.error})` : ''}`).join('\n\n')}` : '') : fullReport(entry))
     },
   }))
 }

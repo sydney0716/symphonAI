@@ -117,7 +117,7 @@ export function apply(ctx: Context, config: Config): void {
     })
     const failed = () => revise(root.id, target, noteTarget.id, entry => ({ ...entry, notes: entry.notes?.map(value => value.id === note.id ? { ...value, error: 'Note delivery failed.' } : value) }))
     try {
-      const text = `Note ${note.id} for ${noteTarget.workId}: ${firstLine(message)}\nread_spec ${noteTarget.workId} for full note.`
+      const text = message
       const messageId = await ctx.subagents.sendMessage(root.agent, target as Agent['id'], [{ type: 'text', text }], { signal: exec.signal })
       await recordDelivery(ctx.symphonaiBoard.store, root.id, target, noteTarget.id, 'note', text)
       return { isError: false as const, value: { messageId }, content: [{ type: 'text' as const, text: `message delivered to agent ${target}` }] }
@@ -167,7 +167,7 @@ export function apply(ctx: Context, config: Config): void {
         const label = `${role === 'planner' ? 'Planner' : role === 'reviewer' ? 'Reviewer' : role === 'explorer' ? 'Explorer' : 'Implementer'} ${number}`
         const sharedEntry = sending?.planEntry ?? (parent?.draft_id ? agents.flatMap(agent => agent.entries).find(entry => entry.plan_id === parent.draft_id!.split('.')[0]) : undefined)
         const shared = sharedEntry?.plan?.shared ? { id: sharedEntry.plan_id!, text: sharedEntry.plan.shared, received: prior?.shared_plans?.includes(sharedEntry.plan_id!) === true } : undefined
-        const message = planning ? `Planning request ${entry.id}\n${planning.goal.split(/\r?\n/, 1)[0]?.slice(0, 160)}\nread_spec ${entry.id} for full goal/context.` : review ? reviewPrompt(savedEntry, agents) : question ? `Question ${specId}\n${question.question.split(/\r?\n/, 1)[0]?.slice(0, 160)}\nread_spec ${specId} for full question/context.` : specMessage(savedEntry, !isNew, parent, shared)
+        const message = planning ? `${args.follows === 'new' ? 'Planning request' : `Follow-up to ${args.follows}. Revise the plan in a new submission.`}\n\n## Goal\n${planning.goal}${planning.context ? `\n\n## Context\n${planning.context}` : ''}` : review ? reviewPrompt(savedEntry, agents) : question ? questionPrompt(question, specId, args.follows) : specMessage(savedEntry, !isNew, parent, shared)
         return { agents: prior === undefined ? [...currentAgents, { id: childId, role, label, number, ...(selection?.model ? { model: selection.model } : {}), entries: [savedEntry] }]
           : currentAgents.map(agent => agent.id === childId ? { ...agent, entries: [...agent.entries, savedEntry] } : agent), result: { label, specId, message, sharedPlan: shared?.id } }
       })
