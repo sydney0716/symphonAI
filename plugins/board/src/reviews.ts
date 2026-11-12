@@ -1,3 +1,4 @@
+import {directChildren} from './children.js'
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
@@ -30,7 +31,7 @@ export function createReviewCoordinator(ctx: Context, store: WorkStore) {
     if (ctx.symphonaiBoard.stops.isHeld(root) || ctx.symphonaiBoard.loops.recovery.isRecovering(root) || executing.get(root)?.size || lifetime.signal.aborted) return
     const leader = ctx.agents.get(root as Agent['id'])
     if (!leader || ctx.agentPresets.composedPreset(leader.ctx) !== 'leader') return
-    const children = await ctx.subagents.listChildren(leader.id, lifetime.signal)
+    const children = await directChildren(ctx,leader.id,lifetime.signal)
     if (children.some(child => ctx.agents.get(child.id)?.status === 'running')) return
     const snapshot = await store.read(root)
     if (snapshot.queue?.some(item => item.state === 'queued')) return

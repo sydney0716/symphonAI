@@ -1,6 +1,6 @@
 # SymphonAI on DeepSeek Harness
 
-Specs 01a–01bF3: a Leader that reads and delegates through one `agent` tool, with independent implementers that cannot start agents. Harness remains an external dependency. All DSH packages target exactly `0.2.2-rc.1`. Spec 02a adds a live Agents panel to the right sidebar; 02bF4 routes every piece of work through a spec and a terminal report; 02bF6 adds follow-up spec ids, a composer status strip and a quiet Leader display; 03a runs up to three one-off checks through the implementer’s shell and derives the report outcome from real results.
+Specs 01a–01bF3: a Leader that reads and delegates through one `agent` tool, with independent implementers that cannot start agents. Harness remains an external dependency. All DSH packages target exactly `0.2.2-rc.2`. Spec 02a adds a live Agents panel to the right sidebar; 02bF4 routes every piece of work through a spec and a terminal report; 02bF6 adds follow-up spec ids, a composer status strip and a quiet Leader display; 03a runs up to three one-off checks through the implementer’s shell and derives the report outcome from real results.
 
 ## Build and install Web
 
@@ -131,7 +131,7 @@ Implementers use their immutable parent session metadata. Forks start a new hist
 
 ## Install Desktop
 
-Install a Desktop release whose Harness runtime is **0.2.2-rc.1**. Launch it once to initialize its profile, then fully quit it. Desktop must be managed with **its bundled CLI**, rather than the repository's npm-installed CLI.
+Install a Desktop release whose Harness runtime is **0.2.2-rc.2**. Launch it once to initialize its profile, then fully quit it. Desktop must be managed with **its bundled CLI**, rather than the repository's npm-installed CLI.
 
 On macOS, set this variable to the actual installed application path; its name is not significant:
 

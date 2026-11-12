@@ -1,3 +1,4 @@
+import {directChildren} from './children.js'
 import {randomUUID} from 'node:crypto'
 import type {Context} from '@deepseek-ai/cordis'
 import type {Agent} from '@deepseek-ai/dsh-agent'
@@ -35,7 +36,7 @@ export function createStops(ctx:Context,store:WorkStore){
   // Synchronous admission cutoff precedes store I/O and child interruption.
   held.add(leader.id);signal(leader.id);controllers.get(leader.id)!.abort();ctx.symphonaiBoard.queue.hold(leader.id);retainPending(leader);park(leader)
   const run=async()=>{
-   const snapshot=await store.read(leader.id),children=await ctx.subagents.listChildren(leader.id,lifetime.signal)
+   const snapshot=await store.read(leader.id),children=await directChildren(ctx,leader.id,lifetime.signal)
    const running=children.map(child=>ctx.agents.get(child.id)).filter((agent):agent is Agent=>agent!==undefined&&agent.status==='running')
    const latest=snapshot.agents.filter(owner=>running.some(agent=>agent.id===owner.id)).flatMap(owner=>{const entry=owner.entries.at(-1);return entry?.spec_id&&!entry.report?[entry.spec_id]:[]})
    await store.transact(leader.id,current=>({data:{...current,stop:current.stop?.active?current.stop:{active:true,time:Date.now(),interrupted:latest,names:snapshot.agents.filter(owner=>running.some(agent=>agent.id===owner.id)).map(owner=>{const entry=owner.entries.at(-1);return entry?.spec_id??entry?.question_id??entry?.review_id??entry?.plan_id??owner.label}),agents:running.map(agent=>agent.id),queued:current.queue?.filter(item=>item.state==='queued'||item.state==='held').length??0,loops:(current.loops??[]).filter(loop=>loop.state==='running'||loop.state==='checking').map(loop=>({id:loop.id,state:loop.state as 'running'|'checking'})),notice_due:true},queue:current.queue?.map(item=>item.state==='queued'?{...item,state:'held' as const,reason:'Waiting for resume.'}:item),loops:current.loops?.map(loop=>loop.state==='running'||loop.state==='checking'?{...loop,state:'paused' as const,paused_from:loop.state}:loop),agents:current.agents.map(owner=>({...owner,entries:owner.entries.map((entry,index)=>index===owner.entries.length-1&&running.some(agent=>agent.id===owner.id)&&entry.spec&&!entry.report?{...entry,stopped:true}:entry)}))},result:undefined}))

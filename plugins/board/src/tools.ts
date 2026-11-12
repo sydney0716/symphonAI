@@ -230,9 +230,9 @@ export function apply(ctx: Context, config: Config): void {
         }
         const maxDepth = ctx.subagents.resolveMaxDepth(undefined)
         const started = await ctx.subagents.startActivation({
-          provider: 'spawn', childId, label,
-          request: { prompt: [{ type: 'text', text: message }], parent: root.agent, ...(selection?.agentOptions ? { agentOptions: selection.agentOptions } : {}), agentPreset: role, ...(maxDepth === undefined ? {} : { maxDepth }), ...(workspace ? { cwd: workspace } : spec?.cwd === undefined ? {} : { cwd: spec.cwd }) },
-          signal: deliverySignal, delivery: 'parent',
+          provider: 'spawn', childId,
+          prompt: [{ type: 'text', text: message }], parent: root.agent, ...(selection?.agentOptions ? { agentOptions: selection.agentOptions } : {}), agentPreset: role, ...(maxDepth === undefined ? {} : { maxDepth }), ...(workspace ? { cwd: workspace } : spec?.cwd === undefined ? {} : { cwd: spec.cwd }),
+          label, signal: deliverySignal, delivery: 'parent',
         })
         if(await stopLateDelivery())return{kind:'stopped',workId:specId,text:`${specId} stopped; waiting for resume.`}
         await recordDelivery(ctx.symphonaiBoard.store, root.id, childId, entry.id, role === 'implementer' ? 'spec' : role === 'reviewer' ? 'review request' : role === 'planner' ? 'planning request' : 'question', message, sharedPlan)

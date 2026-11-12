@@ -1,3 +1,4 @@
+/// <reference lib="esnext.disposable" />
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 import type { ToolExecution } from '@deepseek-ai/dsh-tools'
@@ -11,7 +12,7 @@ declare module '@deepseek-ai/cordis' {
 }
 
 export const name = 'symphonai-leader'
-export const inject = ['tools', 'agentPresets', 'agents', 'shell', 'sandbox', 'subagents', 'symphonaiBoard']
+export const inject = ['tools', 'agentPresets', 'agents', 'shell', 'sandbox', 'subagents', 'symphonaiBoard', 'sessionQuery']
 
 const fileChangingTools = new Set(['write', 'edit', 'apply_patch', 'str_replace_editor'])
 const shellTools = new Set(['bash', 'pwsh'])
@@ -143,7 +144,7 @@ export function apply(ctx: Context): void {
     let reserved = false
     try {
       exec.signal.throwIfAborted()
-      const subagents = ctx.get('subagents') as { listChildren(id: Child['id'], signal: AbortSignal): Promise<readonly Child[]> }
+      const sessionQuery=ctx.get('sessionQuery') as {observeSession(id:Child['id'],options:{signal:AbortSignal}):Promise<Disposable & {projections?:{values:{subagentCatalog?:readonly Child[]}}}>}
       const args = fields(exec.arguments)
       const boardQueue = ctx.get('symphonaiBoard') as { queue: { forced(callId: string): unknown; current(callId: string): { work_id: string } | undefined } }
       const stopped=(ctx.get('symphonaiBoard') as {stops:{isHeld(root:string):boolean}}).stops.isHeld(agent.id)
@@ -163,7 +164,10 @@ export function apply(ctx: Context): void {
       const limits = roleSettings()
       if (role !== 'implementer' && role !== 'explorer' && role !== 'reviewer' && role !== 'planner') return { kind: 'deny', reason: 'Unknown agent role.' }
       const limit = limits[role].limit
-      const all = (await subagents.listChildren(agent.id, exec.signal)).filter(child => child.mode === 'continuable')
+      using observation=await sessionQuery.observeSession(agent.id,{signal:exec.signal})
+      const catalog=observation.projections?.values.subagentCatalog
+      if(catalog===undefined)throw new Error('The direct-child catalog is unavailable.')
+      const all = catalog.filter(child => child.mode === 'continuable')
       const roster = all.filter(child => (ctx.agents.get(child.id) === undefined ? child.label?.toLowerCase().startsWith(role) : ctx.agentPresets.composedPreset(ctx.agents.get(child.id)!.ctx) === role))
       const known = new Set(roster.map(child => child.id))
       for (const [token, claim] of team.pending) {

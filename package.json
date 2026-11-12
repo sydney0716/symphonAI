@@ -12,7 +12,7 @@
     "pack:bundle": "pnpm run build && pnpm --dir bundle pack --pack-destination ../dist"
   },
   "devDependencies": {
-    "@deepseek-ai/dsh": "0.2.2-rc.1",
+    "@deepseek-ai/dsh": "0.2.2-rc.2",
     "typescript": "5.9.3",
     "esbuild": "0.25.12",
     "@types/react": "18.3.27"

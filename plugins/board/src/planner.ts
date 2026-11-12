@@ -51,7 +51,7 @@ export function registerPlans(ctx: Context): void {
   }))
 }
 
-// Public user-questions face at dsh-v0.2.2-rc.1; structural to avoid adding
+// Public user-questions face at dsh-v0.2.2-rc.2; structural to avoid adding
 // a runtime dependency for a service supplied by the Web profile.
 interface Answer { answers: { id: string; selected: string[]; custom?: string }[] }
 interface Questions {

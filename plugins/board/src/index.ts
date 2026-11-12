@@ -4,6 +4,7 @@ import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 import type {} from '@deepseek-ai/dsh-client-connection'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type {} from '@deepseek-ai/dsh-subagent'
+import { directChildren } from './children.js'
 import { WorkStore, validateSessionId } from './store.js'
 import { createStops } from './stops.js'
 import { createLoops } from './loops.js'
@@ -15,7 +16,7 @@ export { Config } from './settings.js'
 import { WORK_ROUTE } from './work.js'
 
 export const name = 'symphonai-board'
-export const inject = ['agents', 'agentPresets', 'subagents', 'llm', 'tools']
+export const inject = ['agents', 'agentPresets', 'subagents', 'llm', 'tools', 'sessionQuery']
 export interface BoardService {
   stops: ReturnType<typeof createStops>
   loops: ReturnType<typeof createLoops>
@@ -60,7 +61,7 @@ export function apply(ctx: Context, config: Config): void {
     async assertOwner(rootId, owner, signal) {
       validateSessionId(owner)
       if (owner === rootId) return
-      const children = await ctx.subagents.listChildren(rootId as Agent['id'], signal)
+      const children = await directChildren(ctx,rootId,signal)
       if (!children.some(child => 'mode' in child && child.mode === 'continuable' && child.id === owner)) {
         throw new Error(`Unknown owner ${owner}; choose the Leader or one of its continuable agents.`)
       }

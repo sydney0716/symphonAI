@@ -48,7 +48,7 @@ export function createDecisions(ctx:Context,store:WorkStore){
    const owner=snapshot.agents.find(owner=>owner.entries.some(entry=>entry.loop_id===loop.id&&entry.spec))
    checkAgent=owner?ctx.agents.get(owner.id as Agent['id']):undefined
    if(!checkAgent){
-    const handle=await ctx.agents.create({sessionId:`loop-check-${randomUUID()}` as Agent['id'],parentAgent:leader,meta:{cwd:loop.integration_path,agentPreset:'implementer',parentSession:leader.id,origin:'subagent',delegationDepth:1},setup:async scope=>{await ctx.agentPresets.mount(scope,'implementer')}})
+    const handle=await ctx.agents.create({sessionId:`loop-check-${randomUUID()}` as Agent['id'],meta:{cwd:loop.integration_path,agentPreset:'implementer',parentSession:leader.id,origin:'subagent',delegationDepth:1},setup:async scope=>{await ctx.agentPresets.mount(scope,'implementer')}})
     checkAgent=handle.agent;disposeCheck=handle.dispose
    }
    checkAgents.add(checkAgent.id);try{oldDirectory=await ctx.symphonaiBoard.loops.directory().ensure(checkAgent)}catch{/* The completed spec tree may already be retired. */}
