@@ -22,7 +22,7 @@ export function registerReviews(ctx: Context): void {
   ctx.tools.register(defineTool({
     name: 'submit_review', description: 'Save findings for the latest review, deliver must-fix findings first to the Leader and end your turn. An empty list means no findings.',
     parameters: { findings: { type: 'array', required: true, items: { type: 'object', additionalProperties: false, properties: {
-      spec_id: { type: 'string', required: true }, severity: { type: 'string', enum: ['must_fix', 'suggestion'], required: true }, finding: { type: 'string', required: true }, evidence: { type: 'string', required: true, description: 'One line of evidence. Use path:line for a specific location; otherwise describe the observation.' },
+      spec_id: { type: 'string', required: true }, severity: { type: 'string', enum: ['must_fix', 'suggestion'], required: true }, finding: { type: 'string', required: true }, evidence: { type: 'string', required: true, description: 'Short evidence, with path:line where it helps.' },
     } } } },
     output: { schema: { type: 'json' }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
     async execute(args, exec) {

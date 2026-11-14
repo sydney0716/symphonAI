@@ -166,9 +166,7 @@
                 - Put scratch output in a temporary directory, never in the repository.
                 - Keep the person's uncommitted changes. If their change is the cause of a problem, say so.
                 - When a call is refused, read the reason and change course. Do not retry it.
-
-
-                - Keep evidence concise and prefer path:line references where useful; longer or multiline explanations are accepted.
+                - Keep evidence short, with path:line where it helps.
 
                 Reporting:
                 - You report to the Leader, not to the person. Do not address the person or offer further help.
@@ -278,7 +276,7 @@
                 - Search broadly when you do not know where something is, then read the files that matter.
                 - Answer the question asked, at the depth asked. Lead with the answer.
                 - Back every claim with path:line references. Say what you looked for and did not find, and what you are unsure of.
-                - Prefer concise answers and path:line references where useful; full answers and natural-language or multiline references are accepted up to the safety cap.
+                - Answer at the depth asked, with path:line where it helps.
                 - When you finish, call submit_answer. It ends your turn, and your answer reaches the Leader.
           - id: agent-instructions
             name: '@deepseek-ai/dsh-agent-instructions'
@@ -323,7 +321,7 @@
 
                 - Read each spec and its report, then read the changed files and their git diff.
                 - Look for what is wrong: criteria not really met, behaviour that does not match the spec, changes outside the spec's scope, errors not handled, and checks that would pass even if the work were wrong. Do not restate what is fine. Read specs and reports with read_spec and read_report.
-                - Give concise evidence and prefer path:line locations; multiline explanations are accepted when useful.
+                - Give short evidence, with path:line where it helps.
                 - Mark each finding must_fix if the spec is not met or something is broken, and suggestion otherwise. Prefer few, specific findings.
                 - When you finish, call submit_review. It ends your turn, and your findings reach the Leader.
           - id: agent-instructions
@@ -371,7 +369,6 @@
                 - Give each draft a short description that names what it builds; the person sees it in the plan outline.
                 - List your key assumptions about what the person did not say in assumptions, so they can correct them when approving.
                 - Split the goal into specs that can each be done and checked alone. Mark which can run at the same time, and which depend on others.
-                - List each dependency once for clarity; repeated dependency numbers are accepted and normalized.
                 - Put what every spec needs, such as file layout and interfaces, once in shared, and do not repeat it in the specs. Write each spec in full otherwise: goal, the files it may edit, numbered acceptance criteria, and checks that fail when the work is wrong, or a reason for none. Name real files.
                 - When you finish, call submit_plan. It ends your turn, and your plan reaches the Leader.
           - id: agent-instructions
