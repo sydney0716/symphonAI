@@ -24,7 +24,7 @@ export const name = 'symphonai-work-tools'
 export const inject = ['tools', 'symphonaiBoard', 'subagents', 'symphonaiRouting', 'agents', 'shell', 'workingDirectory', 'shellEnv']
 export interface Config { role: 'leader' | 'implementer' | 'explorer' | 'reviewer' | 'planner' }
 const output = { schema: { type: 'json' as const }, render: (_args: unknown, value: unknown) => [{ type: 'text' as const, text: JSON.stringify(value) }] }
-const resultItems = (flag: 'met') => ({ type: 'object' as const, additionalProperties: false, properties: { number: { type: 'integer' as const, required: true as const, description: 'The 1-based number from the spec.' }, [flag]: { type: 'boolean' as const, required: true as const }, evidence: { type: 'string' as const, required: true as const, description: 'One line of actual evidence.' } } })
+const resultItems = (flag: 'met') => ({ type: 'object' as const, additionalProperties: false, properties: { number: { type: 'integer' as const, required: true as const, description: 'The 1-based number from the spec.' }, [flag]: { type: 'boolean' as const, required: true as const }, evidence: { type: 'string' as const, required: true as const, description: 'Concise evidence; use path:line for locations when useful.' } } })
 const field = (required = false) => ({ type: 'string' as const, ...(required ? { required: true as const } : {}) })
 const latestSpec = (entries: readonly Entry[]) => entries.findLast(entry => entry.spec !== undefined && entry.error === undefined)
 
@@ -40,6 +40,24 @@ export function apply(ctx: Context, config: Config): void {
     agents: agents.map(agent => agent.id === child ? { ...agent, entries: agent.entries.map(entry => entry.id === id ? change(entry) : entry) } : agent), result: undefined,
   }))
   registerReads(ctx)
+  ctx.tools.guard(exec=>{if(exec.agent&&ctx.agentPresets.composedPreset(exec.agent.ctx)===config.role&&['agent','send_message','submit_report','submit_plan','submit_review','submit_answer','request_approval'].includes(exec.name)){try{validateSizes(exec.arguments)}catch(error){return error instanceof Error?error.message:'Invalid work input.'}}return undefined})
+  // The full-plan renderer predates assumptions and omits descriptions. Enrich authorized
+  // reads here, within this spec's scope, retaining the existing ownership check.
+  ctx.on('tools/execute',async(exec,next)=>{
+    const result=await next()
+    if(!exec.agent||!['read_spec','read_report'].includes(exec.name)||result.isError||typeof result.value!=='string')return result
+    const root=ctx.symphonaiBoard.root(exec.agent),id=(exec.arguments as {id?:unknown}).id
+    const match=typeof id==='string'?/^(P[1-9]\d{0,8})(?:\.([1-9]\d{0,2}))?$/.exec(id):null
+    const snapshot=await ctx.symphonaiBoard.store.read(root.id),entry=snapshot.agents.flatMap(owner=>owner.entries).find(entry=>entry.plan_id===match?.[1])
+    if(!entry?.plan||!match||match[2]&&exec.name==='read_report')return result
+    const extra=match[2]?`\n\nDescription: ${entry.plan.drafts[Number(match[2])-1].description}`:
+      (entry.plan.assumptions?.length?'\n\n## Assumptions\n'+entry.plan.assumptions.map((value,index)=>`${index+1}. ${value}`).join('\n'):'')+
+      '\n\n## Draft descriptions\n'+entry.plan.drafts.map((draft,index)=>`${entry.plan_id}.${index+1}: ${draft.description}`).join('\n')
+    if(result.value.includes(extra))return result
+    const original=result.value.length,text=result.value+extra
+    try{await ctx.symphonaiBoard.store.mutate(root.id,agents=>({agents:agents.map(owner=>({...owner,entries:owner.entries.map(value=>{if(value.id!==entry.id)return value;const deliveries=[...value.deliveries??[]],index=deliveries.findLastIndex(item=>item.kind==='read'&&item.characters===original);if(index>=0)deliveries[index]={...deliveries[index],characters:text.length};return{...value,deliveries}})})),result:undefined}))}catch{/* A measurement failure must not fail a read. */}
+    return{...result,value:text,content:[{type:'text' as const,text}]}
+  })
   if (config.role === 'planner') { registerPlans(ctx); return }
   if (config.role === 'reviewer') { registerReviews(ctx); return }
   if (config.role === 'explorer') { registerAnswers(ctx); return }
@@ -72,7 +90,7 @@ export function apply(ctx: Context, config: Config): void {
     })
     ctx.tools.register(defineTool({
       name: 'submit_report', description: 'Report every numbered criterion for the latest spec; the system runs its checks once. The plugin derives the outcome, delivers the report and ends your turn.',
-      parameters: { summary: { ...field(true), description: 'At most 600 characters.' }, changed_files: { type: 'array', required: true, items: { type: 'string' } }, criteria: { type: 'array', required: true, description: 'Exactly one numbered result for every acceptance criterion.', items: resultItems('met') }, risks_and_notes: field() }, output,
+      parameters: { summary: { ...field(true), description: 'Lead with the result; keep the summary concise. Full text is saved.' }, changed_files: { type: 'array', required: true, items: { type: 'string' } }, criteria: { type: 'array', required: true, description: 'Exactly one numbered result for every acceptance criterion.', items: resultItems('met') }, risks_and_notes: field() }, output,
       async execute(args, exec) {
         const root = caller(exec)
         const initial = await ctx.symphonaiBoard.store.read(root.id)
@@ -147,8 +165,8 @@ export function apply(ctx: Context, config: Config): void {
   })
 
   const definition = defineTool({
-    name: 'agent', description: 'Delegate a spec to an implementer (default role), one code question to an explorer, spec_ids to a reviewer, or goal/context to a planner. Use draft to send an approved plan draft as new Implementer work. Explorer calls need question and optional context, not spec fields. Every call sets follows to an earlier S, Q, R or P id or new. New work reuses an idle agent of that role or starts one within its limit.',
-    parameters: { role: { type: 'string', enum: ['implementer', 'explorer', 'reviewer', 'planner'], description: 'Defaults to implementer. Explorers answer code questions; Reviewers check spec_ids. Both change nothing.' }, draft: { ...field(), description: 'Send an approved plan draft, such as P1.2. No spec overrides; dependencies must have completed.' }, spec_ids: { type: 'array', items: { type: 'string' }, description: 'Reviewer only: ids of specs with reports to review.' }, question: field(), description: { ...field(), description: 'Display description, at most 200 characters.' }, goal: { ...field(), description: 'At most 800 characters; for a follow-up, only what changes.' }, edit: { ...field(), description: 'Files/folders this spec may change. Optional on follow-ups: inherited from parent.' }, acceptance_criteria: { type: 'array', items: { type: 'string' }, description: 'At least one criterion, at most 300 characters each; this follow-up’s own criteria.' }, do_not_touch: field(), context: { ...field(), description: 'At most 2000 characters; inherited if omitted on a follow-up.' }, contract: { ...field(), description: 'At most 2000 characters.' }, no_checks: { ...field(), description: 'One-line reason only for work that cannot be run, such as documentation. Supply this or one to three checks, never both.' }, checks: { type: 'array', items: { type: 'string' }, description: 'One to three output-verifying commands, at most 300 characters each. The system runs them once at report time.' }, cwd: field(), agent_id: field(), follows: { type: 'string', required: true, description: 'The work id this continues, such as S2 or Q2, including fixes and follow-up questions. Use new only for work that does not continue an earlier spec.' } },
+    name: 'agent', description: 'Delegate a spec to an implementer (default role), one code question to an explorer, spec_ids to a reviewer, or goal/context to a planner. Ask a Planner when parts can be built separately: give the person’s goal in their words, their decisions and undiscoverable facts, leaving solution design to the Planner. Use draft to send an approved plan draft as new Implementer work. Explorer calls need question and optional context, not spec fields. Every call sets follows to an earlier S, Q, R or P id or new. New work reuses an idle agent of that role or starts one within its limit.',
+    parameters: { role: { type: 'string', enum: ['implementer', 'explorer', 'reviewer', 'planner'], description: 'Defaults to implementer. Explorers answer code questions; Reviewers check spec_ids. Both change nothing.' }, draft: { ...field(), description: 'Send an approved plan draft, such as P1.2. No spec overrides; dependencies must have completed.' }, spec_ids: { type: 'array', items: { type: 'string' }, description: 'Reviewer only: ids of specs with reports to review.' }, question: field(), description: { ...field(), description: 'A short description naming what this builds; full text is saved.' }, goal: { ...field(), description: 'What to achieve and why; for a follow-up, describe what changes.' }, edit: { ...field(), description: 'Files/folders this spec may change. Optional on follow-ups: inherited from parent.' }, acceptance_criteria: { type: 'array', items: { type: 'string' }, description: 'At least one criterion describing done; give this follow-up’s own criteria.' }, do_not_touch: field(), context: { ...field(), description: 'Decisions and facts the agent cannot discover; inherited if omitted on a follow-up.' }, contract: { ...field(), description: 'Interfaces and constraints the work must respect.' }, no_checks: { ...field(), description: 'Explain verification that cannot be run, such as documentation; prefer concise notes and provide checks when possible.' }, checks: { type: 'array', items: { type: 'string' }, description: 'Prefer one to three output-verifying commands. The system runs them once within a shared six-minute budget.' }, cwd: field(), agent_id: field(), follows: { type: 'string', required: true, description: 'The work id this continues, such as S2 or Q2, including fixes and follow-up questions. Use new only for work that does not continue an earlier spec.' } },
     output: { ...output, presentationMeta: (_args, value) => ({ symphonaiSpec: value }), render: (_args, value) => { if (value && typeof value === 'object' && 'kind' in value && (value.kind === 'queued'||value.kind==='stopped')) return [{ type: 'text', text: String(value.text) }]; const delivered = value as { subagentId: string; isNew: boolean; specId?: string; questionId?: string; reviewId?: string; planning?: boolean; label: string }; return [{ type: 'text', text: `${delivered.planning ? 'Planning request' : delivered.reviewId ? `Review ${delivered.reviewId}` : delivered.questionId ? `Question ${delivered.questionId}` : `Spec ${delivered.specId}`} delivered to ${delivered.label} (${delivered.isNew ? 'new agent' : 'existing agent'}).` }] } },
     isConcurrencySafe: () => true,
     async execute(args, exec): Promise<import('@deepseek-ai/dsh-tools').ToolExecutionSuccess['value']> {
@@ -218,7 +236,7 @@ export function apply(ctx: Context, config: Config): void {
       const currentEntry = (await ctx.symphonaiBoard.store.read(root.id)).agents.find(agent => agent.id === childId)!.entries.find(value => value.id === entry.id)!
       const workspace = await ctx.symphonaiBoard.loops.beforeDelivery(root.id, childId, currentEntry, parent)
       const loop = workspace && review ? (await ctx.symphonaiBoard.store.read(root.id)).loops?.find(loop => loop.id === currentEntry.loop_id) : undefined
-      const message = initialMessage + (currentEntry.resolving ? '\nThe host started the rebase. Edit the conflicted files and report; the host stages and continues the rebase before integrating your report.' : '') + (loop ? `\nLoop branch: ${loop.branch}; base: ${loop.base}. Read git diff ${loop.base}..HEAD in ${workspace}.` : '')
+      const message = initialMessage + (parent&&spec?.checks?.length&&spec.no_checks?`\n\n## Check notes\n${spec.no_checks}`:'') + (currentEntry.resolving ? '\nThe host started the rebase. Edit the conflicted files and report; the host stages and continues the rebase before integrating your report.' : '') + (loop ? `\nLoop branch: ${loop.branch}; base: ${loop.base}. Read git diff ${loop.base}..HEAD in ${workspace}.` : '')
         const stopLateDelivery=async()=>{if(!ctx.symphonaiBoard.stops.isHeld(root.id))return false;ctx.subagents.interrupt(childId,{kind:'ancestor',agent:root.agent});await ctx.agents.get(childId)?.whenIdle();await revise(root.id,childId,entry.id,value=>({...value,stopped:true}));await ctx.symphonaiBoard.store.transact(root.id,current=>({data:{...current,stop:current.stop?{...current.stop,interrupted:spec?[...new Set([...current.stop.interrupted,specId])]:current.stop.interrupted,agents:[...new Set([...current.stop.agents,childId])]}:undefined},result:undefined}));return true}
         if(ctx.symphonaiBoard.stops.isHeld(root.id))throw new Error('Work is stopped.')
         if (!isNew) {
@@ -226,7 +244,7 @@ export function apply(ctx: Context, config: Config): void {
           await ctx.subagents.sendMessage(root.agent, childId, [{ type: 'text', text: message }], { signal: deliverySignal })
           if(await stopLateDelivery())return{kind:'stopped',workId:specId,text:`${specId} stopped; waiting for resume.`}
         await recordDelivery(ctx.symphonaiBoard.store, root.id, childId, entry.id, role === 'implementer' ? 'spec' : role === 'reviewer' ? 'review request' : role === 'planner' ? 'planning request' : 'question', message, sharedPlan)
-          return { kind: 'activation', subagentId: childId, isNew: false, entryId: entry.id, ...ids, label, description: planning ? planning.goal : review ? `Review ${review.spec_ids.join(', ')}` : spec?.description ?? question!.question }
+          return { kind: 'activation', subagentId: childId, isNew: false, entryId: entry.id, ...ids, label, description: firstLine(planning ? planning.goal : review ? `Review ${review.spec_ids.join(', ')}` : spec?.description ?? question!.question,200) }
         }
         const maxDepth = ctx.subagents.resolveMaxDepth(undefined)
         const started = await ctx.subagents.startActivation({
@@ -241,7 +259,7 @@ export function apply(ctx: Context, config: Config): void {
           await revise(root.id, childId, entry.id, value => ({ ...value, stop_reason: result.stopReason, ...(text ? { unformatted: text } : {}) }))
         }, async () => { await revise(root.id, childId, entry.id, value => ({ ...value, error: 'Agent activation failed.' })) })
           .catch(() => { ctx.logger.warn('Could not save the agent completion fallback.') })
-        return { kind: 'activation', subagentId: started.childId, isNew: true, entryId: entry.id, ...ids, label, description: planning ? planning.goal : review ? `Review ${review.spec_ids.join(', ')}` : spec?.description ?? question!.question }
+        return { kind: 'activation', subagentId: started.childId, isNew: true, entryId: entry.id, ...ids, label, description: firstLine(planning ? planning.goal : review ? `Review ${review.spec_ids.join(', ')}` : spec?.description ?? question!.question,200) }
       } catch (error) {
         if(ctx.symphonaiBoard.stops.isHeld(root.id)){await revise(root.id,childId,entry.id,value=>({...value,stopped:true}));if(spec)await ctx.symphonaiBoard.store.transact(root.id,current=>({data:{...current,stop:current.stop?{...current.stop,interrupted:[...new Set([...current.stop.interrupted,specId])]}:undefined},result:undefined}));return{kind:'stopped',workId:specId,text:`${specId} stopped; waiting for resume.`}}
         if(entry.loop_id)await ctx.symphonaiBoard.loops.decisions.update(root.id,entry.loop_id,loop=>({...loop,state:'needs_attention',reason:`${specId} delivery failed; inspect its saved work.`,conflict_spec:specId}))

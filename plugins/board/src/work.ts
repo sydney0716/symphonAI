@@ -1,18 +1,18 @@
 import { z } from 'zod'
-import { validateSizes } from './limits.js'
+import { validateSizes, shorten } from './limits.js'
 export const WORK_ROUTE = '/symphonai/work'
 const text = z.string().trim().min(1).max(20000)
 const optionalText = z.preprocess(value => typeof value === 'string' && value.trim() === '' ? undefined : value, text.optional())
-const commonSpec = { description: z.string().trim().min(1).max(200), goal: text, context: optionalText, contract: optionalText, cwd: z.string().min(1).max(4096).optional() }
+const commonSpec = { description: text, goal: text, context: optionalText, contract: optionalText, cwd: z.string().min(1).max(4096).optional() }
 const list = z.array(text).max(256).refine(items => items.join('\n').length <= 20000, 'List exceeds 20,000 characters.')
 const scopeError = 'edit must name the files or folders this spec may change; mark new files, for example primes.py (new).'
-const checksError = 'Give one to three checks that prove this spec, or no_checks with a one-line reason.'
+const checksError = 'Give checks, or a no_checks reason when verification cannot be run.'
 const savedSpecSchema = z.object({ ...commonSpec, edit: z.string().trim().max(20000), do_not_touch: optionalText, acceptance_criteria: list.min(1), checks: list.optional(), no_checks: z.string().optional() })
 export const specSchema = savedSpecSchema.extend({
-  edit: text.refine(value => !/^(?:none|n\/a|na|null|nil|nothing|no files|no changes|not applicable|read.only|[\s\p{P}\p{S}]+)$/iu.test(value), scopeError),
-  checks: list.min(1, checksError).max(3, checksError).optional(),
-  no_checks: z.string().trim().min(1, checksError).max(2000).refine(value => !/[\r\n\u2028\u2029]/.test(value), checksError).optional(),
-}).refine(value => (value.checks === undefined) !== (value.no_checks === undefined), checksError)
+  edit: text,
+  checks: list.optional(),
+  no_checks: optionalText,
+}).refine(value => Boolean(value.checks?.length || value.no_checks), checksError)
 export function parseSpec(raw: unknown, parent?: Spec): z.infer<typeof specSchema> {
   validateSizes(raw)
   if (parent && raw && typeof raw === 'object') raw = { description: parent.description, edit: 'edit' in parent ? parent.edit : parent.scope, do_not_touch: 'edit' in parent ? parent.do_not_touch : undefined, context: parent.context, ...raw }
@@ -26,15 +26,11 @@ export function parseSpec(raw: unknown, parent?: Spec): z.infer<typeof specSchem
   }
   return result.data
 }
-export const draftSchema = specSchema.and(z.object({ after: z.array(z.number().int().min(1).max(256)).max(256).optional(), agent_id: z.string().min(1).max(200).optional() }))
-export const planInputSchema = z.object({ summary: text, shared: optionalText, drafts: z.array(draftSchema).min(1).max(256) }).superRefine((plan, ctx) => {
+export const draftSchema = specSchema.and(z.object({ after: z.array(z.number().int().min(1).max(256)).max(256).transform(values => [...new Set(values)]).optional(), agent_id: z.string().min(1).max(200).optional() }))
+export const planInputSchema = z.object({ summary: text, shared: optionalText, assumptions: list.optional(), drafts: z.array(draftSchema).min(1).max(256) }).superRefine((plan, ctx) => {
   for (const [index, draft] of plan.drafts.entries()) {
-    if (plan.shared) for (const field of ['context', 'contract'] as const) {
-      const value = draft[field]
-      if (value && (value === plan.shared || (plan.shared.length >= 80 && value.includes(plan.shared)))) ctx.addIssue({ code: 'custom', message: `drafts[${index + 1}].${field} repeats shared; keep the shared section only once.` })
-    }
     const after = draft.after ?? []
-    if (new Set(after).size !== after.length || after.some(number => number > plan.drafts.length || number === index + 1)) ctx.addIssue({ code: 'custom', message: `Draft ${index + 1} has invalid dependencies.` })
+    if (after.some(number => number > plan.drafts.length || number === index + 1)) ctx.addIssue({ code: 'custom', message: `Draft ${index + 1} has invalid dependencies.` })
   }
   const visiting = new Set<number>(), visited = new Set<number>()
   const visit = (number: number): boolean => {
@@ -47,13 +43,13 @@ export const planInputSchema = z.object({ summary: text, shared: optionalText, d
   if (plan.drafts.some((_, index) => !visit(index + 1))) ctx.addIssue({ code: 'custom', message: 'Draft dependencies must not contain a cycle.' })
 })
 const decisionSchema = z.object({ state: z.enum(['approved', 'revise', 'cancelled']), question_id: z.string(), selected: z.array(z.string()), note: z.string().max(20000).optional() })
-const savedPlanSchema = z.object({ summary: text, shared: optionalText, drafts: z.array(savedSpecSchema.extend({ after: z.array(z.number().int()).optional(), agent_id: z.string().optional(), sent_as: z.string().optional() })).min(1).max(256), decision: decisionSchema.optional() })
+const savedPlanSchema = z.object({ summary: text, shared: optionalText, assumptions: list.optional(), drafts: z.array(savedSpecSchema.extend({ after: z.array(z.number().int()).optional(), agent_id: z.string().optional(), sent_as: z.string().optional() })).min(1).max(256), decision: decisionSchema.optional() })
 export const planningSchema = z.object({ goal: text, context: optionalText })
 const legacySpecSchema = z.object({ ...commonSpec, scope: z.string().trim().max(20000), acceptance_criteria: text, validation: optionalText })
-const evidence = z.string().trim().min(1).max(2000).refine(value => !/[\r\n\u2028\u2029]/.test(value), 'Evidence must be one line.')
+const evidence = text
 export const questionSchema = z.object({ question: text, context: optionalText })
-export const answerSchema = z.object({ answer: text, references: list.refine(items => items.every(item => !/[\r\n\u2028\u2029]/.test(item) && /^.+:[1-9]\d*$/.test(item)), 'References must each be one path:line.').optional() })
-export const reviewRequestSchema = z.object({ spec_ids: list.min(1).refine(ids => new Set(ids).size === ids.length && ids.every(id => /^S[1-9]\d{0,8}(?:F[1-9]\d{0,8})?$/.test(id)), 'Give distinct spec ids to review.'), context: optionalText })
+export const answerSchema = z.object({ answer: text, references: list.optional() })
+export const reviewRequestSchema = z.object({ spec_ids: list.min(1).refine(ids => ids.every(id => /^S[1-9]\d{0,8}(?:F[1-9]\d{0,8})?$/.test(id)), 'Give spec ids to review.').transform(ids => [...new Set(ids)]), context: optionalText })
 export const findingsSchema = z.array(z.object({ spec_id: z.string(), severity: z.enum(['must_fix', 'suggestion']), finding: text, evidence })).max(256)
 export const sortFindings = <T extends { severity: 'must_fix' | 'suggestion' }>(findings: readonly T[]): T[] => [...findings].sort((a, b) => Number(b.severity === 'must_fix') - Number(a.severity === 'must_fix'))
 const criterion = z.object({ number: z.number().int(), met: z.boolean(), evidence })
@@ -117,7 +113,7 @@ const numbered = (items: readonly string[]) => items.map((item, index) => `${ind
 export function prompt(spec: Spec, specId: string, reused = false, follows?: string): string {
   const scope = 'edit' in spec ? `Edit only: ${spec.edit}${spec.do_not_touch ? `\nDo not touch: ${spec.do_not_touch}` : ''}` : spec.scope
   const sections = [['Goal', spec.goal], ['Scope', scope], ['Context', spec.context], ['Contract', spec.contract],
-    ['Acceptance criteria', numbered(criteriaFor(spec))], ['Checks', numbered(checksFor(spec)) || ('no_checks' in spec && spec.no_checks ? `No checks: ${spec.no_checks}` : '')]]
+    ['Acceptance criteria', numbered(criteriaFor(spec))], ['Check notes', checksFor(spec).length && 'no_checks' in spec ? spec.no_checks : undefined], ['Checks', numbered(checksFor(spec)) || ('no_checks' in spec && spec.no_checks ? `No checks: ${spec.no_checks}` : '')]]
   const header = follows && follows !== 'new' ? `Follow-up to ${follows} (${specId}). Continue from your earlier work on ${follows}.` : reused ? `New spec ${specId}. Your earlier work is not part of it.` : `Spec ${specId}`
   return header + '\n\n' + sections.filter(([, body]) => body).map(([title, body]) => `## ${title}\n${body}`).join('\n\n')
 }
@@ -156,7 +152,7 @@ export function answerText(id: string, answer: z.infer<typeof answerSchema>): st
 export function nextReviewId(agents: readonly WorkAgent[]): string {
   return `R${1 + Math.max(0, ...agents.flatMap(agent => agent.entries.flatMap(entry => entry.review_id ? [Number(entry.review_id.slice(1))] : [])))}`
 }
-export const firstLine = (value: string, limit = 160): string => value.split(/[\r\n\u2028\u2029]/, 1)[0]!.slice(0, limit)
+export const firstLine = shorten
 export function reviewPrompt(entry: Entry, agents: readonly WorkAgent[]): string {
   const entries = agents.flatMap(agent => agent.entries)
   return `Review ${entry.review_id} · round ${entry.review!.round}/2\nRead full specs/reports with read_spec and read_report; read files, git diff and git status with your read-only tools.\n` + entry.review!.spec_ids.map(id => {
@@ -174,17 +170,12 @@ export function nextPlanId(agents: readonly WorkAgent[]): string {
 }
 /** The same bounded outline goes to both the Leader and the approval question. */
 export function planText(entry: Entry): string {
-  const ending = 'Full drafts are in the Agents panel.'
-  const lines = [`Plan ${entry.plan_id} · ${firstLine(entry.plan!.summary, 120)}`]
-  if (entry.plan!.shared) lines.push(`Shared: ${firstLine(entry.plan!.shared, 100)}`)
-  const drafts = entry.plan!.drafts.map((draft, index) => `${entry.plan_id}.${index + 1} · ${firstLine(draft.goal, 80)} · ${draft.edit.replace(/\s+/g, ' ').slice(0, 120)}${draft.after?.length ? ` · after ${draft.after.map(number => `${entry.plan_id}.${number}`).join(', ')}` : ''}`)
-  for (const [index, line] of drafts.entries()) {
-    const rest = index < drafts.length - 1 ? `\n… ${drafts.length - index - 1} more drafts in the Agents panel.` : ''
-    const room = 1000 - lines.join('\n').length - ending.length - rest.length - 3
-    if (line.length > room) { if (room > 20) lines.push(line.slice(0, room - 1) + '…'); if (rest) lines.push(rest.trim()); break }
-    lines.push(line)
-  }
-  return lines.join('\n') + '\n' + ending
+  const plan = entry.plan!
+  const lines = [`Plan ${entry.plan_id} · ${shorten(plan.summary, 200)}`]
+  if (plan.assumptions?.length) lines.push(`Assumes: ${shorten(plan.assumptions.join('; '), 300)}`)
+  plan.drafts.slice(0, 12).forEach((draft, index) => lines.push(`${entry.plan_id}.${index + 1} · ${shorten(draft.description, 80)}${draft.after?.length ? ` · after ${draft.after.map(number => `${entry.plan_id}.${number}`).join(', ')}` : ''}`))
+  if (plan.drafts.length > 12) lines.push(`… ${plan.drafts.length - 12} more drafts in the Agents panel.`)
+  return lines.join('\n') + '\nFull drafts are in the Agents panel.'
 }
 
 // Structural public service faces keep this plugin independent of shell backend
@@ -209,8 +200,8 @@ export function createCheckRunner(ctx: import('@deepseek-ai/cordis').Context) {
         const current = agents.find(value => value.id === agent.id)?.entries.find(value => value.id === entry.id)
         if (!current) throw new Error('Spec entry is unavailable.')
         const results = current.check_results ?? commands.map((command, index): SystemCheck => ({ number: index + 1, source: 'system', command, passed: false, exit_code: null, timed_out: false, aborted: true, output: 'Check did not complete; interrupted before its result was saved.' }))
-        const claimed = current.check_results !== undefined || current.report !== undefined || commands.length > 3
-        if (claimed && current.check_results === undefined) for (const result of results) result.output = commands.length > 3 ? 'Old spec exceeds three checks; create a follow-up with at most three checks.' : 'Saved legacy report is a record only; create a follow-up for system checks.'
+        const claimed = current.check_results !== undefined || current.report !== undefined
+        if (claimed && current.check_results === undefined) for (const result of results) result.output = 'Saved legacy report is a record only; create a follow-up for system checks.'
         return { agents: agents.map(value => value.id === agent.id ? { ...value, entries: value.entries.map(value => value.id === entry.id ? { ...value, check_results: results } : value) } : value), result: { results, claimed } }
       })
       if (results.claimed) return results.results

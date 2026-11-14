@@ -23,8 +23,8 @@ export function registerPlans(ctx: Context): void {
     agent.steer({ id: randomUUID() as Parameters<Agent['steer']>[0]['id'], role: 'user', source: { kind: 'symphonai-report-nudge' }, content: [{ type: 'text', text: 'Call submit_plan now with the full draft specs and their dependencies.' }] })
   })
   ctx.tools.register(defineTool({
-    name: 'submit_plan', description: 'Save a summary and complete draft Implementer specs, deliver the plan to the Leader and end your turn. Drafts start no work and require the person’s approval.',
-    parameters: { summary: field(true), shared: { ...field(), description: 'Shared layout/interfaces used by every draft, stored once. Do not repeat this in drafts.' }, drafts: { type: 'array', required: true, items: { type: 'object', additionalProperties: false, properties: {
+    name: 'submit_plan', description: 'Save a summary and complete draft Implementer specs, deliver the plan to the Leader and end your turn. Drafts start no work and require the person’s approval. Keep descriptions short and name what each draft builds; put shared contracts once in shared.',
+    parameters: { summary: field(true), assumptions: {...strings(),description:'Key assumptions about what the person did not say; they can correct these when approving.'}, shared: { ...field(), description: 'Shared layout/interfaces used by every draft, stored once. Do not repeat this in drafts.' }, drafts: { type: 'array', required: true, items: { type: 'object', additionalProperties: false, properties: {
       description: field(true), goal: field(true), edit: field(true), acceptance_criteria: strings(true), checks: strings(), no_checks: field(), context: field(), contract: field(), do_not_touch: field(), cwd: field(), agent_id: field(),
       after: { type: 'array', items: { type: 'integer' }, description: 'Optional draft numbers this depends on. Omit or use [] for independent work. No self-dependency or cycles.' },
     } } } },
@@ -96,8 +96,7 @@ export function registerApprovals(ctx: Context): void {
           const noteId = randomUUID()
           const noteAnswer = await questions.ask({ agent: leader, signal: ctx.symphonaiBoard.stops.questionSignal(), questions: [{ id: noteId, question: `What should change in plan ${entry.plan_id}?`, detail: 'Describe the revision for the Planner. The old plan is not approved.' }] })
           const note = noteAnswer.answers.length === 1 && noteAnswer.answers[0]?.id === noteId ? noteAnswer.answers[0].custom?.trim() : undefined
-          if (!note || note.length > 20000) throw new Error('Revision requested, but no valid revision note was received. The plan remains unapproved.')
-          decision = { ...decision, note }; await save()
+          if(note){validateSizes({note});decision = { ...decision, note }; await save()}
         }
         return decision
       }
@@ -107,7 +106,7 @@ export function registerApprovals(ctx: Context): void {
         const decision = await pending
         const entry = (await store.read(root.id)).agents.flatMap(agent => agent.entries).find(entry => entry.plan_id === planId)!
         const execution = decision.state === 'approved' ? await ctx.symphonaiBoard.loops.start(leader, entry) : undefined
-        return { planId, ...decision, ...(execution ? { execution } : {}), ...(decision.state === 'revise' ? { next: `Start a new Planner turn with follows: ${args.plan_id}, including the revision note. The revised plan needs fresh approval.` } : {}) }
+        return { planId, ...decision, ...(execution ? { execution } : {}), ...(decision.state === 'revise' ? { next: decision.note ? `Start a new Planner turn with follows: ${args.plan_id}, including the revision note. The revised plan needs fresh approval.` : 'Revision requested without a note. Keep this plan unapproved; use the person’s existing request for any revised plan.' } : {}) }
       } finally { if (active.get(key) === pending) active.delete(key) }
     },
   }))

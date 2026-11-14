@@ -217,7 +217,7 @@ export function apply(ctx: Context): void {
             if(stopped)return wait('for resume',target.id)
             if (args.follows !== 'new') return wait(`for agent ${target.label ?? target.id}, the owner of ${String(args.follows)}`, target.id)
             if (active.size >= limit) return wait(`for a free ${role}`, target.id)
-            return { kind: 'deny', reason: `Agent ${target.id} is busy. Wait for it to finish.` }
+            return wait(`for agent ${target.label ?? target.id} to finish`,target.id)
           }
           id = target.id
         }
