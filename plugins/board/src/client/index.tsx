@@ -78,8 +78,9 @@ function WorkEntryBody({ entry, waiting }: { entry: Entry; waiting: boolean }) {
     {entry.error ? <p role="status">{entry.error}</p> : null}
     {entry.notes?.map(note => <div key={note.id}><h4>Note</h4><p>{note.text}</p>{note.error ? <p role="status">{note.error}</p> : null}</div>)}
     {entry.plan ? <section aria-label="Plan"><h4>Summary</h4><p>{entry.plan.summary}</p>
+      {entry.plan.assumptions?.length ? <><h4>Assumptions</h4><ul>{entry.plan.assumptions.map((value,index)=><li key={index}>{value}</li>)}</ul></> : null}
       {entry.plan.shared ? <><h4>Shared ({entry.plan_id})</h4><p>{entry.plan.shared}</p></> : null}
-      <p role="status">{entry.plan.decision?.state === 'approved' ? 'Approved' : entry.plan.decision?.state === 'cancelled' ? 'Cancelled' : entry.plan.decision?.state === 'revise' ? 'Revision requested; waiting for a revised plan and approval' : 'Waiting for approval'}</p>
+      <p role="status">{entry.plan.decision?.state === 'approved' ? 'Approved' : entry.plan.decision?.state === 'cancelled' ? 'Cancelled' : entry.plan.decision?.state === 'revise' ? entry.plan.decision.note ? 'Revision requested; waiting for a revised plan and approval' : 'Changes requested' : 'Waiting for approval'}</p>
       {entry.plan.decision?.note ? <><h4>Revision note</h4><p>{entry.plan.decision.note}</p></> : null}
       <ol>{entry.plan.drafts.map((draft, index) => <li key={index}>
         <h4>{entry.plan_id}.{index + 1} · {draft.description}</h4>
@@ -161,7 +162,7 @@ function AgentsPanel(props: ScopeStandardProps<'session'> & Actions) {
   const { root, agents, projection, sessionId } = useAgents(props)
   useEffect(() => props.retainLeader(root), [root, props.retainLeader])
   const { snapshot, unavailable } = useWork(root)
-  const rows = [...agents, ...(snapshot?.agents.filter(saved => !agents.some(agent => agent.id === saved.id)).map(saved => ({ id: saved.id as SessionId, label: saved.label, running: false })) ?? [])]
+  const rows = [...agents.filter(agent => agent.id !== root), ...(snapshot?.agents.filter(saved => saved.role !== 'leader' && !agents.some(agent => agent.id === saved.id)).map(saved => ({ id: saved.id as SessionId, label: saved.label, running: false })) ?? [])]
   return <section className="symphonai-agents-panel" aria-label="Agents">
     <h2>Agents</h2>
     {snapshot ? <p className="symphonai-message-size">Conversation total: {Math.ceil([...snapshot.agents, { entries: (snapshot.queue ?? []).filter(item => item.state !== 'delivered').map(item => item.entry) }].reduce((total, agent) => total + agent.entries.reduce((total, entry) => total + (entry.deliveries?.reduce((total, item) => total + item.characters, 0) ?? 0), 0), 0) / 4)} ≈ tokens (measured deliveries only)</p> : null}
@@ -169,6 +170,7 @@ function AgentsPanel(props: ScopeStandardProps<'session'> & Actions) {
       <strong>Leader</strong>
       <span>{sessionId === root ? 'Current conversation' : 'Leader conversation'}</span>
     </div>
+    {snapshot?.agents.find(agent => agent.id === root)?.entries.filter(entry => entry.plan).map(entry => <WorkEntry key={entry.id} entry={entry} waiting={false}/>)}
     {projection?.state === 'error'
       ? <p role="status">Unable to load agents.</p>
       : projection === undefined || (projection.state === 'loading' && rows.length === 0)
@@ -182,7 +184,7 @@ function AgentsPanel(props: ScopeStandardProps<'session'> & Actions) {
             <span className="symphonai-agents-label">{(() => { const saved = snapshot?.agents.find(value => value.id === agent.id); return saved ? `${agentName(saved, snapshot!.agents.indexOf(saved))} · ${(() => { const entry = saved.entries.findLast(entry => entry.spec || entry.question || entry.review || entry.planning); return entry?.planning?.goal ?? entry?.spec?.description ?? entry?.question?.question ?? (entry?.review ? `Review ${entry.review.spec_ids.join(', ')}` : '') })()}` : agent.label })()}</span>
             <span className="symphonai-agents-status">{agent.running ? '● Running' : '○ Idle'}</span>
           </summary>
-          <button type="button" onClick={() => props.openAgent({ parentSessionId: root, childSessionId: agent.id, mode: 'continuable' })}>Open conversation</button>
+          {snapshot?.agents.find(saved => saved.id === agent.id)?.role !== 'planner' ? <button type="button" onClick={() => props.openAgent({ parentSessionId: root, childSessionId: agent.id, mode: 'continuable' })}>Open conversation</button> : null}
           {snapshot?.agents.find(saved => saved.id === agent.id)?.entries.map((entry, index, entries) => <WorkEntry key={entry.id} entry={entry} waiting={agent.running && index === entries.length - 1} />)}
           <QueueRows snapshot={snapshot} target={agent.id}/>
           {snapshot === undefined && !unavailable ? <p>Loading work history…</p> : null}

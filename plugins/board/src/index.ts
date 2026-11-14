@@ -51,7 +51,7 @@ export function apply(ctx: Context, config: Config): void {
     root(agent) {
       const preset = ctx.agentPresets.composedPreset(agent.ctx)
       if (preset === 'leader') return { id: validateSessionId(agent.id), leader: true }
-      if ((preset !== 'implementer' && preset !== 'explorer' && preset !== 'reviewer' && preset !== 'planner') || agent.session.header.origin !== 'subagent' || agent.session.header.parentSession === undefined) {
+      if ((preset !== 'implementer' && preset !== 'explorer' && preset !== 'reviewer') || agent.session.header.origin !== 'subagent' || agent.session.header.parentSession === undefined) {
         throw new Error('Work tools are available only to the Leader and its work agents.')
       }
       // Published immutable child metadata names the direct parent. Only a

@@ -11,11 +11,11 @@ const roleSchema = (limit: number) => z.object({
   model: z.union([z.const(''), z.object({ provider: z.string().min(1).required(), model: z.string().min(1).required() })]).default(''),
   limit: z.number().step(1).min(1).max(3).default(limit),
 })
-export const Config: z<Config> = z.object({ roles: z.object({ implementer: roleSchema(3), explorer: roleSchema(1), reviewer: roleSchema(1), planner: roleSchema(1) }).default(roleDefaults()).volatile() })
+export const Config: z<Config> = z.object({ roles: z.object({ implementer: roleSchema(3), explorer: roleSchema(1), reviewer: roleSchema(1) }).default(roleDefaults()).volatile() })
 
 export function roleService(ctx: Context, config: Config) {
   ctx.inject(['settings'], scope => { scope.effect(() => scope.settings.configure({ auto: false }, ctx.fiber)) })
-  const settings = () => config.roles.get()
+  const settings = (): RoleSettings => { const saved = config.roles.get(); return { implementer: saved.implementer, explorer: saved.explorer, reviewer: saved.reviewer } }
   const catalog = async (): Promise<{ models: ModelChoice[]; partial: boolean }> => {
     const providers = ctx.llm.listProviders()
     const results = await Promise.allSettled(providers.map(async provider => (await ctx.llm.listModels(provider.id)).map(model => ({ provider: provider.id, model: model.id, name: model.name, providerName: provider.name }))))

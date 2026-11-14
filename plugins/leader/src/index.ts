@@ -18,7 +18,7 @@ const fileChangingTools = new Set(['write', 'edit', 'apply_patch', 'str_replace_
 const shellTools = new Set(['bash', 'pwsh'])
 const agentStartingTools = new Set(['agent', 'subagent', 'subagent_fork', 'workflow'])
 const leaderPolicyMarker = Symbol('symphonai-leader-read-only')
-const delegateReason = 'SymphonAI Leaders, Explorers, Reviewers and Planners use read-only shells.'
+const delegateReason = 'SymphonAI Leaders, Explorers, Reviewers use read-only shells.'
 
 type Fields = Record<string, unknown>
 type Method = (...args: unknown[]) => unknown
@@ -49,7 +49,7 @@ function wrap(service: object, methods: Record<string, (call: Method, ...args: u
 }
 
 export function apply(ctx: Context): void {
-  type Role = 'implementer' | 'explorer' | 'reviewer' | 'planner'
+  type Role = 'implementer' | 'explorer' | 'reviewer'
   const roleSettings = () => (ctx.get('symphonaiBoard') as { roles: { settings(): Record<Role, { limit: number }> } }).roles.settings()
   type Session = NonNullable<ToolExecution['agent']>['session']
   type Child = {
@@ -131,7 +131,9 @@ export function apply(ctx: Context): void {
     const agent = exec.agent
     if (exec.name !== 'agent' || agent === undefined
       || ctx.agentPresets.composedPreset(agent.ctx) !== 'leader') return next()
-    if (fields(exec.arguments).role === 'planner' && !(ctx.agentPresets.serviceFor(agent, 'planMode' as string & keyof Context) as { get(caller: typeof agent): { active: boolean } }).get(agent).active) return { kind: 'deny', reason: 'The Planner runs only in plan mode, which the person turns on with /plan. Write the specs yourself.' }
+    const mode = (ctx.agentPresets.serviceFor(agent, 'planMode' as string & keyof Context) as { get(caller: typeof agent): { active: boolean; pending?: boolean } }).get(agent)
+    // Approval selects off before a loop queues drafts in this same turn.
+    if ((fields(exec.arguments).role ?? 'implementer') === 'implementer' && (mode.pending ?? mode.active)) return { kind: 'deny', reason: 'Plan mode is on: propose the plan with propose_plan. Work starts when the person approves it.' }
     if (fields(exec.arguments).follows === undefined) return { kind: 'deny', reason: 'follows is required: use new, or the id of the spec this continues (for example S2).' }
     let team = teams.get(agent.session)
     if (team === undefined) {
@@ -163,7 +165,7 @@ export function apply(ctx: Context): void {
       const draft = args.draft === undefined ? undefined : await (ctx.get('symphonaiBoard') as { plans: { resolve(root: string, id: string, reserved?: string): Promise<{ agent_id?: string; wait_reason?: string }> } }).plans.resolve(agent.id, args.draft as string, pendingItem?.work_id)
       const role = (args.role ?? 'implementer') as Role
       const limits = roleSettings()
-      if (role !== 'implementer' && role !== 'explorer' && role !== 'reviewer' && role !== 'planner') return { kind: 'deny', reason: 'Unknown agent role.' }
+      if (role !== 'implementer' && role !== 'explorer' && role !== 'reviewer') return { kind: 'deny', reason: 'Unknown agent role.' }
       const limit = limits[role].limit
       using observation=await sessionQuery.observeSession(agent.id,{signal:exec.signal})
       const catalog=observation.projections?.values.subagentCatalog
@@ -269,17 +271,17 @@ export function apply(ctx: Context): void {
     if (Reflect.get(policy, leaderPolicyMarker) === true) return true
     if (typeof policy.sessionId !== 'string') return false
     const agent = ctx.agents.get(policy.sessionId as Parameters<typeof ctx.agents.get>[0])
-    return agent !== undefined && ['leader', 'explorer', 'reviewer', 'planner'].includes(ctx.agentPresets.composedPreset(agent.ctx) ?? '')
+    return agent !== undefined && ['leader', 'explorer', 'reviewer'].includes(ctx.agentPresets.composedPreset(agent.ctx) ?? '')
   }
 
   ctx.tools.guard(exec => {
     if (exec.agent === undefined) return
     const preset = ctx.agentPresets.composedPreset(exec.agent.ctx)
-    if ((preset === 'implementer' || preset === 'explorer' || preset === 'reviewer' || preset === 'planner') && agentStartingTools.has(exec.name)) {
+    if ((preset === 'implementer' || preset === 'explorer' || preset === 'reviewer') && agentStartingTools.has(exec.name)) {
       return 'Only the SymphonAI leader starts agents; work agents carry out delegated work.'
     }
-    if (preset === 'leader' && exec.name === 'exit_plan_mode') return "Use request_approval for the Planner's plan."
-    if (preset !== 'leader' && preset !== 'explorer' && preset !== 'reviewer' && preset !== 'planner') return
+    if (preset === 'leader' && exec.name === 'exit_plan_mode') return "Use propose_plan for plans."
+    if (preset !== 'leader' && preset !== 'explorer' && preset !== 'reviewer') return
     if (fileChangingTools.has(exec.name)) return `${delegateReason} It cannot edit files.`
     if (agentStartingTools.has(exec.name) && exec.name !== 'agent') {
       return 'The SymphonAI leader starts work agents only through agent.'

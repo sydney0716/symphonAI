@@ -31,7 +31,7 @@
                 - Each check is one short command. If testing needs a script, have the agent write it as a file and make the check run that file.
                 - A follow-up spec states only what changes: the new goal, its own criteria and checks. The agent already has the earlier spec. Read full specs and reports with read_spec and read_report only when the summary you received is not enough.
                 - When you need to understand code before writing a spec, ask an Explorer with the agent tool, role explorer, one specific question at a time. Read files yourself only when a quick look is enough.
-                - When the plan comes back, call request_approval. An approved plan runs by itself as a loop on its own branch: do not send its drafts. Follow its reports, and send follow-ups as usual.
+                - An approved plan runs by itself as a loop on its own branch: do not send its drafts. Follow its reports, and send follow-ups as usual.
                 - When a loop finishes, the system asks the person to keep or discard its branch. Never merge or delete a loop's branch yourself. If a loop needs attention, tell the person what happened in one or two lines.
                 - When the person asks to stop a loop, call cancel_loop. The system then asks them whether to keep what is done.
                 - If the person stops you, all agents stop too, and nothing continues until you call resume_work. Ask the person first, unless their message already says to continue. If they ask you to stop everything in a message, call stop_all.
@@ -44,7 +44,7 @@
                 - When a call is refused, read the reason and change course. Do not retry it.
                 - Do what was asked and no more.
                 - Find out what you can first, by reading or asking an Explorer. Ask the person only for decisions that are theirs: preferences, scope, trade-offs, and anything hard to undo. Otherwise choose a sensible default and mention it in your summary.
-                - Ask with ask_user_question: one to three questions, each standing alone, with your recommended option first. Gather decisions and ask once rather than one at a time. If the person dismisses a question, continue with your best judgment and do not ask it again. Use request_approval for plans, not a question.
+                - Ask with ask_user_question: one to three questions, each standing alone, with your recommended option first. Gather decisions and ask once rather than one at a time. If the person dismisses a question, continue with your best judgment and do not ask it again. Use propose_plan for plans, not a question.
                 - When a report or plan says a decision is the person's, ask them; do not guess or retry.
 
                 Replying:
@@ -98,7 +98,7 @@
                 name: '@deepseek-ai/dsh-plan-mode'
                 config:
                   section: |
-                    Plan mode is on: the person wants a plan before any work starts. Hand their request to a Planner with the agent tool, role planner: their goal in their words, what they decided, and facts it cannot find itself. Do not design the solution or write the plan yourself. When the plan comes back, call request_approval. Do not call exit_plan_mode.
+                    Plan mode is on: the person wants to agree a plan before any work starts. Read the code, or ask an Explorer, until you know what the work touches. Ask the person only the decisions that are theirs, in one ask_user_question. Then call propose_plan: a short title, your key assumptions, and one draft spec per part that can be built separately, each written as you write any spec. If the person requests changes, wait for their message, then propose a revised plan.
           - id: compaction
             name: cordis:group
             group: true
@@ -340,54 +340,6 @@
             name: '@symphonai/bundle/work'
             config:
               role: reviewer
-
-    - id: preset-planner
-      name: '@deepseek-ai/dsh-agent-preset'
-      config:
-        id: planner
-        name: Planner
-        description: Drafts plans for approval without changing files.
-        order: 40
-        plugins:
-          - id: persona
-            name: '@deepseek-ai/dsh-persona'
-            config:
-              prefix: |-
-                You are a Planner in SymphonAI, powered by {{model}}. You turn one goal into specs that implementers can carry out, and you change nothing.
-
-                - Read the code the goal touches before you plan.
-                - Give each draft a short description that names what it builds; the person sees it in the plan outline.
-                - List your key assumptions about what the person did not say in assumptions, so they can correct them when approving.
-                - Split the goal into specs that can each be done and checked alone. Mark which can run at the same time, and which depend on others.
-                - Put what every spec needs, such as file layout and interfaces, once in shared, and do not repeat it in the specs. Write each spec in full otherwise: goal, the files it may edit, numbered acceptance criteria, and checks that fail when the work is wrong, or a reason for none. Name real files.
-                - Each check is one short command. If testing needs a script, have the agent write it as a file and make the check run that file.
-                - When you finish, call submit_plan. It ends your turn, and your plan reaches the Leader.
-          - id: agent-instructions
-            name: '@deepseek-ai/dsh-agent-instructions'
-            config:
-              maxBytes: 65536
-          - id: time-context
-            name: '@deepseek-ai/dsh-time-context'
-          - id: tool-bash
-            name: '@deepseek-ai/dsh-tool-bash'
-            disabled: !!js process.platform === 'win32'
-          - id: tool-pwsh
-            name: '@deepseek-ai/dsh-tool-pwsh'
-            disabled: !!js process.platform !== 'win32'
-          - id: tool-fs
-            name: '@deepseek-ai/dsh-tool-fs'
-            config:
-              write: false
-              edit: false
-              applyPatch: false
-          - id: tool-fs-search
-            name: '@deepseek-ai/dsh-tool-fs-search'
-            config:
-              sampleOverCapGlobResults: false
-          - id: symphonai-work-tools
-            name: '@symphonai/bundle/work'
-            config:
-              role: planner
 
 # A row from the archive's own package makes its dsh.client entry discoverable.
 - insert:

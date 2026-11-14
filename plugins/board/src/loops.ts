@@ -23,7 +23,7 @@ export function createLoops(ctx:Context,store:WorkStore){
  const entryUpdate=async(root:string,id:string,change:(entry:Entry)=>Entry)=>store.mutate(root,agents=>({agents:agents.map(agent=>({...agent,entries:agent.entries.map(entry=>entry.id===id?change(entry):entry)})),result:undefined}))
  const preview=async(leader:Agent,entry:Entry)=>{
   const info=await repository(await directory().ensure(leader))
-  if(!info)return{detail:'No committed git repository: runs in the project as in phase 04; the Leader sends approved drafts.',info:undefined,branch:undefined}
+  if(!info)return{detail:'Builds directly in your project folder, since it has no git commit yet.',info:undefined,branch:undefined}
   const branch=await branchName(info.repo,entry.plan!.summary)
   if(entry.plan!.drafts.length+((await store.read(leader.id)).queue??[]).filter(item=>item.state==='queued'||item.state==='held').length>16)throw new Error('Plan exceeds the 16-item queue capacity; split the plan before approval.')
   return{detail:`Runs on a new branch ${branch} from your last commit. Uncommitted changes are not included.`,info,branch}
@@ -35,7 +35,7 @@ export function createLoops(ctx:Context,store:WorkStore){
   let loop=(await store.read(leader.id)).loops?.find(loop=>loop.plan_id===planEntry.plan_id)
   if(loop&&!loop.creation_pending&&loop.initial_queued!==false)return`${loop.id} ${loop.state} ${loop.plan_id} on ${loop.branch}.`
   const assessment=loop?{info:{repo:loop.repo,base:loop.base}}:await preview(leader,planEntry)
-  if(!assessment.info)return`${planEntry.plan_id} approved: no committed git repository; send drafts in the project as in phase 04.`
+  if(!assessment.info)return`${planEntry.plan_id} approved: no git commit; send the approved drafts in the project folder.`
   const checked=async(cwd:string,...args:string[])=>{if(stopped())throw new Error('Work is stopped.');return git(cwd,...args)}
   try{
    await serial(assessment.info.repo,async()=>{
