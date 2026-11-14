@@ -105,6 +105,7 @@ export function registerApprovals(ctx: Context): void {
       try {
         const decision = await pending
         const entry = (await store.read(root.id)).agents.flatMap(agent => agent.entries).find(entry => entry.plan_id === planId)!
+        if (decision.state === 'approved' || decision.state === 'cancelled') (ctx.agentPresets.serviceFor(leader, 'planMode' as string & keyof Context) as { set(agent: Agent, active: boolean): unknown }).set(leader, false)
         const execution = decision.state === 'approved' ? await ctx.symphonaiBoard.loops.start(leader, entry) : undefined
         return { planId, ...decision, ...(execution ? { execution } : {}), ...(decision.state === 'revise' ? { next: decision.note ? `Start a new Planner turn with follows: ${args.plan_id}, including the revision note. The revised plan needs fresh approval.` : 'Revision requested without a note. Keep this plan unapproved; use the person’s existing request for any revised plan.' } : {}) }
       } finally { if (active.get(key) === pending) active.delete(key) }

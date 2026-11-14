@@ -26,7 +26,7 @@ export function registerAnswers(ctx: Context): void {
   })
   ctx.tools.register(defineTool({
     name: 'submit_answer', description: 'Save your answer to the latest question, deliver it to the Leader, and end your turn.',
-    parameters: { answer: { type: 'string', required: true, description: 'Lead with the answer.' }, references: { type: 'array', items: { type: 'string' }, description: 'Optional references, each one path:line on a single line.' } },
+    parameters: { answer: { type: 'string', required: true, description: 'Lead with the answer.' }, references: { type: 'array', items: { type: 'string' }, description: 'Optional references, such as path:line.' } },
     output: { schema: { type: 'json' }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
     async execute(args, exec) {
       const agent = exec.agent

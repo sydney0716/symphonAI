@@ -131,6 +131,7 @@ export function apply(ctx: Context): void {
     const agent = exec.agent
     if (exec.name !== 'agent' || agent === undefined
       || ctx.agentPresets.composedPreset(agent.ctx) !== 'leader') return next()
+    if (fields(exec.arguments).role === 'planner' && !(ctx.agentPresets.serviceFor(agent, 'planMode' as string & keyof Context) as { get(caller: typeof agent): { active: boolean } }).get(agent).active) return { kind: 'deny', reason: 'The Planner runs only in plan mode, which the person turns on with /plan. Write the specs yourself.' }
     if (fields(exec.arguments).follows === undefined) return { kind: 'deny', reason: 'follows is required: use new, or the id of the spec this continues (for example S2).' }
     let team = teams.get(agent.session)
     if (team === undefined) {
@@ -277,6 +278,7 @@ export function apply(ctx: Context): void {
     if ((preset === 'implementer' || preset === 'explorer' || preset === 'reviewer' || preset === 'planner') && agentStartingTools.has(exec.name)) {
       return 'Only the SymphonAI leader starts agents; work agents carry out delegated work.'
     }
+    if (preset === 'leader' && exec.name === 'exit_plan_mode') return "Use request_approval for the Planner's plan."
     if (preset !== 'leader' && preset !== 'explorer' && preset !== 'reviewer' && preset !== 'planner') return
     if (fileChangingTools.has(exec.name)) return `${delegateReason} It cannot edit files.`
     if (agentStartingTools.has(exec.name) && exec.name !== 'agent') {
