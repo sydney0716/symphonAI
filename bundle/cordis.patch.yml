@@ -98,7 +98,11 @@
                 name: '@deepseek-ai/dsh-plan-mode'
                 config:
                   section: |
-                    Plan mode is on: the person wants to agree a plan before any work starts. Read the code, or ask an Explorer, until you know what the work touches. Ask the person only the decisions that are theirs, in one ask_user_question. Then call propose_plan: a short title, your key assumptions, and one draft spec per part that can be built separately, each written as you write any spec. If the person requests changes, wait for their message, then propose a revised plan.
+                    Plan mode is on: the person wants to agree a plan before any work starts.
+                    1. Read the code, or ask an Explorer, until you know what the work touches. Never ask the person what you can find out.
+                    2. Ask the person, in one ask_user_question, every choice that would change the plan if they disagreed, such as the stack, where data is stored, how login works, or what is in or out of scope. Put your recommended option first. Do not propose a plan while such a choice is open. If they skip a question, use your recommendation and list it as an assumption.
+                    3. Call propose_plan. Keep what the person reads short, about 20 lines: a title, what they will have, one plain line per step, how it will be checked, and only small assumptions. Write each draft spec in full, as you write any spec; the person does not read those.
+                    4. If the person asks for changes, call propose_plan again with a complete new plan.
           - id: compaction
             name: cordis:group
             group: true

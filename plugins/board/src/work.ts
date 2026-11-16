@@ -27,7 +27,7 @@ export function parseSpec(raw: unknown, parent?: Spec): z.infer<typeof specSchem
   return result.data
 }
 export const draftSchema = specSchema.and(z.object({ after: z.array(z.number().int().min(1).max(256)).max(256).transform(values => [...new Set(values)]).optional(), agent_id: z.string().min(1).max(200).optional() }))
-export const planInputSchema = z.object({ summary: text, shared: optionalText, assumptions: list.optional(), drafts: z.array(draftSchema).min(1).max(256) }).superRefine((plan, ctx) => {
+export const planInputSchema = z.object({ summary: text, outcome: text, verification: text, shared: optionalText, assumptions: list.optional(), drafts: z.array(draftSchema).min(1).max(256) }).superRefine((plan, ctx) => {
   for (const [index, draft] of plan.drafts.entries()) {
     const after = draft.after ?? []
     if (after.some(number => number > plan.drafts.length || number === index + 1)) ctx.addIssue({ code: 'custom', message: `Draft ${index + 1} has invalid dependencies.` })
@@ -43,7 +43,7 @@ export const planInputSchema = z.object({ summary: text, shared: optionalText, a
   if (plan.drafts.some((_, index) => !visit(index + 1))) ctx.addIssue({ code: 'custom', message: 'Draft dependencies must not contain a cycle.' })
 })
 const decisionSchema = z.object({ state: z.enum(['approved', 'revise', 'cancelled']), question_id: z.string(), selected: z.array(z.string()), note: z.string().max(20000).optional() })
-const savedPlanSchema = z.object({ summary: text, shared: optionalText, assumptions: list.optional(), drafts: z.array(savedSpecSchema.extend({ after: z.array(z.number().int()).optional(), agent_id: z.string().optional(), sent_as: z.string().optional() })).min(1).max(256), decision: decisionSchema.optional() })
+const savedPlanSchema = z.object({ summary: text, outcome: optionalText, verification: optionalText, shared: optionalText, assumptions: list.optional(), drafts: z.array(savedSpecSchema.extend({ after: z.array(z.number().int()).optional(), agent_id: z.string().optional(), sent_as: z.string().optional() })).min(1).max(256), decision: decisionSchema.optional() })
 export const planningSchema = z.object({ goal: text, context: optionalText })
 const legacySpecSchema = z.object({ ...commonSpec, scope: z.string().trim().max(20000), acceptance_criteria: text, validation: optionalText })
 const evidence = text

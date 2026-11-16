@@ -78,10 +78,11 @@ function WorkEntryBody({ entry, waiting }: { entry: Entry; waiting: boolean }) {
     {entry.error ? <p role="status">{entry.error}</p> : null}
     {entry.notes?.map(note => <div key={note.id}><h4>Note</h4><p>{note.text}</p>{note.error ? <p role="status">{note.error}</p> : null}</div>)}
     {entry.plan ? <section aria-label="Plan"><h4>Summary</h4><p>{entry.plan.summary}</p>
+      {entry.plan.outcome ? <><h4>Outcome</h4><p>{entry.plan.outcome}</p></> : null}
+      {entry.plan.verification ? <><h4>How it will be checked</h4><p>{entry.plan.verification}</p></> : null}
       {entry.plan.assumptions?.length ? <><h4>Assumptions</h4><ul>{entry.plan.assumptions.map((value,index)=><li key={index}>{value}</li>)}</ul></> : null}
       {entry.plan.shared ? <><h4>Shared ({entry.plan_id})</h4><p>{entry.plan.shared}</p></> : null}
-      <p role="status">{entry.plan.decision?.state === 'approved' ? 'Approved' : entry.plan.decision?.state === 'cancelled' ? 'Cancelled' : entry.plan.decision?.state === 'revise' ? entry.plan.decision.note ? 'Revision requested; waiting for a revised plan and approval' : 'Changes requested' : 'Waiting for approval'}</p>
-      {entry.plan.decision?.note ? <><h4>Revision note</h4><p>{entry.plan.decision.note}</p></> : null}
+      <p role="status">{entry.plan.decision?.state === 'approved' ? 'Approved' : entry.plan.decision?.state === 'cancelled' ? 'Cancelled' : entry.plan.decision?.state === 'revise' ? entry.plan.decision.note ? `Keep planning: ${entry.plan.decision.note}` : 'Keep planning' : 'Waiting for approval'}</p>
       <ol>{entry.plan.drafts.map((draft, index) => <li key={index}>
         <h4>{entry.plan_id}.{index + 1} · {draft.description}</h4>
         <p>{draft.sent_as ? `Sent as ${draft.sent_as}` : entry.plan!.decision?.state === 'cancelled' ? 'Cancelled' : entry.plan!.decision?.state === 'approved' ? 'Approved; not sent' : 'Waiting for approval'}</p>
