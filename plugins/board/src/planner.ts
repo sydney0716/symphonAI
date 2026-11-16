@@ -8,7 +8,7 @@ import { batchFor } from './reviews.js'
 import type {} from './index.js'
 const field = (required = false) => ({ type: 'string' as const, ...(required ? { required: true as const } : {}) })
 const strings = (required = false) => ({ type: 'array' as const, ...(required ? { required: true as const } : {}), items: { type: 'string' as const } })
-// Public rc.2 services, supplied by the profile rather than a new dependency.
+// Public rc.3 services, supplied by the profile rather than a new dependency.
 interface Answer { answers: { id: string; selected: string[]; custom?: string }[] }
 interface Questions {
   ask(request: { agent: Agent; signal: AbortSignal; questions: { id: string; question: string; detail: string; options: { label: string; description?: string }[] }[] }): Promise<Answer>
@@ -80,7 +80,7 @@ export function registerProposals(ctx: Context): void {
           if (answer.selected.length !== 1 || answer.selected[0] !== 'Start the work') throw new Error('No explicit approval was received; the plan remains unapproved.')
           await save({ state: 'approved', question_id: id, selected: ['Start the work'] })
         } catch (error) {
-          // rc.2 closes generic cards with ASK_CANCELLED; a stop must not become a revision.
+          // rc.3 closes generic cards with ASK_CANCELLED; a stop must not become a revision.
           if (ctx.symphonaiBoard.stops.isHeld(leader.id) || (error as { code?: string } | null)?.code !== 'ASK_CANCELLED') throw error
           return revise()
         }

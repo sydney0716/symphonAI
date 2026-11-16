@@ -179,7 +179,7 @@ export function planText(entry: Entry): string {
 }
 
 // Structural public service faces keep this plugin independent of shell backend
-// packages. They mirror the installed 0.2.2-rc.2 shell/tool-bash contract.
+// packages. They mirror the installed 0.2.2-rc.3 shell/tool-bash contract.
 interface CheckShell {
   sandboxMode?: string
   resolve(request: { command: string; workdir: string; timeoutMs: number; signal: AbortSignal; dshEnv: unknown; sandboxPolicy?: unknown }): unknown
