@@ -18,7 +18,7 @@ const fileChangingTools = new Set(['write', 'edit', 'apply_patch', 'str_replace_
 const shellTools = new Set(['bash', 'pwsh'])
 const agentStartingTools = new Set(['agent', 'subagent', 'subagent_fork', 'workflow'])
 const leaderPolicyMarker = Symbol('symphonai-leader-read-only')
-const delegateReason = 'SymphonAI Leaders, Explorers, Reviewers use read-only shells.'
+const delegateReason = 'SymphonAI Leaders, Explorers and Reviewers use read-only shells.'
 
 type Fields = Record<string, unknown>
 type Method = (...args: unknown[]) => unknown

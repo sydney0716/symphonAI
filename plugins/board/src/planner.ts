@@ -11,7 +11,7 @@ const strings = (required = false) => ({ type: 'array' as const, ...(required ? 
 // Public rc.2 services, supplied by the profile rather than a new dependency.
 interface Answer { answers: { id: string; selected: string[]; custom?: string }[] }
 interface Questions {
-  ask(request: { agent: Agent; signal: AbortSignal; questions: { id: string; question: string; detail: string; options: { label: string }[]; intent: { kind: 'plan-review'; approve: string; callId: import('@deepseek-ai/dsh-tools').ToolExecution['callId'] } }[] }): Promise<Answer>
+  ask(request: { agent: Agent; signal: AbortSignal; questions: { id: string; question: string; detail: string; options: { label: string }[]; intent: { kind: 'plan-review'; approve: string } }[] }): Promise<Answer>
 }
 interface PlanMode { get(agent: Agent): { active: boolean; pending?: boolean }; set(agent: Agent, active: boolean): unknown }
 const inline = (value: string) => value.replace(/\s+/gu, ' ').trim()
@@ -45,6 +45,8 @@ export function registerProposals(ctx: Context): void {
       if (!(selected.pending ?? selected.active)) throw new Error('Plans are proposed only in plan mode, which the person turns on with /plan. Send specs with the agent tool.')
       const key = `${leader.id}:${exec.callId}`
       const run = async (): Promise<{ planId: string; state: string; next: string; execution?: string }> => {
+        const questions = ctx.get('userQuestions') as Questions | undefined
+        if (!questions) throw new Error('The question service is unavailable, so the plan cannot be shown. Try again later.')
         validateSizes(args)
         const plan = planInputSchema.parse(args), store = ctx.symphonaiBoard.store
         const entry = await store.mutate(leader.id, agents => {
@@ -52,13 +54,12 @@ export function registerProposals(ctx: Context): void {
           const owner = agents.find(agent => agent.id === leader.id)
           return { agents: owner ? agents.map(agent => agent.id === leader.id ? { ...agent, entries: [...agent.entries, entry] } : agent) : [...agents, { id: leader.id, role: 'leader' as const, label: 'Leader', entries: [entry] }], result: entry }
         })
-        const questions = ctx.get('userQuestions') as Questions
         const execution = await ctx.symphonaiBoard.loops.preview(leader, entry), id = randomUUID()
         const save = (decision: NonNullable<NonNullable<Entry['plan']>['decision']>) => store.mutate(leader.id, agents => ({
           agents: agents.map(agent => ({ ...agent, entries: agent.entries.map(value => value.id === entry.id ? { ...value, plan: { ...value.plan!, decision } } : value) })), result: decision,
         }))
         try {
-          const result = await questions.ask({ agent: leader, signal: ctx.symphonaiBoard.stops.questionSignal(), questions: [{ id, question: `Approve plan ${entry.plan_id}?`, detail: planDocument(entry, execution.detail), intent: { kind: 'plan-review', approve: 'Approve', callId: exec.callId }, options: [{ label: 'Approve' }] }] })
+          const result = await questions.ask({ agent: leader, signal: ctx.symphonaiBoard.stops.questionSignal(), questions: [{ id, question: `Approve plan ${entry.plan_id}?`, detail: planDocument(entry, execution.detail), intent: { kind: 'plan-review', approve: 'Approve' }, options: [{ label: 'Approve' }] }] })
           if (ctx.symphonaiBoard.stops.isHeld(leader.id)) throw new Error('Work is stopped; the plan remains unapproved.')
           const answer = result.answers[0]
           if (result.answers.length !== 1 || answer?.id !== id || answer.custom !== undefined || answer.selected.length !== 1 || answer.selected[0] !== 'Approve') throw new Error('No explicit approval was received; the plan remains unapproved.')
