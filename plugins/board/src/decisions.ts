@@ -6,9 +6,35 @@ import type {WorkStore} from './store.js'
 import {checksFor,type Loop,type Entry,type BoardSnapshot} from './work.js'
 import {git,serial,exists} from './git.js'
 import {reviewPending} from './loops.js'
+import {shorten} from './limits.js'
 import type {} from './index.js'
 interface Questions {ask(request:{agent:Agent;signal:AbortSignal;questions:{id:string;question:string;detail:string;options:{label:string;description?:string}[]}[]}):Promise<{answers:{id:string;selected:string[];custom?:string}[]}>}
 interface Shell {sandboxMode?:string;resolve(request:unknown):unknown;execute(spec:unknown):Promise<{readOutput():{delta:string};result():Promise<{exitCode:number|null;timedOut:boolean;aborted:boolean}>}>}
+// Keep Markdown blocks intact; the cap removes whole items, never slices the document.
+const markdownText=(value:string)=>value.replace(/\s+/gu,' ').trim().replace(/[\\`*_[\]<>]/gu,'\\$&')
+const codeSpan=(value:string)=>{
+ const text=shorten(value,100),fence='`'.repeat(1+Math.max(0,...[...text.matchAll(/`+/gu)].map(match=>match[0].length)))
+ return `${fence} ${text} ${fence}`
+}
+function decisionDetail(loop:Loop,summary:string,commits:string[],files:string[],attention:boolean):string{
+ const checks=loop.final_checks??[],failed=checks.filter(check=>!check.passed)
+ const shownCommits=commits.slice(0,10),shownFiles=files.slice(0,10),shownFailed=failed.map(check=>`- ✗ ${codeSpan(check.command)}`)
+ const commitBlock=()=>commits.length?`**Commits**\n${shownCommits.map(subject=>`- ${markdownText(subject)}`).concat(commits.length>shownCommits.length?[`- and ${commits.length-shownCommits.length} more`]:[]).join('\n')}`:''
+ const fileBlock=()=>files.length?`**Files:** ${shownFiles.concat(files.length>shownFiles.length?[`and ${files.length-shownFiles.length} more`]:[]).join(', ')}`:''
+ const checkBlock=()=>checks.length?`**Final checks:** ${checks.filter(check=>check.passed).length} of ${checks.length} passed.${shownFailed.length||failed.length>shownFailed.length?'\n'+shownFailed.concat(failed.length>shownFailed.length?[`- and ${failed.length-shownFailed.length} more failed checks`]:[]).join('\n'):''}`:'No final checks ran.'
+ const render=()=>[
+  attention?markdownText(shorten(loop.reason??'Loop needs attention.',500)):`**${markdownText(shorten(summary,180))}**`,
+  commitBlock(),fileBlock(),...attention?[]:[checkBlock(),`Branched from ${markdownText(loop.base.slice(0,7))}. Your own branch and uncommitted changes are untouched.`],
+ ].filter(Boolean).join('\n\n')
+ let detail=render()
+ while(detail.length>1500){
+  const groups=[{items:shownCommits,size:commitBlock().length},{items:shownFiles,size:fileBlock().length},...attention?[]:[{items:shownFailed,size:checkBlock().length}]]
+  const largest=groups.filter(group=>group.items.length).sort((a,b)=>b.size-a.size)[0]
+  if(!largest)break
+  largest.items.pop();detail=render()
+ }
+ return detail
+}
 export function createDecisions(ctx:Context,store:WorkStore){
  const checkAgents=new Set<string>(),checkFinished=new Map<string,{promise:Promise<void>;resolve:()=>void}>()
  const questionControllers=new Map<string,AbortController>(),checkControllers=new Map<string,AbortController>()
@@ -86,11 +112,17 @@ export function createDecisions(ctx:Context,store:WorkStore){
    const questionId=randomUUID();await update(leader.id,id,value=>({...value,question_id:questionId}))
    try{
    const summary=snapshot.agents.flatMap(agent=>agent.entries).find(entry=>entry.plan_id===loop.plan_id)?.plan?.summary??loop.plan_id
-   const commits=await git(loop.repo,'log',`${loop.base}..${loop.branch}`,'--reverse','--format=%s'),files=(await git(loop.repo,'diff','--numstat',`${loop.base}..${loop.branch}`)).split('\n').slice(0,20).join('\n')
-   const checkLines=(loop.final_checks??[]).map(check=>`${check.passed?'✓':'✗'} ${check.command}`).join('\n')
-   const compact=(text:string,budget:number)=>{const lines=text.split('\n').filter(Boolean),width=Math.max(2,Math.floor(budget/Math.max(1,lines.length))-1);return lines.map(line=>line.length>width?line.slice(0,width-1)+'…':line).join('\n').slice(0,budget)}
-   const detail=(attention?loop.reason??'Loop needs attention.':`${summary.slice(0,120)}\n${compact(commits,420)}\n${compact(files,400)}\n${compact(checkLines,540)}`).slice(0,1500)
-    const result=await questions.ask({agent:leader,signal:AbortSignal.any([lifetime.signal,controller.signal]),questions:[{id:questionId,question:attention?`${id} needs attention. What next?`:`Keep loop ${id} on ${loop.branch}?`,detail,options:attention?[{label:'Resolve'},{label:'Keep what is done'},{label:'Discard'}]:[{label:'Keep',description:'The branch stays for you to merge or open a pull request. Worktrees are removed.'},{label:'Discard',description:'Delete the branch and all its worktrees.'}]}]})
+   const range=`${loop.base}..${loop.branch}`
+   const commits=(await git(loop.repo,'log',range,'--reverse','--format=%s')).split('\n').filter(Boolean)
+   const added=new Set((await git(loop.repo,'diff','--no-renames','--diff-filter=A','--name-only','-z',range)).split('\0').filter(Boolean))
+   const files=(await git(loop.repo,'diff','--no-renames','--numstat','-z',range)).split('\0').filter(Boolean).map(record=>{
+    const [plus,minus,...path]=record.split('\t'),name=path.join('\t')
+    const lines=[...Number(plus)?[`+${plus}`]:[],...Number(minus)?[`−${minus}`]:[]].join(' ')
+    const counts=plus==='-'||minus==='-'?'binary':[...added.has(name)?['new']:[],lines].filter(Boolean).join(', ')
+    return `${markdownText(name)} (${counts})`
+   })
+   const detail=decisionDetail(loop,summary,commits,files,attention)
+    const result=await questions.ask({agent:leader,signal:AbortSignal.any([lifetime.signal,controller.signal]),questions:[{id:questionId,question:attention?`The work on branch ${loop.branch} needs attention. What next?`:`Keep the work on branch ${loop.branch}?`,detail,options:attention?[{label:'Resolve'},{label:'Keep what is done'},{label:'Discard'}]:[{label:'Keep',description:'The branch stays for you to merge or open a pull request. Worktrees are removed.'},{label:'Discard',description:'Delete the branch and all its worktrees.'}]}]})
     if(controller.signal.aborted||lifetime.signal.aborted)return
     const answer=result.answers[0];if(result.answers.length!==1||answer?.id!==questionId||answer.custom!==undefined||answer.selected.length!==1)return
     const choice=answer.selected[0]
