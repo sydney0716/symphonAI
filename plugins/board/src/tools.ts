@@ -9,7 +9,7 @@ import { validateSizes } from './limits.js'
 import { requestFor, specMessage, leanReport, recordDelivery, effectiveSpec } from './messages.js'
 import { registerStops } from './stops.js'
 import { registerCancellation } from './recovery.js'
-import { registerLoopDecisions } from './decisions.js'
+import { registerLoopDecisions, registerMergeWork } from './decisions.js'
 import { registerProposals } from './planner.js'
 import { resolveDraft } from './plans.js'
 import { registerReviews } from './reviewer.js'
@@ -108,6 +108,7 @@ export function apply(ctx: Context, config: Config): void {
   ctx.tools.guard(exec=>{if(exec.name==='send_message'&&exec.agent&&ctx.symphonaiBoard.stops.isHeld(exec.agent.id))return'Work is stopped. Queue new specs with agent, or call resume_work after the person asks to continue.'})
   registerProposals(ctx)
   registerLoopDecisions(ctx)
+  registerMergeWork(ctx)
   registerCancellation(ctx)
   registerStops(ctx)
   ctx.tools.register(defineTool({ name: 'unqueue', description: 'Remove queued work by its id. Running work is not affected.', parameters: { id: { type: 'string', required: true } }, output,

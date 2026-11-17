@@ -4,7 +4,7 @@ import type {Agent} from '@deepseek-ai/dsh-agent'
 import {defineTool} from '@deepseek-ai/dsh-tools'
 import type {WorkStore} from './store.js'
 import {checksFor,type Loop,type Entry,type BoardSnapshot} from './work.js'
-import {git,serial,exists} from './git.js'
+import {git,gitOutput,serial,exists} from './git.js'
 import {reviewPending} from './loops.js'
 import {shorten} from './limits.js'
 import type {} from './index.js'
@@ -56,7 +56,11 @@ export function createDecisions(ctx:Context,store:WorkStore){
   })
   await update(leader.id,loop.id,value=>({...value,state:value.cancel_requested?'cancelled':decision==='Keep'?'kept':'discarded',decision,decision_pending:false,question_id:undefined}))
   await store.mutate(leader.id,agents=>({agents:agents.map(agent=>({...agent,entries:agent.entries.map(entry=>entry.loop_id===loop.id&&entry.worktree?{...entry,worktree_removed:true}:entry)})),result:undefined}))
+  if(decision==='Keep'&&!loop.cancel_requested&&(loop.final_checks??[]).every(check=>check.passed)){
+   notify(leader,`${loop.id} finished on ${loop.branch}: ${commits} commits, final checks ${loop.final_checks?.filter(check=>check.passed).length??0}/${loop.final_checks?.length??0} passed. The work is on that branch; the person's own branch is unchanged. Offer to merge it with merge_work when they ask.`)
+  }else{
   notify(leader,`${loop.id} ${loop.cancel_requested?'cancelled, ':''}${decision==='Keep'?'kept on '+loop.branch:'discarded'}: ${commits} commits, final checks ${loop.final_checks?.filter(check=>check.passed).length??0}/${loop.final_checks?.length??0} passed.`)
+  }
  }
  const finalChecks=async(leader:Agent,loop:Loop)=>{
   if(ctx.symphonaiBoard.stops.isHeld(leader.id)){await update(leader.id,loop.id,value=>({...value,state:'paused',paused_from:'checking'}));return}
@@ -107,6 +111,11 @@ export function createDecisions(ctx:Context,store:WorkStore){
   const run=async()=>{
    const snapshot=await store.read(leader.id),loop=snapshot.loops?.find(loop=>loop.id===id)
    if(!loop||!['awaiting_decision','needs_attention'].includes(loop.state))return
+   // Recovery and normal completion both enter here. Cancelled work always asks.
+   if(loop.state==='awaiting_decision'&&!loop.cancel_requested&&(loop.final_checks??[]).every(check=>check.passed)){
+    if(!ctx.symphonaiBoard.stops.isHeld(leader.id))await finish(leader,loop,'Keep')
+    return
+   }
    const attention=loop.state==='needs_attention',questions=ctx.get('userQuestions') as Questions|undefined;if(!questions)return
    const controller=new AbortController();questionControllers.set(key,controller)
    const questionId=randomUUID();await update(leader.id,id,value=>({...value,question_id:questionId}))
@@ -163,3 +172,88 @@ export function registerLoopDecisions(ctx:Context){ctx.tools.register(defineTool
  const loop=(await ctx.symphonaiBoard.store.read(exec.agent.id)).loops?.find(loop=>loop.id===args.loop_id);if(!loop)throw new Error('Unknown loop id.')
  await ctx.symphonaiBoard.loops.decisions.ask(exec.agent,loop.id);return{loopId:loop.id,state:(await ctx.symphonaiBoard.store.read(exec.agent.id)).loops?.find(value=>value.id===loop.id)?.state??loop.state}
 }}))}
+
+const gitMessage=(error:unknown)=>{
+ const failure=error as {stderr?:string;message?:string}
+ return (failure.stderr||failure.message||String(error)).trim()
+}
+const ancestor=async(repo:string,from:string,to:string)=>{
+ try{await git(repo,'merge-base','--is-ancestor',from,to);return true}
+ catch(error){if((error as {code?:number}).code===1)return false;throw error}
+}
+function changedPaths(status:string):string[]{
+ const records=status.split('\0'),paths:string[]=[]
+ for(let index=0;index<records.length;index++){
+  const record=records[index];if(!record)continue
+  paths.push(record.slice(3))
+  if(/[RC]/u.test(record.slice(0,2)))paths.push(records[++index])
+ }
+ return paths.filter(path=>path&&path!=='.symphonai'&&!path.startsWith('.symphonai/'))
+}
+
+export function registerMergeWork(ctx:Context){
+ ctx.tools.register(defineTool({
+  name:'merge_work',
+  description:"Merge a finished loop's branch into the person's current branch. Call it only when the person asks to merge.",
+  parameters:{branch:{type:'string',required:true}},
+  output:{schema:{type:'json'},render:(_args,value)=>[{type:'text',text:JSON.stringify(value)}]},
+  async execute(args,exec){
+   const leader=exec.agent
+   if(!leader||ctx.agentPresets.composedPreset(leader.ctx)!=='leader')throw new Error('Only the Leader merges finished work.')
+   const board=ctx.symphonaiBoard,store=board.store
+   const ready=()=>{if(board.stops.isHeld(leader.id)||exec.signal.aborted)throw new Error('Work is stopped. Resume work before merging.')}
+   ready()
+   const saved=await store.read(leader.id),selected=saved.loops?.find(loop=>loop.branch===args.branch&&loop.state==='kept')
+   if(!selected)throw new Error("Only a finished loop's branch can be merged.")
+   return board.stops.track(leader.id,()=>serial(selected.repo,async()=>{
+    ready()
+    const snapshot=await store.read(leader.id),loop=snapshot.loops?.find(loop=>loop.id===selected.id&&loop.branch===args.branch&&loop.state==='kept')
+    if(!loop)throw new Error("Only a finished loop's branch can be merged.")
+    const repo=loop.repo,ref=`refs/heads/${loop.branch}`
+    const run=(...args:string[])=>{ready();return git(repo,...args)}
+    const raw=(...args:string[])=>{ready();return gitOutput(repo,...args)}
+    let current:string
+    try{current=await run('symbolic-ref','--short','HEAD')}
+    catch{ready();throw new Error('Your folder is not on a branch. Switch to the branch you want the work in, then ask again.')}
+    try{
+     if(await ancestor(repo,ref,'HEAD'))return `Already merged into ${current}.`
+    }catch(error){throw new Error(`Not merged: ${gitMessage(error)}. Nothing changed.`)}
+    let tree:string
+    try{tree=(await raw('merge-tree','--write-tree','--name-only','-z','HEAD',ref)).split('\0')[0]}
+    catch(error){
+     const failure=error as {code?:number;stdout?:string}
+     const files=failure.stdout?.split('\0\0')[0].split('\0').slice(1).filter(Boolean)??[]
+     if(failure.code===1&&files.length)throw new Error(`Not merged: ${files.join(', ')} conflict between ${current} and ${loop.branch}. Nothing changed.`)
+     throw new Error(`Not merged: ${gitMessage(error)}. Nothing changed.`)
+    }
+    const changes=(await raw('diff','--no-renames','--name-only','-z','HEAD',tree)).split('\0').filter(Boolean)
+    const dirty=changedPaths(await raw('status','--porcelain=v1','-z','--untracked-files=all'))
+    const overlap=dirty.filter(path=>changes.some(file=>file===path||file.startsWith(path+'/')||path.startsWith(file+'/')))
+    if(overlap.length)throw new Error(`Not merged: your uncommitted changes touch ${[...new Set(overlap)].join(', ')}, which the merge would change. Commit or set them aside, then ask again. Nothing changed.`)
+    // Do not abort a merge the person already had in progress.
+    let merging=false
+    try{await run('rev-parse','--quiet','--verify','MERGE_HEAD');merging=true}catch{ready()}
+    if(merging)throw new Error('Not merged: a merge is already in progress in your folder. Nothing changed.')
+    const fastForward=await ancestor(repo,'HEAD',ref)
+    const summary=snapshot.agents.flatMap(agent=>agent.entries).find(entry=>entry.plan_id===loop.plan_id)?.plan?.summary??loop.plan_id
+    ready()
+    try{
+     if(fastForward)await git(repo,'merge','--ff-only','--',ref)
+     else await git(repo,'merge','--no-ff','--no-edit','-m',`Merge ${loop.branch}: ${summary}`,'--',ref)
+    }catch(error){
+     let inProgress=false
+     try{await git(repo,'rev-parse','--quiet','--verify','MERGE_HEAD');inProgress=true}catch{/* A failed fast-forward has no merge to abort. */}
+     if(inProgress){
+      try{await git(repo,'merge','--abort')}
+      catch(abortError){throw new Error(`Not merged: ${gitMessage(error)}. Git could not abort the merge: ${gitMessage(abortError)}. Check your folder before continuing.`)}
+     }
+     throw new Error(`Not merged: ${gitMessage(error)}. Nothing changed.`)
+    }
+    const commit=await git(repo,'rev-parse','HEAD'),targetBranch=current
+    try{await store.transact(leader.id,current=>({data:{...current,loops:current.loops?.map(value=>value.id===loop.id?{...value,merged:{into:targetBranch,commit,time:Date.now()}}:value)},result:undefined}))}
+    catch(error){throw new Error(`Merged ${loop.branch} into ${current}, but the merge record could not be saved: ${gitMessage(error)}`)}
+    return `Merged ${loop.branch} into ${current} (${fastForward?'fast-forward':`merge commit ${commit.slice(0,7)}`}). Your uncommitted changes are untouched.`
+   }))
+  },
+ }))
+}
