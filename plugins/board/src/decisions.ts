@@ -212,12 +212,27 @@ export function registerMergeWork(ctx:Context){
     const repo=loop.repo,ref=`refs/heads/${loop.branch}`
     const run=(...args:string[])=>{ready();return git(repo,...args)}
     const raw=(...args:string[])=>{ready();return gitOutput(repo,...args)}
+    if(loop.merged){
+     try{await run('show-ref','--verify','--quiet',ref)}
+     catch(error){if((error as {code?:number}).code===1)return `Already merged into ${loop.merged.into}; its branch was removed.`;throw error}
+    }
+    const saveMerge=(into:string,commit:string)=>store.transact(leader.id,current=>({data:{...current,loops:current.loops?.map(value=>value.id===loop.id?{...value,merged:{into,commit,time:Date.now()}}:value)},result:undefined}))
+    const removeBranch=async()=>{
+     try{await run('branch','-d','--',loop.branch)}catch(error){return gitMessage(error)}
+     await store.transact(leader.id,current=>({data:{...current,loops:current.loops?.map(value=>value.id===loop.id&&value.merged?{...value,merged:{...value.merged,branch_deleted:true}}:value)},result:undefined}))
+     return undefined
+    }
     let current:string
     try{current=await run('symbolic-ref','--short','HEAD')}
     catch{ready();throw new Error('Your folder is not on a branch. Switch to the branch you want the work in, then ask again.')}
-    try{
-     if(await ancestor(repo,ref,'HEAD'))return `Already merged into ${current}.`
-    }catch(error){throw new Error(`Not merged: ${gitMessage(error)}. Nothing changed.`)}
+    let alreadyMerged:boolean
+    try{alreadyMerged=await ancestor(repo,ref,'HEAD')}
+    catch(error){throw new Error(`Not merged: ${gitMessage(error)}. Nothing changed.`)}
+    if(alreadyMerged){
+     if(!loop.merged)await saveMerge(current,await run('rev-parse','HEAD'))
+     const kept=await removeBranch()
+     return kept?`Already merged into ${current}. The branch was kept: ${kept}.`:`Already merged into ${current}; removed the branch.`
+    }
     let tree:string
     try{tree=(await raw('merge-tree','--write-tree','--name-only','-z','HEAD',ref)).split('\0')[0]}
     catch(error){
@@ -249,10 +264,11 @@ export function registerMergeWork(ctx:Context){
      }
      throw new Error(`Not merged: ${gitMessage(error)}. Nothing changed.`)
     }
-    const commit=await git(repo,'rev-parse','HEAD'),targetBranch=current
-    try{await store.transact(leader.id,current=>({data:{...current,loops:current.loops?.map(value=>value.id===loop.id?{...value,merged:{into:targetBranch,commit,time:Date.now()}}:value)},result:undefined}))}
+    const commit=await git(repo,'rev-parse','HEAD')
+    try{await saveMerge(current,commit)}
     catch(error){throw new Error(`Merged ${loop.branch} into ${current}, but the merge record could not be saved: ${gitMessage(error)}`)}
-    return `Merged ${loop.branch} into ${current} (${fastForward?'fast-forward':`merge commit ${commit.slice(0,7)}`}). Your uncommitted changes are untouched.`
+    const kept=await removeBranch(),result=`Merged ${loop.branch} into ${current} (${fastForward?'fast-forward':`merge commit ${commit.slice(0,7)}`})`
+    return kept?`${result}. The branch was kept: ${kept}. Your uncommitted changes are untouched.`:`${result} and removed the branch. Your uncommitted changes are untouched.`
    }))
   },
  }))
