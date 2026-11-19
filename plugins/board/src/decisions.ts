@@ -1,3 +1,4 @@
+import { askWithPanel } from './decide.js'
 import {randomUUID} from 'node:crypto'
 import type {Context} from '@deepseek-ai/cordis'
 import type {Agent} from '@deepseek-ai/dsh-agent'
@@ -131,7 +132,8 @@ export function createDecisions(ctx:Context,store:WorkStore){
     return `${markdownText(name)} (${counts})`
    })
    const detail=decisionDetail(loop,summary,commits,files,attention)
-    const result=await questions.ask({agent:leader,signal:AbortSignal.any([lifetime.signal,controller.signal]),questions:[{id:questionId,question:attention?`The work on branch ${loop.branch} needs attention. What next?`:`Keep the work on branch ${loop.branch}?`,detail,options:attention?[{label:'Resolve'},{label:'Keep what is done'},{label:'Discard'}]:[{label:'Keep',description:'The branch stays for you to merge or open a pull request. Worktrees are removed.'},{label:'Discard',description:'Delete the branch and all its worktrees.'}]}]})
+    const question={id:questionId,question:attention?`The work on branch ${loop.branch} needs attention. What next?`:`Keep the work on branch ${loop.branch}?`,detail,options:attention?[{label:'Resolve'},{label:'Keep what is done'},{label:'Discard'}]:[{label:'Keep',description:'The branch stays for you to merge or open a pull request. Worktrees are removed.'},{label:'Discard',description:'Delete the branch and all its worktrees.'}]}
+    const result=await askWithPanel(leader.id,id,question,false,AbortSignal.any([lifetime.signal,controller.signal]),signal=>questions.ask({agent:leader,signal,questions:[question]}))
     if(controller.signal.aborted||lifetime.signal.aborted)return
     const answer=result.answers[0];if(result.answers.length!==1||answer?.id!==questionId||answer.custom!==undefined||answer.selected.length!==1)return
     const choice=answer.selected[0]
@@ -200,14 +202,25 @@ export function registerMergeWork(ctx:Context){
   async execute(args,exec){
    const leader=exec.agent
    if(!leader||ctx.agentPresets.composedPreset(leader.ctx)!=='leader')throw new Error('Only the Leader merges finished work.')
+   return mergeWork(ctx,leader.id,args.branch,exec.signal)
+  },
+ }))
+}
+
+
+export async function mergeWork(ctx:Context,session:string,branch:string,signal?:AbortSignal,loopId?:string){
    const board=ctx.symphonaiBoard,store=board.store
-   const ready=()=>{if(board.stops.isHeld(leader.id)||exec.signal.aborted)throw new Error('Work is stopped. Resume work before merging.')}
+   const ready=()=>{if(board.stops.isHeld(session)||signal?.aborted)throw new Error('Work is stopped. Resume work before merging.')}
    ready()
-   const saved=await store.read(leader.id),selected=saved.loops?.find(loop=>loop.branch===args.branch&&loop.state==='kept')
+   const saved=await store.read(session)
+   if(saved.stop?.active)throw new Error('Work is stopped. Resume work first.')
+   const selected=saved.loops?.findLast(loop=>loop.branch===branch&&loop.state==='kept'&&(!loopId||loop.id===loopId))
    if(!selected)throw new Error("Only a finished loop's branch can be merged.")
-   return board.stops.track(leader.id,()=>serial(selected.repo,async()=>{
+   return board.stops.track(session,()=>serial(selected.repo,async()=>{
     ready()
-    const snapshot=await store.read(leader.id),loop=snapshot.loops?.find(loop=>loop.id===selected.id&&loop.branch===args.branch&&loop.state==='kept')
+    const snapshot=await store.read(session)
+    if(snapshot.stop?.active)throw new Error('Work is stopped. Resume work first.')
+    const loop=snapshot.loops?.find(loop=>loop.id===selected.id&&loop.branch===branch&&loop.state==='kept')
     if(!loop)throw new Error("Only a finished loop's branch can be merged.")
     const repo=loop.repo,ref=`refs/heads/${loop.branch}`
     const run=(...args:string[])=>{ready();return git(repo,...args)}
@@ -216,10 +229,10 @@ export function registerMergeWork(ctx:Context){
      try{await run('show-ref','--verify','--quiet',ref)}
      catch(error){if((error as {code?:number}).code===1)return `Already merged into ${loop.merged.into}; its branch was removed.`;throw error}
     }
-    const saveMerge=(into:string,commit:string)=>store.transact(leader.id,current=>({data:{...current,loops:current.loops?.map(value=>value.id===loop.id?{...value,merged:{into,commit,time:Date.now()}}:value)},result:undefined}))
+    const saveMerge=(into:string,commit:string)=>store.transact(session,current=>({data:{...current,loops:current.loops?.map(value=>value.id===loop.id?{...value,merged:{into,commit,time:Date.now()}}:value)},result:undefined}))
     const removeBranch=async()=>{
      try{await run('branch','-d','--',loop.branch)}catch(error){return gitMessage(error)}
-     await store.transact(leader.id,current=>({data:{...current,loops:current.loops?.map(value=>value.id===loop.id&&value.merged?{...value,merged:{...value.merged,branch_deleted:true}}:value)},result:undefined}))
+     await store.transact(session,current=>({data:{...current,loops:current.loops?.map(value=>value.id===loop.id&&value.merged?{...value,merged:{...value.merged,branch_deleted:true}}:value)},result:undefined}))
      return undefined
     }
     let current:string
@@ -270,6 +283,4 @@ export function registerMergeWork(ctx:Context){
     const kept=await removeBranch(),result=`Merged ${loop.branch} into ${current} (${fastForward?'fast-forward':`merge commit ${commit.slice(0,7)}`})`
     return kept?`${result}. The branch was kept: ${kept}. Your uncommitted changes are untouched.`:`${result} and removed the branch. Your uncommitted changes are untouched.`
    }))
-  },
- }))
 }

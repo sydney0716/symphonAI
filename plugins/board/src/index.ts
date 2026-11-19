@@ -1,3 +1,5 @@
+import { decisionHandler, pendingFor } from './decide.js'
+import { workDiff } from './diff.js'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
@@ -68,6 +70,7 @@ export function apply(ctx: Context, config: Config): void {
     },
   })
   ctx.inject(['webServer', 'connection'], scope => {
+    scope.effect(() => scope.webServer.register({ kind: 'exact', path: '/symphonai/decide', handler: decisionHandler(ctx, request => scope.connection.requestRejection(request)) }))
     scope.effect(() => scope.webServer.register({
       kind: 'exact', path: '/symphonai/models',
       resource: async request => {
@@ -75,6 +78,29 @@ export function apply(ctx: Context, config: Config): void {
         if (rejection !== undefined) return new Response('unauthorized', { status: rejection })
         try { return Response.json(await roleSettings.catalog(), { headers: { 'Cache-Control': 'no-store' } }) }
         catch { return new Response('Models unavailable.', { status: 503 }) }
+      },
+    }))
+    scope.effect(() => scope.webServer.register({
+      kind: 'exact', path: '/symphonai/diff',
+      resource: async request => {
+        const rejection = scope.connection.requestRejection(request)
+        if (rejection !== undefined) return new Response('Access refused.', { status: rejection })
+        const params = new URL(request.url).searchParams
+        try {
+          const id = validateSessionId(params.get('session') ?? '') as Agent['id']
+          const item = params.get('item') ?? ''
+          const snapshot = await store.read(id)
+          const owner = snapshot.agents.find(agent => agent.entries.some(entry => entry.id === item || entry.spec_id === item))
+          const entry = owner?.entries.find(entry => entry.id === item || entry.spec_id === item)
+          let directory: string | undefined
+          if (entry && !entry.commit) {
+            const session = await ctx.sessionQuery.readSession(owner!.id as Agent['id']).catch(() => ctx.sessionQuery.readSession(id))
+            directory = session.session.cwd
+          }
+          return Response.json(await workDiff(snapshot, item, directory), { headers: { 'Cache-Control': 'no-store' } })
+        } catch {
+          return Response.json({ message: 'The saved Git changes are unavailable.' }, { status: 400 })
+        }
       },
     }))
     scope.effect(() => scope.webServer.register({
@@ -86,7 +112,7 @@ export function apply(ctx: Context, config: Config): void {
         try { validateSessionId(id) } catch { return new Response('Invalid conversation id.', { status: 400 }) }
         try {
           const leader=ctx.agents.get(id as Agent['id']);if(leader&&ctx.agentPresets.composedPreset(leader.ctx)==='leader')loops?.recovery.schedule(leader)
-          return Response.json(await store.read(id), { headers: { 'Cache-Control': 'no-store' } })
+          return Response.json({ ...await store.read(id), pending: pendingFor(id) }, { headers: { 'Cache-Control': 'no-store' } })
         } catch {
           return Response.json({ version: 1, agents: [], error: 'Specs and reports could not be loaded.' }, { status: 503, headers: { 'Cache-Control': 'no-store' } })
         }

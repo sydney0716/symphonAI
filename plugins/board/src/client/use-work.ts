@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react'
-import type { BoardSnapshot } from '../work.js'
+import type { WorkResponse } from '../work.js'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-interface State { snapshot?: BoardSnapshot; unavailable: boolean }
+interface State { snapshot?: WorkResponse; unavailable: boolean }
 const empty: State = { unavailable: false }
 const inactive = { subscribe: (_listener: () => void) => () => {}, getSnapshot: () => empty }
 const sources = new Map<string, ReturnType<typeof createSource>>()
@@ -20,7 +20,7 @@ function createSource(root: SessionId) {
         url.searchParams.set('session', root)
         const response = await fetch(url, { credentials: 'same-origin', cache: 'no-store', signal: active.signal })
         if (!response.ok) throw new Error('Work route unavailable')
-        const snapshot = await response.json() as BoardSnapshot
+        const snapshot = await response.json() as WorkResponse
         if (snapshot.version !== 1 || !Array.isArray(snapshot.agents)) throw new Error('Invalid work response')
         if (!active.signal.aborted) publish({ snapshot, unavailable: false })
       } catch { if (!active.signal.aborted) publish({ ...state, unavailable: true }) }
@@ -29,6 +29,7 @@ function createSource(root: SessionId) {
     void poll()
   }
   return {
+    refresh() { controller?.abort(); clearTimeout(timer); if (listeners.size) start() },
     getSnapshot: () => state,
     subscribe(listener: () => void) {
       listeners.add(listener)
@@ -45,3 +46,5 @@ export function useWork(root: SessionId, enabled = true): State {
   const source = enabled ? sources.get(root)! : inactive
   return useSyncExternalStore(source.subscribe, source.getSnapshot, () => empty)
 }
+
+export function refreshWork(root: string) { sources.get(root)?.refresh() }

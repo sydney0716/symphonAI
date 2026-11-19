@@ -1,3 +1,4 @@
+import { askWithPanel } from './decide.js'
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
@@ -69,7 +70,8 @@ export function registerProposals(ctx: Context): void {
             : 'The person did not say what to change. Ask them in one short sentence, then wait.' }
         }
         try {
-          const result = await questions.ask({ agent: leader, signal: ctx.symphonaiBoard.stops.questionSignal(), questions: [{ id, question: 'Start this plan?', detail: planDocument(entry, execution.detail), options: [{ label: 'Start the work' }, { label: 'Keep planning', description: 'Type what to change.' }] }] })
+          const question = { id, question: 'Start this plan?', detail: planDocument(entry, execution.detail), options: [{ label: 'Start the work' }, { label: 'Keep planning', description: 'Type what to change.' }] }
+          const result = await askWithPanel(leader.id, entry.plan_id!, question, true, ctx.symphonaiBoard.stops.questionSignal(), signal => questions.ask({ agent: leader, signal, questions: [question] }))
           if (ctx.symphonaiBoard.stops.isHeld(leader.id)) throw new Error('Work is stopped; the plan remains unapproved.')
           const answer = result.answers[0]
           if (result.answers.length === 0) return revise()
