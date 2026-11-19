@@ -195,3 +195,9 @@ When the person asks to merge, the Leader calls `merge_work` with a kept loop's 
 Opening a saved conversation recovers its loops and queued work. Interrupted specs continue with their owner in the same worktree; missing worktrees pause the loop. `cancel_loop` removes waiting work, interrupts running agents, and asks Keep/Discard; the saved result is `cancelled` with the person's choice. The panel marks resumed/continuing work and lists unknown worktree folders, which are left alone. Reused agents' file policy follows only their host-assigned worktree; the Leader and read-only roles retain their restrictions.
 
 Stopping the Leader now stops the conversation's agents, holds queued work and pauses running loops without deleting their work. The panel shows **stopped by you**, the time, held items and paused loops; the strip shows **Stopped**. The next person message gives the Leader the stop summary. `resume_work` delivers held results together, continues interrupted specs through the existing recovery path, and resumes checks and queue delivery. New specs remain held until then. `stop_all` applies the same stop from a message. Open approval and loop-decision questions remain answerable; approving a plan while stopped saves approval and waits to start it until resume. `cancel_loop` and `unqueue` remain available while stopped.
+
+## Roadmap
+
+The **Roadmap** tab shares an ordered list of goals across conversations in the same project folder. The roadmap lives under DSH_HOME. Use the tab to edit, reorder, block, complete, or remove goals. The Leader can list or update the same goals with the roadmap tool when asked.
+
+**Start** opens a new Leader conversation and submits the goal through /plan. The roadmap follows the latest attempt from planning through merge or leave on branch. **Start again** opens a fresh attempt after a discard or cancellation. Plan and loop cards show their source goal.

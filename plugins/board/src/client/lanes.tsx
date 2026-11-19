@@ -43,7 +43,7 @@ export function cardsFor(snapshot: BoardSnapshot | undefined, running: Set<strin
       cards.push({
         id: entryId(entry), title: entryTitle(entry), entry, owner: agent.id, date: entry.created_at,
         lane: pending ? 'Needs you' : active ? 'Running' : 'Done',
-        status: [status, agent.role === 'leader' ? 'Leader' : agentName(agent, index), agent.role === 'leader' ? agent.model?.name : undefined, entry.loop_id].filter(Boolean).join(' · '),
+        status: [status, agent.role === 'leader' ? 'Leader' : agentName(agent, index), agent.role === 'leader' ? agent.model?.name : undefined, entry.loop_id, entry.goal?.id].filter(Boolean).join(' · '),
       })
     }
   }
@@ -54,7 +54,7 @@ export function cardsFor(snapshot: BoardSnapshot | undefined, running: Set<strin
     const needs = loop.question_id || ['awaiting_decision', 'needs_attention'].includes(loop.state) || (loop.state === 'kept' && !loop.merged && !loop.left)
     const states = { running: 'Running', checking: 'Final checks', paused: 'Stopped', needs_attention: 'Needs attention', awaiting_decision: 'Waiting for you', kept: loop.merged ? ('Merged into ' + loop.merged.into + (loop.merged.branch_deleted ? ' · branch removed' : '')) : loop.left ? 'Finished on ' + loop.branch : 'Finished, not merged', discarded: 'Discarded', cancelled: 'Cancelled' }
     cards.push({ id: loop.id, title: plan?.plan?.summary ?? loop.branch, loop, date: loop.merged?.time ?? plan?.created_at,
-      status: `${loop.branch} · ${done.size} of ${plan?.plan?.drafts.length ?? specs.length} specs done · ${states[loop.state]}`,
+      status: `${loop.branch} · ${done.size} of ${plan?.plan?.drafts.length ?? specs.length} specs done · ${states[loop.state]}${loop.goal ? ' · ' + loop.goal.id : ''}`,
       lane: needs ? 'Needs you' : ['running', 'checking', 'paused'].includes(loop.state) ? 'Running' : 'Done' })
   }
   const waiting = (snapshot.queue ?? []).filter(item => item.state === 'queued').sort((a,b) => a.queued_at - b.queued_at)
@@ -101,7 +101,15 @@ export function Lanes({ snapshot, running, session, conversation }: {
     if (element) element.scrollTop = restore.current
   }, [stack])
   const actions = (card: Card) => <DecisionButtons key={card.id} card={card} session={session} pending={snapshot?.pending?.find(item => item.item === card.id)} stopped={snapshot?.stop?.active}/>
-  if (selected) return <div ref={container}><CardDetail card={selected} cards={cards} session={session} open={open} back={back} conversation={conversation} actions={actions(selected)}/></div>
+  if (selected) {
+    const goal = selected.loop?.goal ?? selected.entry?.goal
+    return <div ref={container}>
+      <CardDetail card={selected} cards={cards} session={session} open={open} back={back} conversation={conversation} actions={<>
+        {goal && <p>From goal {goal.id}{goal.title && ': ' + goal.title}</p>}
+        {actions(selected)}
+      </>}/>
+    </div>
+  }
   if (!cards.length) return <p>No work yet.</p>
   return <div ref={container}>{lanes.map(lane => {
     const items = cards.filter(card => card.lane === lane)

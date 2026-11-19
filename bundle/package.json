@@ -20,6 +20,10 @@
       "types": "./lib/board/index.d.ts",
       "default": "./lib/board/index.js"
     },
+    "./roadmap": {
+      "types": "./lib/board/roadmap.d.ts",
+      "default": "./lib/board/roadmap.js"
+    },
     "./work": {
       "types": "./lib/board/tools.d.ts",
       "default": "./lib/board/tools.js"

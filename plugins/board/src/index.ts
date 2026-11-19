@@ -1,3 +1,4 @@
+import { roadmapHandler } from './roadmap.js'
 import { decisionHandler, pendingFor } from './decide.js'
 import { workDiff } from './diff.js'
 import type { Context } from '@deepseek-ai/cordis'
@@ -70,6 +71,7 @@ export function apply(ctx: Context, config: Config): void {
     },
   })
   ctx.inject(['webServer', 'connection'], scope => {
+    scope.effect(() => scope.webServer.register({ kind: 'exact', path: '/symphonai/roadmap', handler: roadmapHandler(ctx, request => scope.connection.requestRejection(request)) }))
     scope.effect(() => scope.webServer.register({ kind: 'exact', path: '/symphonai/decide', handler: decisionHandler(ctx, request => scope.connection.requestRejection(request)) }))
     scope.effect(() => scope.webServer.register({
       kind: 'exact', path: '/symphonai/models',

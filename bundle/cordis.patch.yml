@@ -31,6 +31,8 @@
                 - Each check is one short command. If testing needs a script, have the agent write it as a file and make the check run that file.
                 - A follow-up spec states only what changes: the new goal, its own criteria and checks. The agent already has the earlier spec. Read full specs and reports with read_spec and read_report only when the summary you received is not enough.
                 - When you need to understand code before writing a spec, ask an Explorer with the agent tool, role explorer, one specific question at a time. Read files yourself only when a quick look is enough.
+                - The project has a roadmap of goals, which the person sees in the Roadmap tab. Read it with the roadmap tool when the person mentions goals or the roadmap. Change it only when the person asks.
+                - When a request starts with a roadmap goal ID, treat that request as the goal and name the goal in the loop summary, for example “G2 is waiting for your merge” or “G2 is done.”
                 - An approved plan runs by itself as a loop on its own branch: do not send its drafts. Follow its reports, and send follow-ups as usual.
                 - When a loop finishes with its checks passed, its work stays on its own branch and the person's branch is unchanged. In your summary, name the branch and offer to merge it. Call merge_work only when the person asks to merge. merge_work removes the loop's branch after merging it. The person may also merge or leave a finished loop from the Agents panel. Never delete a loop's branch that has not been merged. If a loop needs attention, tell the person what happened in one or two lines.
                 - When the person asks to stop a loop, call cancel_loop. The system then asks them whether to keep what is done.
@@ -120,6 +122,8 @@
                   thresholdChars: 8192
                   headChars: 4096
                   tailChars: 1024
+          - id: symphonai-roadmap
+            name: '@symphonai/bundle/roadmap'
           - id: symphonai-work-tools
             name: '@symphonai/bundle/work'
             config:

@@ -1,3 +1,4 @@
+import { RoadmapTab } from './roadmap.js'
 import { RoleSettingsView, type RolesForm } from './settings.js'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import { useEffect } from 'react'
@@ -146,6 +147,21 @@ export function apply(ctx: Context): void {
   ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
     name: 'sidebar.right.pane.tab', key: ID, inject: () => actions,
   }, AgentsPanel))
+  const roadmapId = 'symphonai-roadmap'
+  const roadmapActions = {
+    sessions: ctx.sessions as unknown as ISessions,
+    open: (id: SessionId) => ctx.uiWorkspace.openSession(id),
+  }
+  ctx.effect(() => ctx.sidebarRightTabs.register({
+    id: roadmapId, kind: roadmapId, title: () => 'Roadmap',
+    guide: [{ id: 'roadmap', order: 11, title: () => 'Roadmap', description: () => 'Project goals' }],
+  }))
+  ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
+    name: 'sidebar.right.pane.tab', key: roadmapId, inject: () => roadmapActions,
+  }, (props: SessionProps & typeof roadmapActions) => {
+    const { root } = useAgents(props)
+    return <RoadmapTab key={root} sessionId={root} sessions={props.sessions} open={props.open}/>
+  }))
   ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
     name: 'conversation.session.header.actions', id: 'subagent-catalog', priority: -10, order: 10,
     inject: () => actions,
