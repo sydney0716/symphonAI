@@ -52,7 +52,7 @@ export function cardsFor(snapshot: BoardSnapshot | undefined, running: Set<strin
     const specs = entries.filter(entry => entry.loop_id === loop.id && entry.spec)
     const done = new Set(specs.filter(entry => entry.report?.outcome === 'completed' && entry.integration === 'done').map(entry => entry.draft_id ?? entry.spec_id?.split('F')[0]))
     const needs = loop.question_id || ['awaiting_decision', 'needs_attention'].includes(loop.state) || (loop.state === 'kept' && !loop.merged && !loop.left)
-    const states = { running: 'Running', checking: 'Final checks', paused: 'Stopped', needs_attention: 'Needs attention', awaiting_decision: 'Waiting for you', kept: loop.merged ? 'Merged into ' + loop.merged.into : loop.left ? 'Finished on ' + loop.branch : 'Finished, not merged', discarded: 'Discarded', cancelled: 'Cancelled' }
+    const states = { running: 'Running', checking: 'Final checks', paused: 'Stopped', needs_attention: 'Needs attention', awaiting_decision: 'Waiting for you', kept: loop.merged ? ('Merged into ' + loop.merged.into + (loop.merged.branch_deleted ? ' · branch removed' : '')) : loop.left ? 'Finished on ' + loop.branch : 'Finished, not merged', discarded: 'Discarded', cancelled: 'Cancelled' }
     cards.push({ id: loop.id, title: plan?.plan?.summary ?? loop.branch, loop, date: loop.merged?.time ?? plan?.created_at,
       status: `${loop.branch} · ${done.size} of ${plan?.plan?.drafts.length ?? specs.length} specs done · ${states[loop.state]}`,
       lane: needs ? 'Needs you' : ['running', 'checking', 'paused'].includes(loop.state) ? 'Running' : 'Done' })
