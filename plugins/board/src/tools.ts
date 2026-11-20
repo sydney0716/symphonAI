@@ -21,7 +21,7 @@ declare module '@deepseek-ai/dsh-llm/message' {
   interface MessageSourceMap { 'symphonai-report-nudge': { kind: 'symphonai-report-nudge' } }
 }
 export const name = 'symphonai-work-tools'
-export const inject = ['tools', 'symphonaiBoard', 'subagents', 'symphonaiRouting', 'agents', 'shell', 'workingDirectory', 'shellEnv']
+export const inject = ['tools', 'agentPresets', 'symphonaiBoard', 'subagents', 'symphonaiRouting', 'agents', 'shell', 'workingDirectory', 'shellEnv']
 export interface Config { role: 'leader' | 'implementer' | 'explorer' | 'reviewer' }
 const output = { schema: { type: 'json' as const }, render: (_args: unknown, value: unknown) => [{ type: 'text' as const, text: JSON.stringify(value) }] }
 const resultItems = (flag: 'met') => ({ type: 'object' as const, additionalProperties: false, properties: { number: { type: 'integer' as const, required: true as const, description: 'The 1-based number from the spec.' }, [flag]: { type: 'boolean' as const, required: true as const }, evidence: { type: 'string' as const, required: true as const, description: 'Concise evidence; use path:line for locations when useful.' } } })
@@ -180,7 +180,7 @@ export function apply(ctx: Context, config: Config): void {
       if(loopId){const state=before.loops?.find(loop=>loop.id===loopId)?.state;if(state!=='running'&&!(state==='paused'&&ctx.symphonaiBoard.stops.isHeld(root.id))&&!(state==='needs_attention'&&(forced?.resolving||queueItem?.entry.resolving)))throw new Error(`Loop ${loopId} is ${state??'unavailable'}; new deliveries are paused.`)}
       const entry: Entry = queueItem?.entry ?? { id: randomUUID(), batch_id: batch, loop_id: loopId, resolving: forced?.resolving, continuing: forced?.continuing, ...(spec ? { request: requestFor(root.agent, requestSource), request_source: requestSource, request_changed: !parent || (parent.request_source ?? parent.batch_id) !== requestSource, own_fields: parent ? Object.keys(args).filter(field => ['goal', 'description', 'edit', 'do_not_touch', 'context', 'contract', 'acceptance_criteria', 'checks', 'no_checks', 'cwd'].includes(field)) : undefined } : {}), ...(review ? { review: { ...review, round: 1, automatic: automaticBatch !== undefined } } : question ? { question } : { spec }) }
       const selection = !queued && isNew ? await ctx.symphonaiBoard.roles.select(role, root.agent, exec.signal) : undefined
-      const { label, specId, message: initialMessage, sharedPlan, queueText } = await ctx.symphonaiBoard.store.transact<{ label: string; specId: string; message: string; sharedPlan?: string; queueText?: string }>(root.id, current => {
+      const { label, specId, message: initialMessage, sharedPlan, queueText } = await ctx.symphonaiBoard.store.transact<{ label: string; specId: string; message: string; sharedPlan?: string; queueText?: string }>(root.id, async current => {
         if(ctx.symphonaiBoard.stops.isHeld(root.id))queued=true
         const agents = current.agents
         const ids = workAgents(current)
@@ -206,7 +206,7 @@ export function apply(ctx: Context, config: Config): void {
         const label = `${role === 'reviewer' ? 'Reviewer' : role === 'explorer' ? 'Explorer' : 'Implementer'} ${number}`
         const sharedEntry = sending?.planEntry ?? (parent?.draft_id ? agents.flatMap(agent => agent.entries).find(entry => entry.plan_id === parent.draft_id!.split('.')[0]) : undefined)
         const shared = sharedEntry?.plan?.shared ? { id: sharedEntry.plan_id!, text: sharedEntry.plan.shared, received: prior?.shared_plans?.includes(sharedEntry.plan_id!) === true } : undefined
-        const message = review ? reviewPrompt(savedEntry, agents) : question ? questionPrompt(question, specId, args.follows) : specMessage(savedEntry, !isNew, parent, shared, current.loops?.find(loop => loop.id === savedEntry.loop_id)?.phase)
+        const message = review ? reviewPrompt(savedEntry, agents) : question ? questionPrompt(question, specId, args.follows) : await specMessage(savedEntry, !isNew, parent, shared, current.loops?.find(loop => loop.id === savedEntry.loop_id)?.phase)
         const deliveredAgents = prior === undefined ? [...currentAgents, { id: childId, role, label, number, ...(selection?.model ? { model: selection.model } : {}), entries: [savedEntry] }]
           : currentAgents.map(agent => agent.id === childId ? { ...agent, entries: [...agent.entries, savedEntry] } : agent)
         return { data: { ...current, agents: deliveredAgents, queue: queueItem ? current.queue?.map(item => item.id === queueItem.id ? { ...item, state: 'delivered' as const, target_agent: childId } : item) : current.queue }, result: { label, specId, message, sharedPlan: shared?.id, queueText: undefined } }

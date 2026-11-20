@@ -1,3 +1,5 @@
+import { useRoadmap } from './roadmap.js'
+import type { RoadmapView } from '../roadmap.js'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { BoardSnapshot, WorkResponse, Entry, Loop, QueueItem } from '../work.js'
 import { agentName } from './presentation.js'
@@ -20,7 +22,13 @@ export type Card = {
 export const entryId = (entry: Entry) => entry.spec_id ?? entry.question_id ?? entry.review_id ?? entry.plan_id ?? entry.id
 export const entryTitle = (entry: Entry) => entry.plan?.summary ?? entry.planning?.goal ?? entry.spec?.description ?? entry.question?.question ?? (entry.review ? 'Review ' + entry.review.spec_ids.join(', ') : entry.follow_up ?? 'Work')
 
-export function cardsFor(snapshot: BoardSnapshot | undefined, running: Set<string>): Card[] {
+function phaseLabel(roadmap: RoadmapView | undefined, link: Entry['phase']) {
+  if (!link) return undefined
+  const phase = roadmap?.phases.find(phase => phase.key === link.key)
+  return phase ? `Phase ${phase.position}` : link.title
+}
+
+export function cardsFor(snapshot: BoardSnapshot | undefined, running: Set<string>, roadmap?: RoadmapView): Card[] {
   if (!snapshot) return []
   const cards: Card[] = []
   const entries = snapshot.agents.flatMap(agent => agent.entries)
@@ -43,7 +51,7 @@ export function cardsFor(snapshot: BoardSnapshot | undefined, running: Set<strin
       cards.push({
         id: entryId(entry), title: entryTitle(entry), entry, owner: agent.id, date: entry.created_at,
         lane: pending ? 'Needs you' : active ? 'Running' : 'Done',
-        status: [status, agent.role === 'leader' ? 'Leader' : agentName(agent, index), agent.role === 'leader' ? agent.model?.name : undefined, entry.loop_id, entry.phase && `Phase ${entry.phase.id}`].filter(Boolean).join(' · '),
+        status: [status, agent.role === 'leader' ? 'Leader' : agentName(agent, index), agent.role === 'leader' ? agent.model?.name : undefined, entry.loop_id, phaseLabel(roadmap, entry.phase)].filter(Boolean).join(' · '),
       })
     }
   }
@@ -54,7 +62,7 @@ export function cardsFor(snapshot: BoardSnapshot | undefined, running: Set<strin
     const needs = loop.question_id || ['awaiting_decision', 'needs_attention'].includes(loop.state) || (loop.state === 'kept' && !loop.merged && !loop.left)
     const states = { running: 'Running', checking: 'Final checks', paused: 'Stopped', needs_attention: 'Needs attention', awaiting_decision: 'Waiting for you', kept: loop.merged ? ('Merged into ' + loop.merged.into + (loop.merged.branch_deleted ? ' · branch removed' : '')) : loop.left ? 'Finished on ' + loop.branch : 'Finished, not merged', discarded: 'Discarded', cancelled: 'Cancelled' }
     cards.push({ id: loop.id, title: plan?.plan?.summary ?? loop.branch, loop, date: loop.merged?.time ?? plan?.created_at,
-      status: `${loop.branch} · ${done.size} of ${plan?.plan?.drafts.length ?? specs.length} specs done · ${states[loop.state]}${loop.phase ? ' · Phase ' + loop.phase.id : ''}`,
+      status: `${loop.branch} · ${done.size} of ${plan?.plan?.drafts.length ?? specs.length} specs done · ${states[loop.state]}${phaseLabel(roadmap, loop.phase) ? ' · ' + phaseLabel(roadmap, loop.phase) : ''}`,
       lane: needs ? 'Needs you' : ['running', 'checking', 'paused'].includes(loop.state) ? 'Running' : 'Done' })
   }
   const waiting = (snapshot.queue ?? []).filter(item => item.state === 'queued').sort((a,b) => a.queued_at - b.queued_at)
@@ -75,7 +83,9 @@ export function Lanes({ snapshot, running, session, conversation }: {
   const [stack, setStack] = useState<{ id: string; scroll: number }[]>([])
   const container = useRef<HTMLDivElement>(null)
   const restore = useRef(0)
-  const cards = cardsFor(snapshot, running)
+  const linked = snapshot?.loops?.some(loop => loop.phase) || snapshot?.agents.some(agent => agent.entries.some(entry => entry.phase))
+  const { view } = useRoadmap(session, Boolean(linked))
+  const cards = cardsFor(snapshot, running, view)
   const selected = cards.find(card => card.id === stack.at(-1)?.id)
   const panel = () => container.current?.closest('.symphonai-agents-panel')
   const open = (id: string) => {
@@ -105,7 +115,7 @@ export function Lanes({ snapshot, running, session, conversation }: {
     const phase = selected.loop?.phase ?? selected.entry?.phase
     return <div ref={container}>
       <CardDetail card={selected} cards={cards} session={session} open={open} back={back} conversation={conversation} actions={<>
-        {phase && <p>From Phase {phase.id}{phase.title && ': ' + phase.title}</p>}
+        {phase && <p>From {phaseLabel(view, phase)}{view?.phases.some(item => item.key === phase.key) && phase.title && ': ' + phase.title}</p>}
         {actions(selected)}
       </>}/>
     </div>

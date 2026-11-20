@@ -62,15 +62,18 @@ export type SystemCheck = z.infer<typeof systemCheckSchema>
 const systemReportSchema = reportSchema.extend({ checks: z.array(systemCheckSchema) }).transform(report => ({ ...report, outcome: report.criteria.some(value => !value.met) || report.checks.some(value => !value.passed) ? 'failed' as const : 'completed' as const }))
 const numberedReportSchema = claimedReportSchema.transform(report => ({ ...report, outcome: report.criteria.some(value => !value.met) || report.checks?.some(value => !value.passed) ? 'failed' as const : 'completed' as const }))
 const legacyReportSchema = z.object({ ...commonReport, outcome: z.enum(['completed', 'failed']).default('completed'), validation: text, acceptance_criteria: text })
-const phaseLinkSchema = z.object({ project: z.string(), id: z.number().int().positive(), title: z.string().optional(), gives: z.string().optional() })
+const phaseLinkSchema = z.object({ project: z.string(), key: z.number().int().positive(), title: z.string().optional(), gives: z.string().optional() })
 export type PhaseLink = z.infer<typeof phaseLinkSchema>
 
 function phaseRecord(input: unknown): unknown {
   if (!input || typeof input !== 'object') return input
-  const record = input as { phase?: unknown; goal?: { id?: unknown } }
+  const record = input as { phase?: { key?: unknown; id?: unknown }; goal?: { id?: unknown } }
+  if (record.phase && record.phase.key === undefined && typeof record.phase.id === 'number') {
+    return { ...record, phase: { ...record.phase, key: record.phase.id } }
+  }
   const legacyId = record.goal?.id
   if (record.phase !== undefined || typeof legacyId !== 'string' || !/^G[1-9]\d*$/u.test(legacyId)) return input
-  return { ...record, phase: { ...record.goal, id: Number(legacyId.slice(1)) } }
+  return { ...record, phase: { ...record.goal, key: Number(legacyId.slice(1)) } }
 }
 export const entrySchema = z.preprocess(phaseRecord, z.object({
   phase: phaseLinkSchema.optional(),

@@ -1,3 +1,4 @@
+import { resolvePhase } from './roadmap.js'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { WorkStore } from './store.js'
 import { prompt, reportText, questionPrompt, sortFindings, firstLine, type Entry, type WorkAgent, type Spec, type PhaseLink } from './work.js'
@@ -7,7 +8,7 @@ export function requestFor(agent: Agent, batch: string): string | undefined {
   return event?.type === 'user/message' ? event.data.content.filter(block => block.type === 'text').map(block => block.text).join('').slice(0, 500) : undefined
 }
 export const quoteRequest = (request: string) => `## Request\n> ${request.replace(/\n/g, '\n> ')}`
-export function specMessage(entry: Entry, reused: boolean, parent?: Entry, shared?: { id: string; text?: string; received: boolean }, phase?: PhaseLink): string {
+export async function specMessage(entry: Entry, reused: boolean, parent?: Entry, shared?: { id: string; text?: string; received: boolean }, phase?: PhaseLink): Promise<string> {
   const spec = entry.spec!
   let message: string
   if (parent) {
@@ -27,8 +28,10 @@ export function specMessage(entry: Entry, reused: boolean, parent?: Entry, share
   }
   if (shared?.text) message += shared.received ? `\nShared section ${shared.id} as before.` : `\n\n## Shared (${shared.id})\n${shared.text}`
   if (!phase) return message
-  const gives = phase.gives?.replace(/\s+/gu, ' ').trim()
-  return `Phase ${phase.id}${phase.title ? ' · ' + phase.title : ''}${gives ? ': ' + gives : ''}\n\n${message}`
+  const current = await resolvePhase(phase).catch(() => undefined)
+  if (!current) return message
+  const gives = current.gives.replace(/\s+/gu, ' ').trim()
+  return `Phase ${current.position} · ${current.title}${gives ? ': ' + gives : ''}\n\n${message}`
 }
 export function leanReport(id: string, report: NonNullable<Entry['report']>): string {
   let text = `${id} · ${report.outcome}\n${firstLine(report.summary, 600)}\nFiles: ${report.changed_files.join(', ') || 'none'}`

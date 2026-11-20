@@ -25,14 +25,14 @@ const metadata = {
 }
 const runSchema = z.object({ session: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/u), started_at: z.number(), abandoned: z.boolean().optional() })
 const phaseSchema = z.object({
-  id, title, gives: z.string().max(500), check: z.string().max(500), ...metadata,
+  key: id, title, gives: z.string().max(500), check: z.string().max(500), ...metadata,
   runs: z.array(runSchema).optional(),
 })
 const common = { project: z.string(), next: id }
 const roadmapSchema = z.object({
   version: z.literal(2), ...common, phases: z.array(phaseSchema).max(100),
-}).refine(data => new Set(data.phases.map(phase => phase.id)).size === data.phases.length &&
-  data.phases.every(phase => phase.id < data.next))
+}).refine(data => new Set(data.phases.map(phase => phase.key)).size === data.phases.length &&
+  data.phases.every(phase => phase.key < data.next))
 const legacySchema = z.object({
   version: z.literal(1), ...common,
   goals: z.array(z.object({
@@ -55,16 +55,16 @@ type Roadmap = z.infer<typeof roadmapSchema>
 type Phase = z.infer<typeof phaseSchema>
 type State = 'Planned' | 'Blocked' | 'Done' | 'Planning' | 'Needs you' | 'Running'
 type Progress = { state: State; note?: string; loop?: { id: string; branch: string } }
-export type RoadmapView = { project: string; phases: (Phase & Progress)[] }
+export type RoadmapView = { project: string; phases: (Phase & Progress & { position: number })[] }
 
 function currentWork(phase: Phase, snapshot?: BoardSnapshot) {
   const run = phase.runs?.at(-1)
   if (run?.abandoned) return {}
   const entries = snapshot?.agents.flatMap(agent => agent.entries) ?? []
-  const plans = entries.filter(entry => entry.plan && entry.phase?.id === phase.id &&
+  const plans = entries.filter(entry => entry.plan && entry.phase?.key === phase.key &&
     (!run || entry.created_at === undefined || entry.created_at >= run.started_at))
   const plan = plans.at(-1)?.plan
-  const loop = snapshot?.loops?.findLast(loop => loop.phase?.id === phase.id &&
+  const loop = snapshot?.loops?.findLast(loop => loop.phase?.key === phase.key &&
     (plans.some(entry => entry.plan_id === loop.plan_id) ||
       !entries.some(entry => entry.plan_id === loop.plan_id) && (phase.runs?.filter(attempt => attempt.session === run?.session).length ?? 0) <= 1))
   return { plan, loop }
@@ -97,25 +97,41 @@ export function phaseProgress(phase: Phase, snapshot?: BoardSnapshot): Progress 
 
 const projectId = (path: string) => createHash('sha256').update(path).digest('hex').slice(0,32)
 
-export async function planningPhase(ctx: Context, session: string) {
-  const { phase } = await ctx.symphonaiBoard.store.read(session)
-  if (!phase) return undefined
-  const view = await roadmap(ctx,session,{action:'list'})
-  const current = view.phases.find(item => item.id === phase.id)
-  if (projectId(view.project) !== phase.project || current?.state !== 'Planning' || current.runs?.at(-1)?.session !== session) return undefined
-  return { ...phase, title: current.title, gives: current.gives }
+function roadmapFile(project: string) {
+  if (!/^[a-f0-9]{32}$/u.test(project)) throw new Error('Invalid roadmap project key.')
+  return join(dshHomePath('symphonai','roadmaps'),project + '.json')
 }
 
-export async function phaseFinishNotice(ctx: Context, session: string, branch: string, link: NonNullable<BoardSnapshot['phase']>) {
-  const view = await roadmap(ctx,session,{action:'list'})
-  if (projectId(view.project) !== link.project) return ''
-  const index = view.phases.findIndex(phase => phase.id === link.id)
+async function linkedRoadmap(project: string) {
+  const data = await load(roadmapFile(project))
+  if (projectId(data.project) !== project) throw new Error('The roadmap could not be loaded.')
+  return data
+}
+
+export async function resolvePhase(link: NonNullable<BoardSnapshot['phase']>) {
+  const data = await linkedRoadmap(link.project)
+  const index = data.phases.findIndex(item => item.key === link.key)
+  const phase = data.phases[index]
+  return phase && { ...phase, position: index + 1 }
+}
+
+export async function planningPhase(ctx: Context, session: string) {
+  const snapshot = await ctx.symphonaiBoard.store.read(session)
+  if (!snapshot.phase) return undefined
+  const current = await resolvePhase(snapshot.phase).catch(() => undefined)
+  if (!current || current.runs?.at(-1)?.session !== session || phaseProgress(current,snapshot).state !== 'Planning') return undefined
+  return { ...snapshot.phase, title: current.title, gives: current.gives }
+}
+
+export async function phaseFinishNotice(_ctx: Context, _session: string, branch: string, link: NonNullable<BoardSnapshot['phase']>) {
+  const data = await linkedRoadmap(link.project)
+  const index = data.phases.findIndex(phase => phase.key === link.key)
   if (index < 0) return ''
-  const phase = view.phases[index]
-  const next = view.phases[index + 1]
-  const ending = next ? `The next phase is Phase ${next.id} (${next.title}). Do not start it until the person says so.` : 'This was the last phase on the roadmap.'
+  const phase = data.phases[index]
+  const next = data.phases[index + 1]
+  const ending = next ? `The next phase is Phase ${index + 2} (${next.title}). Do not start it until the person says so.` : 'This was the last phase on the roadmap.'
   const checkText = phase.check ? `, and to run its check: ${phase.check}` : ''
-  return ` This was Phase ${phase.id} (${phase.title}). Tell the person it is finished on ${branch}, to merge it${checkText}. ${ending}`
+  return ` This was Phase ${index + 1} (${phase.title}). Tell the person it is finished on ${branch}, to merge it${checkText}. ${ending}`
 }
 
 async function projectFor(ctx: Context, session: string) {
@@ -133,20 +149,20 @@ async function serial<T>(key: string, run: () => Promise<T>) {
   finally { if (tails.get(key) === job) tails.delete(key) }
 }
 
-async function load(file: string, project: string): Promise<Roadmap> {
+async function load(file: string, project?: string): Promise<Roadmap> {
   try {
     const raw = JSON.parse(await readFile(file,'utf8'))
     const legacy = raw?.version === 1 ? legacySchema.parse(raw) : undefined
     const data = roadmapSchema.parse(legacy ? {
       version: 2, project: legacy.project, next: legacy.next,
       phases: legacy.goals.map(({ id, title, description, tries, ...rest }) => ({
-        ...rest, id: Number(id.slice(1)), title: title.slice(0,80), gives: description?.slice(0,500) ?? '', check: '', runs: tries,
+        ...rest, key: Number(id.slice(1)), title: title.slice(0,80), gives: description?.slice(0,500) ?? '', check: '', runs: tries,
       })),
-    } : raw)
-    if (data.project !== project) throw new Error('Project mismatch.')
+    } : { ...raw, phases: Array.isArray(raw?.phases) ? raw.phases.map((phase: Phase & {id?: number}) => ({ ...phase, key:phase.key ?? phase.id })) : raw?.phases })
+    if (project !== undefined && data.project !== project) throw new Error('Project mismatch.')
     return data
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { version: 2, project, next: 1, phases: [] }
+    if (project !== undefined && (error as NodeJS.ErrnoException).code === 'ENOENT') return { version: 2, project, next: 1, phases: [] }
     throw new Error('The roadmap could not be loaded.')
   }
 }
@@ -157,12 +173,12 @@ function edit(data: Roadmap, action: Exclude<Action, {action:'start'}>, now: num
     if (data.next >= Number.MAX_SAFE_INTEGER) throw new Error('The roadmap has no remaining phase IDs.')
     if (data.phases.length >= 100) throw new Error('A roadmap can have at most 100 phases.')
     data.phases.splice((action.position ?? data.phases.length + 1) - 1, 0, {
-      id: data.next++, title: action.title, gives: action.gives, check: action.check, created_at: now, updated_at: now,
+      key: data.next++, title: action.title, gives: action.gives, check: action.check, created_at: now, updated_at: now,
     })
     return
   }
-  const index = data.phases.findIndex(phase => phase.id === action.phase)
-  if (index < 0) throw new Error(`No Phase ${action.phase} in this project's roadmap.`)
+  const index = action.phase - 1
+  if (!data.phases[index]) throw new Error(`No Phase ${action.phase} in this project's roadmap.`)
   const phase = data.phases[index]
   if (action.action === 'remove') {
     data.phases.splice(index,1)
@@ -200,15 +216,15 @@ export async function roadmap(ctx: Context, session: string, action: Action, lea
     }
     const progressFor = async (phase: Phase) => phaseProgress(phase, await snapshotFor(phase))
     if (action.action === 'remove') {
-      const phase = data.phases.find(item => item.id === action.phase)
+      const phase = data.phases[action.phase - 1]
       if (phase) {
         const { loop } = currentWork(phase, await snapshotFor(phase))
-        if (loop && unfinishedLoop(loop)) throw new Error(`Phase ${phase.id} has work in progress on ${loop.branch}. Stop or finish it first.`)
+        if (loop && unfinishedLoop(loop)) throw new Error(`Phase ${action.phase} has work in progress on ${loop.branch}. Stop or finish it first.`)
       }
     }
     let mode: PlanMode | undefined
     if (action.action === 'start') {
-      const phase = data.phases.find(phase => phase.id === action.phase)
+      const phase = data.phases[action.phase - 1]
       if (!phase) throw new Error(`No Phase ${action.phase} in this project's roadmap.`)
       const abandoned: Phase[] = []
       for (const other of data.phases) {
@@ -217,11 +233,11 @@ export async function roadmap(ctx: Context, session: string, action: Action, lea
         const { plan, loop } = currentWork(other, snapshot)
         const unfinished = loop ? unfinishedLoop(loop) : Boolean(plan && (!plan.decision || plan.decision.state === 'approved'))
         if (other === phase && (unfinished || progress.state === 'Done' || progress.state === 'Blocked')) {
-          throw new Error(`Phase ${phase.id} is ${progress.state}.`)
+          throw new Error(`Phase ${action.phase} is ${progress.state}.`)
         }
         if (other !== phase && unfinished) {
           const state = phaseProgress({ ...other, done: undefined, blocked: undefined }, snapshot).state
-          throw new Error(`Phase ${other.id} is not finished: ${state}. Finish it first.`)
+          throw new Error(`Phase ${data.phases.indexOf(other) + 1} is not finished: ${state}. Finish it first.`)
         }
         if (progress.state === 'Planning' && !unfinished) abandoned.push(other)
       }
@@ -230,7 +246,7 @@ export async function roadmap(ctx: Context, session: string, action: Action, lea
       if (!mode) throw new Error('Plan mode is unavailable.')
       await store.transact(session,current => {
         if (current.loops?.some(loop => ['running','checking','paused'].includes(loop.state))) throw new Error('This conversation already has a running loop.')
-        return { data: { ...current, phase: {project:project.id,id:phase.id,title:phase.title,gives:phase.gives} }, result: undefined }
+        return { data: { ...current, phase: {project:project.id,key:phase.key,title:phase.title,gives:phase.gives} }, result: undefined }
       })
       for (const item of abandoned) {
         item.runs!.at(-1)!.abandoned = true
@@ -242,14 +258,14 @@ export async function roadmap(ctx: Context, session: string, action: Action, lea
       edit(data, action, now)
     }
     let dirty = action.action !== 'list'
-    const phases = await Promise.all(data.phases.map(async phase => {
+    const phases = await Promise.all(data.phases.map(async (phase, index) => {
       const progress = await progressFor(phase)
       if (!phase.done && progress.state === 'Done') {
         phase.done = { time: now, note: progress.note }
         phase.updated_at = now
         dirty = true
       }
-      return { ...phase, ...progress }
+      return { ...phase, ...progress, position: index + 1 }
     }))
     if (dirty) {
       const valid = roadmapSchema.parse(data)
@@ -296,7 +312,7 @@ export const inject = ['tools','agentPresets','sessionQuery','symphonaiBoard']
 export function apply(ctx: Context) {
   ctx.tools.register(defineTool({
     name:'roadmap',
-    description:"Read or change this project's roadmap of phases. Change it only after the person agrees. Start a phase only when the person asks.",
+    description:"Read or change this project's roadmap of phases. Change it only after the person agrees. Start a phase only when the person asks. Phase numbers are positions and change when phases are moved or removed.",
     parameters:{
       action:{type:'string',enum:['list','add','update','move','remove','start']},
       phase:{type:'integer'},title:{type:'string'},gives:{type:'string'},check:{type:'string'},position:{type:'integer'},
@@ -310,10 +326,10 @@ export function apply(ctx: Context) {
         const action = actionSchema.parse({ ...args,action:args.action ?? 'list' })
         const view = await roadmap(ctx,exec.agent.id,action,exec.agent)
         if (action.action === 'start') {
-          const phase = view.phases.find(phase => phase.id === action.phase)!
-          return `Phase ${phase.id} started in plan mode. Plan it now: read the code, ask the person the big choices, then call propose_plan with this phase's specs only. The phase gives: ${phase.gives}. Its check: ${phase.check}.`
+          const phase = view.phases[action.phase - 1]
+          return `Phase ${phase.position} started in plan mode. Plan it now: read the code, ask the person the big choices, then call propose_plan with this phase's specs only. The phase gives: ${phase.gives}. Its check: ${phase.check}.`
         }
-        return view.phases.map(phase => `Phase ${phase.id} · ${phase.state} · ${phase.title}\n  Gives: ${phase.gives}\n  Check: ${phase.check}`).join('\n\n')
+        return view.phases.map(phase => `Phase ${phase.position} · ${phase.state} · ${phase.title}\n  Gives: ${phase.gives}\n  Check: ${phase.check}`).join('\n\n')
       } catch (error) {
         const guidance = args.action === 'start' ? ' Tell the person why; do not start this work another way.' : ''
         throw new Error(messageOf(error) + guidance)
