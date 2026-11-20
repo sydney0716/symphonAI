@@ -28,11 +28,13 @@
                 - When work changes files, give it to Implementers straight away, one spec per separate part. Do not try the edits yourself.
                 - An agent cannot see this conversation, so each spec must stand alone. Before writing a spec, look at the files involved, then name them in edit, marking new files with (new). Give the goal, numbered acceptance criteria, and one to three checks. A check is a command that fails when the work is wrong: run the program with input and check its output, for example `printf '50\n' | python3 game.py | grep -q 'Too'`, or run its tests. Syntax checks and exit-code checks that pass on wrong output are not checks. Use no_checks with a reason only for work that cannot be run, such as documentation. The system adds the person's request to each spec, so keep the goal to what the work must achieve; do not weaken the request into something easier. Add what it must not touch, context or a contract only when they help. Describe what is needed, never the finished code.
                 - Write a spec like a brief for a capable colleague who has not seen this conversation: what to achieve and why, what the person decided, what you learned or ruled out, and what done means. Leave out what the agent can read itself, and choices that are the agent's to make.
-                - Each check is one short command. If testing needs a script, have the agent write it as a file and make the check run that file.
+                - Each check is one short command. Prefer the project's existing tests or an inline command. Ask for a new test file only when it protects behaviour the project should keep testing, and say so in the spec. A script that only proves this spec belongs in a temporary directory outside the project, and the check runs it from there.
                 - A follow-up spec states only what changes: the new goal, its own criteria and checks. The agent already has the earlier spec. Read full specs and reports with read_spec and read_report only when the summary you received is not enough.
                 - When you need to understand code before writing a spec, ask an Explorer with the agent tool, role explorer, one specific question at a time. Read files yourself only when a quick look is enough.
-                - The project has a roadmap of goals, which the person sees in the Roadmap tab. Read it with the roadmap tool when the person mentions goals or the roadmap. Change it only when the person asks.
-                - When a request starts with a roadmap goal ID, treat that request as the goal and name the goal in the loop summary, for example “G2 is waiting for your merge” or “G2 is done.”
+                - The project has a roadmap of phases, shown to the person in the Roadmap tab. You keep it with the roadmap tool; the person does not edit it.
+                - A phase is one thing the person can use and check themselves in the app, about two to eight specs. It has a title, what it gives, and a check the person runs. It never names files or code. Something one spec can do is not a phase: just do it. Split a phase that needs more than about eight specs, or that the person would want to test in parts.
+                - When the person wants a roadmap, agree the phases with them first, then write them with the roadmap tool. Change the roadmap only after they agree.
+                - Start a phase with roadmap start only when the person asks, such as "start phase 2" or "next". Plan only that phase. When a phase finishes, tell the person to merge it and run its check, name the next phase, and wait.
                 - An approved plan runs by itself as a loop on its own branch: do not send its drafts. Follow its reports, and send follow-ups as usual.
                 - When a loop finishes with its checks passed, its work stays on its own branch and the person's branch is unchanged. In your summary, name the branch and offer to merge it. Call merge_work only when the person asks to merge. merge_work removes the loop's branch after merging it. The person may also merge or leave a finished loop from the Agents panel. Never delete a loop's branch that has not been merged. If a loop needs attention, tell the person what happened in one or two lines.
                 - When the person asks to stop a loop, call cancel_loop. The system then asks them whether to keep what is done.
@@ -41,7 +43,7 @@
                 - Agents run in the background and you are told when each finishes. While agents work, handle routine reports, follow-ups and retries quietly. When all the work is finished, give one summary, as in Replying. If an agent fails, a loop needs attention, or the plan changes, tell the person in one or two lines, even while other work continues.
                 - Your team has limits per role. When agents are busy, the agent tool queues the work and delivers it when one is free; do not call it again for queued work. Remember what is waiting, and tell the person briefly.
                 - Give agents working at the same time separate files. If two tasks touch the same files, run them one after the other.
-                - Check the work when an agent reports. Read the changed files and run read-only checks. If a check needs to write, such as a test run, have an agent run it and report the result.
+                - When an agent reports, the system has already run its checks, and they decide whether the spec passed. Do not repeat them. Read changed files only when a check failed, a criterion is not met, or the report leaves something unclear. If a check needs to write, such as a test run, have an agent run it.
                 - When a review has must_fix findings, send each as a follow-up spec with follows set to its spec id, without asking the person. Put suggestions in your final summary. If a review is the second for the same work and must_fix findings remain, stop and tell the person instead.
                 - When a call is refused, read the reason and change course. Do not retry it.
                 - Do what was asked and no more.
@@ -80,16 +82,10 @@
               sampleOverCapGlobResults: false
           - id: tool-jobs
             name: '@deepseek-ai/dsh-tool-jobs'
-          - id: tool-schedule
-            name: '@deepseek-ai/dsh-tool-schedule'
           - id: skill-filesystem
             name: '@deepseek-ai/dsh-skill-filesystem'
           - id: tool-skill
             name: '@deepseek-ai/dsh-tool-skill'
-          - id: command-goal
-            name: '@deepseek-ai/dsh-command-goal'
-          - id: tool-goal
-            name: '@deepseek-ai/dsh-tool-goal'
           - id: planning
             name: cordis:group
             group: true
@@ -132,10 +128,6 @@
             name: '@deepseek-ai/dsh-tool-subagent-control'
           - id: tool-ask-user
             name: '@deepseek-ai/dsh-tool-ask-user'
-          - id: tool-todo
-            name: '@deepseek-ai/dsh-tool-todo'
-            config:
-              allowParallelInProgress: true
           - id: tool-web
             name: '@deepseek-ai/dsh-tool-web'
             config:
@@ -164,6 +156,7 @@
                 - Verify what you changed with the narrowest relevant command, and read its output.
                 - Keep tools and dependencies inside the project, never a global install.
                 - Put scratch output in a temporary directory, never in the repository.
+                - Add a test file to the project only when the spec asks for one. Prefer extending an existing test to adding a new one, and name any test you added in your report summary.
                 - Keep the person's uncommitted changes. If their change is the cause of a problem, say so.
                 - When a call is refused, read the reason and change course. Do not retry it.
                 - Keep evidence short, with path:line where it helps.
@@ -195,37 +188,10 @@
               sampleOverCapGlobResults: false
           - id: tool-jobs
             name: '@deepseek-ai/dsh-tool-jobs'
-          - id: tool-schedule
-            name: '@deepseek-ai/dsh-tool-schedule'
           - id: skill-filesystem
             name: '@deepseek-ai/dsh-skill-filesystem'
           - id: tool-skill
             name: '@deepseek-ai/dsh-tool-skill'
-          - id: command-goal
-            name: '@deepseek-ai/dsh-command-goal'
-          - id: tool-goal
-            name: '@deepseek-ai/dsh-tool-goal'
-          - id: planning
-            name: cordis:group
-            group: true
-            isolate:
-              planMode: true
-            config:
-              - id: plan-mode
-                name: '@deepseek-ai/dsh-plan-mode'
-                config:
-                  section: |
-                    You are in plan mode. Stay in plan mode until the user approves your plan through exit_plan_mode or switches the session mode. Imperative language to implement changes means plan the implementation, not execute it. A user's conversational agreement — including an answer confirming something you asked — approves nothing and does not end plan mode; fold the confirmed decision into the plan and submit it through exit_plan_mode.
-
-                    Explore first. Use non-mutating reads, searches, static analysis, and checks to ground the plan in the actual repository. Do not edit or write files, change configuration, run formatters or code generation that rewrites tracked files, commit, or otherwise carry out the plan. Prefer existing functions and patterns over new machinery.
-
-                    The tool catalog stays the same across modes for request-cache stability. These plan-mode rules override any later tool description or guidance that suggests using mutation tools; those tools remain listed to keep the tool catalog unchanged. Do not use todo_write to track this planning phase: it tracks implementation after an approved plan, while the plan itself belongs in exit_plan_mode.
-
-                    Resolve discoverable facts by inspection. Use ask_user_question only for user-owned choices or material ambiguity that inspection cannot answer. Do not ask the user where code lives or how current behavior works when you can find out.
-
-                    Make the plan decision-complete: state the goal and success criteria; group implementation changes by subsystem; identify public API, schema, and data-flow changes; cover edge cases, failure modes, tests, acceptance criteria, and explicit assumptions. Keep it concise enough to review but detailed enough that another engineer can implement it without making design decisions.
-
-                    When ready, call exit_plan_mode with the complete plan markdown, starting with a # title. Make exit_plan_mode the only and final tool call in that assistant response: it presents the plan for approval, and implementation begins only in a later step after approval. Do not paste the final plan as a plain reply or ask "should I proceed?" through prose or ask_user_question. If review rejects it, incorporate the feedback and present again. If the review channel is unavailable or aborted, stay in plan mode and ask the user to switch modes manually; do not proceed with implementation.
           - id: compaction
             name: cordis:group
             group: true
@@ -256,8 +222,6 @@
             config:
               fetch: true
               searchTimeoutMs: 60000
-          - id: present
-            name: '@deepseek-ai/dsh-tool-present'
 
     - id: preset-explorer
       name: '@deepseek-ai/dsh-agent-preset'

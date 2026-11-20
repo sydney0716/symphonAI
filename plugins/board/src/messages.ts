@@ -1,13 +1,13 @@
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { WorkStore } from './store.js'
-import { prompt, reportText, questionPrompt, sortFindings, firstLine, type Entry, type WorkAgent, type Spec } from './work.js'
+import { prompt, reportText, questionPrompt, sortFindings, firstLine, type Entry, type WorkAgent, type Spec, type PhaseLink } from './work.js'
 
 export function requestFor(agent: Agent, batch: string): string | undefined {
   const event = agent.session.snapshotEvents().findLast(event => event.type === 'user/message' && event.data.id === batch && event.data.source.kind === 'user')
   return event?.type === 'user/message' ? event.data.content.filter(block => block.type === 'text').map(block => block.text).join('').slice(0, 500) : undefined
 }
 export const quoteRequest = (request: string) => `## Request\n> ${request.replace(/\n/g, '\n> ')}`
-export function specMessage(entry: Entry, reused: boolean, parent?: Entry, shared?: { id: string; text?: string; received: boolean }): string {
+export function specMessage(entry: Entry, reused: boolean, parent?: Entry, shared?: { id: string; text?: string; received: boolean }, phase?: PhaseLink): string {
   const spec = entry.spec!
   let message: string
   if (parent) {
@@ -26,7 +26,9 @@ export function specMessage(entry: Entry, reused: boolean, parent?: Entry, share
     message = `${entry.request === undefined ? '' : quoteRequest(entry.request) + '\n\n'}${prompt(spec, entry.spec_id!, reused)}`
   }
   if (shared?.text) message += shared.received ? `\nShared section ${shared.id} as before.` : `\n\n## Shared (${shared.id})\n${shared.text}`
-  return message
+  if (!phase) return message
+  const gives = phase.gives?.replace(/\s+/gu, ' ').trim()
+  return `Phase ${phase.id}${phase.title ? ' · ' + phase.title : ''}${gives ? ': ' + gives : ''}\n\n${message}`
 }
 export function leanReport(id: string, report: NonNullable<Entry['report']>): string {
   let text = `${id} · ${report.outcome}\n${firstLine(report.summary, 600)}\nFiles: ${report.changed_files.join(', ') || 'none'}`

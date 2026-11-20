@@ -206,7 +206,7 @@ export function apply(ctx: Context, config: Config): void {
         const label = `${role === 'reviewer' ? 'Reviewer' : role === 'explorer' ? 'Explorer' : 'Implementer'} ${number}`
         const sharedEntry = sending?.planEntry ?? (parent?.draft_id ? agents.flatMap(agent => agent.entries).find(entry => entry.plan_id === parent.draft_id!.split('.')[0]) : undefined)
         const shared = sharedEntry?.plan?.shared ? { id: sharedEntry.plan_id!, text: sharedEntry.plan.shared, received: prior?.shared_plans?.includes(sharedEntry.plan_id!) === true } : undefined
-        const message = review ? reviewPrompt(savedEntry, agents) : question ? questionPrompt(question, specId, args.follows) : specMessage(savedEntry, !isNew, parent, shared)
+        const message = review ? reviewPrompt(savedEntry, agents) : question ? questionPrompt(question, specId, args.follows) : specMessage(savedEntry, !isNew, parent, shared, current.loops?.find(loop => loop.id === savedEntry.loop_id)?.phase)
         const deliveredAgents = prior === undefined ? [...currentAgents, { id: childId, role, label, number, ...(selection?.model ? { model: selection.model } : {}), entries: [savedEntry] }]
           : currentAgents.map(agent => agent.id === childId ? { ...agent, entries: [...agent.entries, savedEntry] } : agent)
         return { data: { ...current, agents: deliveredAgents, queue: queueItem ? current.queue?.map(item => item.id === queueItem.id ? { ...item, state: 'delivered' as const, target_agent: childId } : item) : current.queue }, result: { label, specId, message, sharedPlan: shared?.id, queueText: undefined } }

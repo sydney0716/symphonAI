@@ -149,18 +149,17 @@ export function apply(ctx: Context): void {
   }, AgentsPanel))
   const roadmapId = 'symphonai-roadmap'
   const roadmapActions = {
-    sessions: ctx.sessions as unknown as ISessions,
     open: (id: SessionId) => ctx.uiWorkspace.openSession(id),
   }
   ctx.effect(() => ctx.sidebarRightTabs.register({
     id: roadmapId, kind: roadmapId, title: () => 'Roadmap',
-    guide: [{ id: 'roadmap', order: 11, title: () => 'Roadmap', description: () => 'Project goals' }],
+    guide: [{ id: 'roadmap', order: 11, title: () => 'Roadmap', description: () => 'Project phases' }],
   }))
   ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
     name: 'sidebar.right.pane.tab', key: roadmapId, inject: () => roadmapActions,
   }, (props: SessionProps & typeof roadmapActions) => {
     const { root } = useAgents(props)
-    return <RoadmapTab key={root} sessionId={root} sessions={props.sessions} open={props.open}/>
+    return <RoadmapTab key={root} sessionId={root} open={props.open}/>
   }))
   ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
     name: 'conversation.session.header.actions', id: 'subagent-catalog', priority: -10, order: 10,

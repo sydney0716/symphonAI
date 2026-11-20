@@ -1,3 +1,4 @@
+import { planningPhase } from './roadmap.js'
 import { askWithPanel } from './decide.js'
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
@@ -54,9 +55,9 @@ export function registerProposals(ctx: Context): void {
         if (!questions) throw new Error('The question service is unavailable, so the plan cannot be shown. Try again later.')
         validateSizes(args)
         const plan = planInputSchema.parse(args), store = ctx.symphonaiBoard.store
-        const { goal } = await store.read(leader.id)
+        const phase = await planningPhase(ctx, leader.id)
         const entry = await store.mutate(leader.id, agents => {
-          const entry: Entry = { goal, id: randomUUID(), plan_id: nextPlanId(agents), planning: { goal: plan.summary }, batch_id: batchFor(leader), plan }
+          const entry: Entry = { phase, id: randomUUID(), plan_id: nextPlanId(agents), planning: { goal: plan.summary }, batch_id: batchFor(leader), plan }
           const owner = agents.find(agent => agent.id === leader.id)
           return { agents: owner ? agents.map(agent => agent.id === leader.id ? { ...agent, entries: [...agent.entries, entry] } : agent) : [...agents, { id: leader.id, role: 'leader' as const, label: 'Leader', entries: [entry] }], result: entry }
         })

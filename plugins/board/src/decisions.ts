@@ -1,3 +1,4 @@
+import { phaseFinishNotice } from './roadmap.js'
 import { askWithPanel } from './decide.js'
 import {randomUUID} from 'node:crypto'
 import type {Context} from '@deepseek-ai/cordis'
@@ -58,7 +59,9 @@ export function createDecisions(ctx:Context,store:WorkStore){
   await update(leader.id,loop.id,value=>({...value,state:value.cancel_requested?'cancelled':decision==='Keep'?'kept':'discarded',decision,decision_pending:false,question_id:undefined}))
   await store.mutate(leader.id,agents=>({agents:agents.map(agent=>({...agent,entries:agent.entries.map(entry=>entry.loop_id===loop.id&&entry.worktree?{...entry,worktree_removed:true}:entry)})),result:undefined}))
   if(decision==='Keep'&&!loop.cancel_requested&&(loop.final_checks??[]).every(check=>check.passed)){
-   notify(leader,`${loop.id} finished on ${loop.branch}: ${commits} commits, final checks ${loop.final_checks?.filter(check=>check.passed).length??0}/${loop.final_checks?.length??0} passed. The work is on that branch; the person's own branch is unchanged. Offer to merge it with merge_work when they ask.`)
+   const phaseNotice = loop.phase ? await phaseFinishNotice(ctx, leader.id, loop.branch, loop.phase).catch(() => '') : ''
+
+   notify(leader,`${loop.id} finished on ${loop.branch}: ${commits} commits, final checks ${loop.final_checks?.filter(check=>check.passed).length??0}/${loop.final_checks?.length??0} passed. The work is on that branch; the person's own branch is unchanged. Offer to merge it with merge_work when they ask.${phaseNotice}`)
   }else{
   notify(leader,`${loop.id} ${loop.cancel_requested?'cancelled, ':''}${decision==='Keep'?'kept on '+loop.branch:'discarded'}: ${commits} commits, final checks ${loop.final_checks?.filter(check=>check.passed).length??0}/${loop.final_checks?.length??0} passed.`)
   }

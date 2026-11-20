@@ -42,7 +42,7 @@ export function createLoops(ctx:Context,store:WorkStore){
     if(stopped())return
     if(!loop){
      const snapshot=await store.read(leader.id),id=`L${1+Math.max(0,...(snapshot.loops??[]).map(loop=>Number(loop.id.slice(1))))}`,branch=await branchName(assessment.info!.repo,planEntry.plan!.summary),path=await uniquePath(assessment.info!.repo,id),original_batch=planEntry.batch_id??`initial:${leader.id}`
-     loop={id,goal:planEntry.goal,plan_id:planEntry.plan_id!,repo:assessment.info!.repo,base:assessment.info!.base,branch,integration_path:path,batch_id:`${original_batch}/${id}`,original_batch,state:'running',creation_pending:true,initial_queued:false}
+     loop={id,phase:planEntry.phase,plan_id:planEntry.plan_id!,repo:assessment.info!.repo,base:assessment.info!.base,branch,integration_path:path,batch_id:`${original_batch}/${id}`,original_batch,state:'running',creation_pending:true,initial_queued:false}
      await store.transact(leader.id,current=>({data:{...current,loops:[...current.loops??[],stopped()?{...loop!,state:'paused' as const,paused_from:'running' as const}:loop!]},result:undefined}))
     }
     if(loop.creation_pending){

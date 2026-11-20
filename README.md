@@ -198,6 +198,6 @@ Stopping the Leader now stops the conversation's agents, holds queued work and p
 
 ## Roadmap
 
-The **Roadmap** tab shares an ordered list of goals across conversations in the same project folder. The roadmap lives under DSH_HOME. Use the tab to edit, reorder, block, complete, or remove goals. The Leader can list or update the same goals with the roadmap tool when asked.
+The **Roadmap** tab shows a project's agreed phases, their progress, and what to check in the app. The Leader keeps the roadmap under DSH_HOME using the roadmap tool.
 
-**Start** opens a new Leader conversation and submits the goal through /plan. The roadmap follows the latest attempt from planning through merge or leave on branch. **Start again** opens a fresh attempt after a discard or cancellation. Plan and loop cards show their source goal.
+Ask the Leader to start a phase. It enters plan mode in the current conversation and proposes the specs for that phase. After the loop finishes, the Leader names the next phase and waits for you to start it.
