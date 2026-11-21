@@ -201,3 +201,35 @@ Stopping the Leader now stops the conversation's agents, holds queued work and p
 The **Roadmap** tab shows a project's agreed phases, their progress, and what to check in the app. The Leader keeps the roadmap under DSH_HOME using the roadmap tool.
 
 Ask the Leader to start a phase. It enters plan mode in the current conversation and proposes the specs for that phase. After the loop finishes, the Leader names the next phase and waits for you to start it.
+
+### Usage and estimated cost
+
+The Agents board reads token counts from durable Harness session logs. The
+authenticated `GET /symphonai/usage?session=<leader-id>` route groups them by
+work item, loop, role and model. Steps without recorded usage are counted as
+unknown. Estimates use USD per million tokens for input, output, cache reads
+and cache writes. Enter overrides under **Settings → Prices**. Harness
+0.2.2-rc.3 does not expose token prices through its model listing, so estimates
+on this version depend on overrides for the token categories used.
+
+The Agents panel shows recorded tokens and estimated cost on work cards and in
+loop details. The bundle also mounts Harness's experimental **Statistics**
+conversation tab for per-turn and per-step usage and timing. The Desktop
+0.2.2-rc.3 runtime already ships this package. Recheck the package-root row
+and client load when upgrading Harness.
+
+### Anthropic billing
+
+Under **Agents → Settings → Anthropic billing**, save an Anthropic Admin API
+key and optionally an API key ID (`apikey_…`). Give Harness a dedicated
+Anthropic API key to scope billing to its requests. With no ID, Billing shows
+the whole organization. The admin key stays in Harness's credential store.
+Use **Remove** in Settings to delete it.
+
+The Agents **Billing** section compares up to 31 completed UTC days of
+Anthropic token usage and costs with estimates from local Anthropic-route
+session logs. It marks differences above 10% for days covered by both
+analytics reports. Dollar estimates use the rates in Settings. The latest
+successful report is saved under `$DSH_HOME/symphonai/billing/anthropic.json`.
+Opening the panel checks at most hourly. **Refresh** requests the latest
+analytics on demand.

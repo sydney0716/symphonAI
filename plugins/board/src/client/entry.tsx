@@ -3,7 +3,6 @@ import type { Entry } from '../work.js'
 export function WorkEntry(props: { entry: Entry; waiting: boolean }) {
   const entry = props.entry
   return <section id={`symphonai-${entry.spec_id ?? entry.question_id ?? entry.review_id ?? entry.plan_id ?? entry.id}`}>
-    {entry.deliveries?.length ? <p className="symphonai-message-size">{entry.deliveries.map((delivery, index) => <span key={index}>{index ? ' · ' : ''}{delivery.kind}: {Math.ceil(delivery.characters / 4)} ≈ tokens</span>)}</p> : <p className="symphonai-message-size">≈ tokens: not measured (older or undelivered work)</p>}
     <WorkEntryBody {...props} />
   </section>
 }

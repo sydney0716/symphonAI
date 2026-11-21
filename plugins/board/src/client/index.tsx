@@ -1,3 +1,5 @@
+import { BillingPanel } from './billing.js'
+import { UsageHeader, useUsage } from './usage.js'
 import { RoadmapTab } from './roadmap.js'
 import { RoleSettingsView, type RolesForm } from './settings.js'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
@@ -69,12 +71,13 @@ function AgentsPanel(props: ScopeStandardProps<'session'> & Actions) {
   const { root, agents, leaderRunning } = useAgents(props)
   useEffect(() => props.retainLeader(root), [root, props.retainLeader])
   const { snapshot, unavailable } = useWork(root)
+  const usage = useUsage(root, snapshot)
   const rows = [...agents.filter(agent => agent.id !== root), ...(snapshot?.agents.filter(saved => saved.role !== 'leader' && !agents.some(agent => agent.id === saved.id)).map(saved => ({ id: saved.id as SessionId, label: saved.label, running: false })) ?? [])]
   return <section className="symphonai-agents-panel" aria-label="Agents">
     <h2>Agents</h2>
-    {snapshot ? <p className="symphonai-message-size">Conversation total: {Math.ceil([...snapshot.agents, { entries: (snapshot.queue ?? []).filter(item => item.state !== 'delivered').map(item => item.entry) }].reduce((total, agent) => total + agent.entries.reduce((total, entry) => total + (entry.deliveries?.reduce((total, item) => total + item.characters, 0) ?? 0), 0), 0) / 4)} ≈ tokens (measured deliveries only)</p> : null}
+    {usage && <UsageHeader total={usage.total}/>}
     {unavailable || snapshot?.error ? <p role="status">{snapshot?.error ?? 'Work history is unavailable.'}</p> : null}
-    <Lanes session={root} conversation={id => id !== root && props.openAgent({parentSessionId: root, childSessionId: id as SessionId, mode: 'continuable'})} snapshot={snapshot} running={new Set([...rows.filter(agent => agent.running).map(agent => String(agent.id)), ...leaderRunning ? [root] : []])}/>
+    <Lanes session={root} conversation={id => id !== root && props.openAgent({parentSessionId: root, childSessionId: id as SessionId, mode: 'continuable'})} snapshot={snapshot} usage={usage} running={new Set([...rows.filter(agent => agent.running).map(agent => String(agent.id)), ...leaderRunning ? [root] : []])}/>
     <h2>Team</h2>
     <ul>{rows.map(agent => {
       const saved = snapshot?.agents.find(value => value.id === agent.id)
@@ -84,7 +87,8 @@ function AgentsPanel(props: ScopeStandardProps<'session'> & Actions) {
         {saved?.role !== 'planner' && <button type="button" onClick={() => props.openAgent({parentSessionId: root, childSessionId: agent.id, mode: 'continuable'})}>Open conversation</button>}
       </li>
     })}</ul>
-    <RoleSettingsView form={props.rolesForm} />
+    <BillingPanel/>
+    <RoleSettingsView form={props.rolesForm} usedModels={usage?.models} />
   </section>
 }
 
@@ -105,7 +109,9 @@ const styles = `
 .symphonai-agents-row:hover,.symphonai-agents-row[aria-current]{background:color-mix(in srgb,currentColor 8%,transparent)}
 .symphonai-agents-label{overflow-wrap:anywhere;min-width:0;flex:1 1 110px}
 .symphonai-agents-status{white-space:nowrap}
-.symphonai-message-size{font-size:12px;opacity:.75;overflow-wrap:anywhere}
+.symphonai-cost-table{overflow-x:auto}
+.symphonai-cost-table th,.symphonai-cost-table td{padding:4px 8px;text-align:left}
+.symphonai-usage-total{font-size:12px;opacity:.75;overflow-wrap:anywhere}
 .symphonai-work-entry{padding:10px 0;border-bottom:1px solid color-mix(in srgb,currentColor 15%,transparent);overflow-wrap:anywhere}
 .symphonai-work-entry h3{font-size:14px;margin:12px 0 8px}
 .symphonai-work-entry h4{font-size:13px;margin:10px 0 4px}

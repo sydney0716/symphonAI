@@ -6,19 +6,30 @@ import { parentAgentOptionsForDelegation } from '@deepseek-ai/dsh-subagent'
 import z from '@deepseek-ai/schemastery'
 import { roleDefaults, type RoleSettings, type Role, type ModelChoice } from './roles.js'
 
-export interface Config { roles: Volatile<RoleSettings> }
+import { catalogPrices, type PriceOverride, type Prices } from './usage.js'
+
+export interface Config { roles: Volatile<RoleSettings>; prices: Volatile<{ overrides: PriceOverride[] }>; billing: Volatile<{ apiKeyId: string }> }
 const roleSchema = (limit: number) => z.object({
   model: z.union([z.const(''), z.object({ provider: z.string().min(1).required(), model: z.string().min(1).required() })]).default(''),
   limit: z.number().step(1).min(1).max(3).default(limit),
 })
-export const Config: z<Config> = z.object({ roles: z.object({ implementer: roleSchema(3), explorer: roleSchema(1), reviewer: roleSchema(1) }).default(roleDefaults()).volatile() })
+const price = z.number().min(0)
+const priceOverride = z.object({
+  provider: z.string().min(1).required(), model: z.string().min(1).required(),
+  prices: z.object({ inputTokens: price, outputTokens: price, cacheReadTokens: price, cacheWriteTokens: price }).required(),
+})
+export const Config: z<Config> = z.object({
+  roles: z.object({ implementer: roleSchema(3), explorer: roleSchema(1), reviewer: roleSchema(1) }).default(roleDefaults()).volatile(),
+  prices: z.object({ overrides: z.array(priceOverride).default([]) }).default({ overrides: [] }).volatile(),
+  billing: z.object({ apiKeyId: z.string().pattern(/^(?:apikey_[A-Za-z0-9_-]{1,120})?$/).default('') }).default({ apiKeyId: '' }).volatile(),
+})
 
 export function roleService(ctx: Context, config: Config) {
   ctx.inject(['settings'], scope => { scope.effect(() => scope.settings.configure({ auto: false }, ctx.fiber)) })
   const settings = (): RoleSettings => { const saved = config.roles.get(); return { implementer: saved.implementer, explorer: saved.explorer, reviewer: saved.reviewer } }
-  const catalog = async (): Promise<{ models: ModelChoice[]; partial: boolean }> => {
+  const catalog = async (): Promise<{ models: (ModelChoice & { prices?: Prices })[]; partial: boolean }> => {
     const providers = ctx.llm.listProviders()
-    const results = await Promise.allSettled(providers.map(async provider => (await ctx.llm.listModels(provider.id)).map(model => ({ provider: provider.id, model: model.id, name: model.name, providerName: provider.name }))))
+    const results = await Promise.allSettled(providers.map(async provider => (await ctx.llm.listModels(provider.id)).map(model => ({ provider: provider.id, model: model.id, name: model.name, providerName: provider.name, prices: catalogPrices(model) }))))
     return { models: results.flatMap(result => result.status === 'fulfilled' ? result.value : []), partial: results.some(result => result.status === 'rejected') }
   }
   return {

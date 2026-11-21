@@ -15,6 +15,8 @@ import { createQueue } from './queue.js'
 import { createPlanService } from './plans.js'
 import { createReviewCoordinator } from './reviews.js'
 import { roleService, type Config } from './settings.js'
+import { billingHandler, createBilling } from './billing.js'
+import { conversationUsage } from './usage.js'
 export { Config } from './settings.js'
 import { WORK_ROUTE } from './work.js'
 
@@ -70,6 +72,15 @@ export function apply(ctx: Context, config: Config): void {
       }
     },
   })
+  ctx.inject(['webServer', 'connection', 'credentials'], scope => {
+    const billing = createBilling(scope, () => ({
+      apiKeyId: config.billing.get().apiKeyId,
+      overrides: config.prices.get().overrides,
+    }))
+    const reject = (request: import('node:http').IncomingMessage) => scope.connection.requestRejection(request)
+    scope.effect(() => scope.webServer.register({ kind: 'exact', path: '/symphonai/billing', handler: billingHandler(billing, reject) }))
+    scope.effect(() => scope.webServer.register({ kind: 'exact', path: '/symphonai/billing/credential', handler: billingHandler(billing, reject, true) }))
+  })
   ctx.inject(['webServer', 'connection'], scope => {
     scope.effect(() => scope.webServer.register({ kind: 'exact', path: '/symphonai/roadmap', handler: roadmapHandler(ctx, request => scope.connection.requestRejection(request)) }))
     scope.effect(() => scope.webServer.register({ kind: 'exact', path: '/symphonai/decide', handler: decisionHandler(ctx, request => scope.connection.requestRejection(request)) }))
@@ -103,6 +114,19 @@ export function apply(ctx: Context, config: Config): void {
         } catch {
           return Response.json({ message: 'The saved Git changes are unavailable.' }, { status: 400 })
         }
+      },
+    }))
+    scope.effect(() => scope.webServer.register({
+      kind: 'exact', path: '/symphonai/usage',
+      resource: async request => {
+        const rejection = scope.connection.requestRejection(request)
+        if (rejection !== undefined) return new Response('Access refused.', { status: rejection })
+        if (request.method !== 'GET') return new Response(null, { status: 405, headers: { Allow: 'GET' } })
+        const id = new URL(request.url).searchParams.get('session') ?? ''
+        try { validateSessionId(id) } catch { return new Response('Invalid conversation id.', { status: 400 }) }
+        try {
+          return Response.json(await conversationUsage(ctx, id as Agent['id'], await store.read(id), config.prices.get().overrides), { headers: { 'Cache-Control': 'no-store' } })
+        } catch { return new Response('Usage is unavailable.', { status: 503 }) }
       },
     }))
     scope.effect(() => scope.webServer.register({

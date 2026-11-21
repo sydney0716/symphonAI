@@ -1,3 +1,5 @@
+import { LoopCost } from './usage.js'
+import type { LoopUsage } from '../usage.js'
 import type { ReactNode } from 'react'
 import type { Entry, Spec } from '../work.js'
 import { WorkEntry } from './entry.js'
@@ -38,8 +40,8 @@ function Report({ report }: { report: NonNullable<Entry['report']> }) {
   </section>
 }
 
-export function CardDetail({ card, cards, session, open, back, conversation, actions }: {
-  card: Card; cards: Card[]; session: string; open(id: string): void; back(): void; conversation?(id: string): void; actions?: ReactNode
+export function CardDetail({ card, cards, session, open, back, conversation, actions, loopUsage }: {
+  card: Card; loopUsage?: LoopUsage; cards: Card[]; session: string; open(id: string): void; back(): void; conversation?(id: string): void; actions?: ReactNode
 }) {
   const { entry, loop, queue } = card
   const link = (id: string, title = id) => cards.some(card => card.id === id)
@@ -86,6 +88,7 @@ export function CardDetail({ card, cards, session, open, back, conversation, act
         <details><summary>{draft.description}</summary><SpecFields spec={draft}/><p>{draft.context}</p><p>{draft.contract}</p>{draft.cwd && <p>{draft.cwd}</p>}</details>
       </section>)}
     </>}
+    {loopUsage && <LoopCost loop={loopUsage}/>}
     {loop && <>
       <p>Base commit {loop.base}</p>
       {!!loopSpecs.length && <><h4>Specs</h4><ul>{loopSpecs.map(item => <li key={item.id}>{link(item.id, item.id + ' · ' + item.title)}<br/>{item.status}</li>)}</ul></>}
