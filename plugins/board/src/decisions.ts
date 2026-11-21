@@ -212,6 +212,9 @@ export function registerMergeWork(ctx:Context){
 
 
 export async function mergeWork(ctx:Context,session:string,branch:string,signal?:AbortSignal,loopId?:string){
+   const guidance = 'Tell the person what is in the way and what they can do. Do not merge, rebase or resolve conflicts in their folder another way, and never choose whose changes to keep, unless they ask you to.'
+   const refuse = (message: string) => new Error(message + ' ' + guidance)
+   const gitFailure = (error: unknown) => refuse(`Not merged: ${gitMessage(error)}. Nothing changed.`)
    const board=ctx.symphonaiBoard,store=board.store
    const ready=()=>{if(board.stops.isHeld(session)||signal?.aborted)throw new Error('Work is stopped. Resume work before merging.')}
    ready()
@@ -230,7 +233,7 @@ export async function mergeWork(ctx:Context,session:string,branch:string,signal?
     const raw=(...args:string[])=>{ready();return gitOutput(repo,...args)}
     if(loop.merged){
      try{await run('show-ref','--verify','--quiet',ref)}
-     catch(error){if((error as {code?:number}).code===1)return `Already merged into ${loop.merged.into}; its branch was removed.`;throw error}
+     catch(error){if((error as {code?:number}).code===1)return `Already merged into ${loop.merged.into}; its branch was removed.`;ready();throw gitFailure(error)}
     }
     const saveMerge=(into:string,commit:string)=>store.transact(session,current=>({data:{...current,loops:current.loops?.map(value=>value.id===loop.id?{...value,merged:{into,commit,time:Date.now()}}:value)},result:undefined}))
     const removeBranch=async()=>{
@@ -240,10 +243,10 @@ export async function mergeWork(ctx:Context,session:string,branch:string,signal?
     }
     let current:string
     try{current=await run('symbolic-ref','--short','HEAD')}
-    catch{ready();throw new Error('Your folder is not on a branch. Switch to the branch you want the work in, then ask again.')}
+    catch{ready();throw refuse('Your folder is not on a branch. Switch to the branch you want the work in, then ask again.')}
     let alreadyMerged:boolean
     try{alreadyMerged=await ancestor(repo,ref,'HEAD')}
-    catch(error){throw new Error(`Not merged: ${gitMessage(error)}. Nothing changed.`)}
+    catch(error){throw gitFailure(error)}
     if(alreadyMerged){
      if(!loop.merged)await saveMerge(current,await run('rev-parse','HEAD'))
      const kept=await removeBranch()
@@ -254,18 +257,18 @@ export async function mergeWork(ctx:Context,session:string,branch:string,signal?
     catch(error){
      const failure=error as {code?:number;stdout?:string}
      const files=failure.stdout?.split('\0\0')[0].split('\0').slice(1).filter(Boolean)??[]
-     if(failure.code===1&&files.length)throw new Error(`Not merged: ${files.join(', ')} conflict between ${current} and ${loop.branch}. Nothing changed.`)
-     throw new Error(`Not merged: ${gitMessage(error)}. Nothing changed.`)
+     if(failure.code===1&&files.length)throw refuse(`Not merged: ${files.join(', ')} conflict between ${current} and ${loop.branch}. Nothing changed. They can resolve it themselves and ask again, or ask you to merge it in their folder and say which version to keep.`)
+     throw gitFailure(error)
     }
-    const changes=(await raw('diff','--no-renames','--name-only','-z','HEAD',tree)).split('\0').filter(Boolean)
-    const dirty=changedPaths(await raw('status','--porcelain=v1','-z','--untracked-files=all'))
+    const changes=(await raw('diff','--no-renames','--name-only','-z','HEAD',tree).catch(error=>{ready();throw gitFailure(error)})).split('\0').filter(Boolean)
+    const dirty=changedPaths(await raw('status','--porcelain=v1','-z','--untracked-files=all').catch(error=>{ready();throw gitFailure(error)}))
     const overlap=dirty.filter(path=>changes.some(file=>file===path||file.startsWith(path+'/')||path.startsWith(file+'/')))
-    if(overlap.length)throw new Error(`Not merged: your uncommitted changes touch ${[...new Set(overlap)].join(', ')}, which the merge would change. Commit or set them aside, then ask again. Nothing changed.`)
+    if(overlap.length)throw refuse(`Not merged: your uncommitted changes touch ${[...new Set(overlap)].join(', ')}, which the merge would change. Commit or set them aside, then ask again. Nothing changed.`)
     // Do not abort a merge the person already had in progress.
     let merging=false
     try{await run('rev-parse','--quiet','--verify','MERGE_HEAD');merging=true}catch{ready()}
-    if(merging)throw new Error('Not merged: a merge is already in progress in your folder. Nothing changed.')
-    const fastForward=await ancestor(repo,'HEAD',ref)
+    if(merging)throw refuse('Not merged: a merge is already in progress in your folder. Nothing changed.')
+    const fastForward=await ancestor(repo,'HEAD',ref).catch(error=>{throw gitFailure(error)})
     const summary=snapshot.agents.flatMap(agent=>agent.entries).find(entry=>entry.plan_id===loop.plan_id)?.plan?.summary??loop.plan_id
     ready()
     try{
@@ -276,9 +279,9 @@ export async function mergeWork(ctx:Context,session:string,branch:string,signal?
      try{await git(repo,'rev-parse','--quiet','--verify','MERGE_HEAD');inProgress=true}catch{/* A failed fast-forward has no merge to abort. */}
      if(inProgress){
       try{await git(repo,'merge','--abort')}
-      catch(abortError){throw new Error(`Not merged: ${gitMessage(error)}. Git could not abort the merge: ${gitMessage(abortError)}. Check your folder before continuing.`)}
+      catch(abortError){throw refuse(`Not merged: ${gitMessage(error)}. Git could not abort the merge: ${gitMessage(abortError)}. Check your folder before continuing.`)}
      }
-     throw new Error(`Not merged: ${gitMessage(error)}. Nothing changed.`)
+     throw gitFailure(error)
     }
     const commit=await git(repo,'rev-parse','HEAD')
     try{await saveMerge(current,commit)}
