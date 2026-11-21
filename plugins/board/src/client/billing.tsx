@@ -11,7 +11,8 @@ const money = (value: number | null) => value === null ? '—' : dollars.format(
 export function BillingTable({ view }: { view: BillingView }) {
   return <>
     <p>{view.scope}</p>
-    {view.message && <p role="status">{view.message}</p>}
+    {view.message && <p role="status">{view.message === 'Set an Anthropic admin key to load billing.'
+      ? 'No admin key set. Add one in Settings → SymphonAI.' : view.message}</p>}
     {view.rows.length > 0 && <div className="symphonai-cost-table">
       <table aria-label="Anthropic daily billing">
         <thead><tr>{['Day (UTC)', 'Model', 'Billed USD', 'List-price USD', 'Billed tokens', 'Estimated USD', 'Comparison'].map(text =>

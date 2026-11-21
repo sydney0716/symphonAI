@@ -14,7 +14,8 @@ export const costLabel = (total: UsageTotal) => total.estimated === null
 
 export function UsageHeader({ total }: { total: UsageTotal }) {
   return <p className="symphonai-usage-total">Conversation total · {number.format(tokens(total))} tokens{unknown(total)}<br/>
-    {total.estimated === null ? 'Estimated cost unavailable' : costLabel(total)}</p>
+    {total.estimated === null ? 'Estimated cost unavailable' : costLabel(total)}
+    {total.estimated === null && total.unknownSteps === 0 && <><br/>Set model prices in Settings → SymphonAI.</>}</p>
 }
 
 export function LoopCost({ loop }: { loop: LoopUsage }) {
@@ -22,11 +23,13 @@ export function LoopCost({ loop }: { loop: LoopUsage }) {
     {tokenFields.map(field => <td key={field}>{number.format(total[field])}</td>)}
     <td>{number.format(total.steps)}{unknown(total)}</td>
     <td>{total.estimated === null ? 'Price unknown' : `${dollars.format(total.estimated)} estimated`}</td>
+    <td>{total.estimated === null ? '—' : total.priceSources.map(source => source.kind === 'built-in'
+      ? `Built-in · ${source.as_of}` : source.kind === 'override' ? 'Override' : 'Catalog').join(', ') || '—'}</td>
   </>
   return <section aria-label="Cost">
     <h4>Cost</h4>
     <div className="symphonai-cost-table">
-      <table><thead><tr>{['Role', 'Model', 'Input', 'Output', 'Cache read', 'Cache write', 'Steps', 'Estimated USD'].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
+      <table><thead><tr>{['Role', 'Model', 'Input', 'Output', 'Cache read', 'Cache write', 'Steps', 'Estimated USD', 'Price source'].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
         <tbody>{loop.byRoleModel.map(row => <tr key={JSON.stringify([row.role, row.provider, row.model])}>
           <th scope="row">{row.role[0]?.toUpperCase()}{row.role.slice(1)}</th><td>{row.provider} / {row.model}</td>{cells(row)}
         </tr>)}</tbody>

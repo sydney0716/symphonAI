@@ -2,12 +2,15 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionLogSnapshot } from '@deepseek-ai/dsh-session-query'
 import { modelKey, type ModelRoute } from './roles.js'
+import { builtInPrice } from './prices.js'
 import type { BoardSnapshot, Entry } from './work.js'
 
 export const tokenFields = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens'] as const
 export type Prices = Partial<Record<typeof tokenFields[number], number>>
 export type PriceOverride = ModelRoute & { prices: Prices }
-export type UsageTotal = Required<Prices> & { steps: number; unknownSteps: number; estimated: number | null }
+export type PriceSource = { kind: 'override' | 'catalog' } | { kind: 'built-in'; source: string; as_of: string }
+type ModelPrices = { prices: Prices; sources: Partial<Record<typeof tokenFields[number], PriceSource>> }
+export type UsageTotal = Required<Prices> & { steps: number; unknownSteps: number; estimated: number | null; priceSources: PriceSource[] }
 export type ModelUsage = ModelRoute & UsageTotal
 export type RoleModelUsage = ModelUsage & { role: string }
 export type LoopUsage = UsageTotal & { byRoleModel: RoleModelUsage[] }
@@ -20,13 +23,21 @@ export interface UsageResponse {
 }
 
 export function emptyUsage(): UsageTotal {
-  return { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, steps: 0, unknownSteps: 0, estimated: 0 }
+  return { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, steps: 0, unknownSteps: 0, estimated: 0, priceSources: [] }
 }
 export function addUsage(total: UsageTotal, value: UsageTotal): void {
   for (const field of tokenFields) total[field] += value[field]
   total.steps += value.steps
   total.unknownSteps += value.unknownSteps
   total.estimated = total.estimated === null || value.estimated === null ? null : total.estimated + value.estimated
+  for (const source of value.priceSources) addPriceSource(total.priceSources, source)
+}
+
+function addPriceSource(sources: PriceSource[], source: PriceSource) {
+  if (!sources.some(value => value.kind === source.kind &&
+    (value.kind !== 'built-in' || source.kind === 'built-in' && value.source === source.source && value.as_of === source.as_of))) {
+    sources.push(source)
+  }
 }
 
 export function catalogPrices(model: unknown): Prices | undefined {
@@ -46,20 +57,41 @@ export async function loadPrices(ctx: Context, routes: readonly ModelRoute[], ov
     catch { return [] }
   }))).flat())
   const saved = new Map(overrides.map(row => [modelKey(row), row.prices]))
-  return (route: ModelRoute) => catalog.get(modelKey(route)) ?? saved.get(modelKey(route))
+  const resolved = new Map<string, ModelPrices>()
+  return (route: ModelRoute): ModelPrices => {
+    const key = modelKey(route)
+    const existing = resolved.get(key)
+    if (existing) return existing
+    const override = saved.get(key)
+    const listing = catalog.get(key)
+    const builtIn = builtInPrice(route)
+    const result: ModelPrices = { prices: {}, sources: {} }
+    for (const field of tokenFields) {
+      const rate = override?.[field] ?? listing?.[field] ?? builtIn?.prices[field]
+      if (rate === undefined) continue
+      result.prices[field] = rate
+      result.sources[field] = override?.[field] !== undefined ? { kind: 'override' }
+        : listing?.[field] !== undefined ? { kind: 'catalog' }
+        : { kind: 'built-in', source: builtIn!.source, as_of: builtIn!.as_of }
+    }
+    resolved.set(key, result)
+    return result
+  }
 }
 
 type Event = SessionLogSnapshot['events'][number]
 type Assistant = Extract<Event, { type: 'assistant/message' }>
-export function stepUsage(event: Assistant, prices?: Prices): UsageTotal {
+export function stepUsage(event: Assistant, rates: ModelPrices): UsageTotal {
   const value = emptyUsage()
   value.steps = 1
   if (!event.data.usage) return { ...value, unknownSteps: 1, estimated: null }
-  if (!prices) value.estimated = null
+  if (!Object.keys(rates.prices).length) value.estimated = null
   for (const field of tokenFields) {
     const tokens = event.data.usage[field] ?? 0
     value[field] = tokens
-    const price = prices?.[field]
+    const price = rates.prices[field]
+    const source = rates.sources[field]
+    if (tokens && source) addPriceSource(value.priceSources, source)
     if (tokens && price === undefined) value.estimated = null
     else if (value.estimated !== null) value.estimated += tokens * (price ?? 0) / 1_000_000
   }

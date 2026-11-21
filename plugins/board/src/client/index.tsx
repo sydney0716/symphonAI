@@ -1,8 +1,7 @@
 import { BillingPanel } from './billing.js'
 import { UsageHeader, useUsage } from './usage.js'
 import { RoadmapTab } from './roadmap.js'
-import { RoleSettingsView, type RolesForm } from './settings.js'
-import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
+import { registerSettings } from './settings.js'
 import { useEffect } from 'react'
 import { useWork } from './use-work.js'
 import { agentName } from './presentation.js'
@@ -30,7 +29,6 @@ declare module '@deepseek-ai/dsh-api-session-controller/client' {
 
 type SessionProps = ScopeStandardProps<'session'>
 export interface Actions {
-  rolesForm: RolesForm
   openAgents(): void
   openAgent(address: SubagentAddress): void
   retainLeader(id: SessionId): () => void
@@ -88,18 +86,20 @@ function AgentsPanel(props: ScopeStandardProps<'session'> & Actions) {
       </li>
     })}</ul>
     <BillingPanel/>
-    <RoleSettingsView form={props.rolesForm} usedModels={usage?.models} />
   </section>
 }
 
 const styles = `
 .symphonai-agents-action{font:inherit;color:inherit;background:transparent;border:1px solid color-mix(in srgb,currentColor 18%,transparent);border-radius:7px;padding:5px 9px;cursor:pointer;white-space:normal}
 .symphonai-agents-panel{box-sizing:border-box;padding:16px;color:inherit;font:inherit;overflow:auto;min-width:0;height:100%}
-.symphonai-role-settings{margin-top:24px;border-top:1px solid color-mix(in srgb,currentColor 15%,transparent);padding-top:12px}
-.symphonai-role-settings fieldset{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0;min-width:0}
-.symphonai-role-settings label{display:flex;align-items:center;gap:6px;min-width:0}
-.symphonai-role-settings select{max-width:100%;min-width:0;font:inherit;color:inherit;background:var(--dsh-surface,Canvas)}
-.symphonai-role-settings p{font-size:12px}
+.symphonai-settings section{margin-block:20px}
+.symphonai-settings small{font-size:12px}
+.symphonai-settings input[type=number]{width:7em}
+.symphonai-settings .symphonai-price-fields label{align-items:start;flex-direction:column}
+.symphonai-settings fieldset{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0;min-width:0}
+.symphonai-settings label{display:flex;align-items:center;gap:6px;min-width:0}
+.symphonai-settings select{max-width:100%;min-width:0;font:inherit;color:inherit;background:var(--dsh-surface,Canvas)}
+.symphonai-settings p{font-size:12px}
 .symphonai-agents-panel h2{font-size:16px;line-height:1.4;margin:0 0 16px}
 .symphonai-agents-leader{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px;padding:12px 0;border-bottom:1px solid color-mix(in srgb,currentColor 15%,transparent)}
 .symphonai-agents-leader span,.symphonai-agents-status{font-size:12px;opacity:.75}
@@ -136,8 +136,8 @@ export function apply(ctx: Context): void {
     document.head.append(style)
     return () => style.remove()
   })
+  registerSettings(ctx)
   const actions: Actions = {
-    rolesForm: ctx.configForms.get('symphonai-board'),
     openAgents: () => ctx.sidebarRight.openTab(KIND),
     openAgent: address => ctx.uiWorkspace.openSession(address),
     retainLeader: id => {

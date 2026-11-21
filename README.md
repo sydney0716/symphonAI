@@ -23,7 +23,7 @@ The Leader retains reading, search, shell, and agent controls. Its filesystem pl
 
 The Leader persona directs it to delegate file changes immediately, describe tasks in words rather than write finished code, reuse agents for follow-up work, and check their results. Implementers work within the assigned spec and call `submit_report` to deliver their report and end the turn; they report blockers through `submit_report` and cannot message the Leader mid-task. Neither preset exposes `plugin_manager` or plugin-market tools. The person manages plugins through the Plugins page.
 
-Each Leader conversation uses the live Implementer limit in the Agents panel settings (1–3, default 3). Existing conversations remain when the limit is lowered, while admissions respect the new active limit. The Leader plugin makes the only routing decision. `follows` pins follow-ups to their original owner; otherwise `agent` with `agent_id` sends a new spec to that idle agent; work for a busy target is queued and an unknown target lists the team. With `follows: new` and no agent id, the longest-idle agent is reused, or a new one starts if capacity remains. When all slots are busy or starting, the tool queues work within the bounded queue; the Leader does not resend queued work. Claims bridge delivery until an agent becomes running, and distinct pending new identities count only once alongside the catalog. Delivery failures release claims. Idle ordering uses live status transitions and, after restart, the latest turn-end time from public read-only session history. A failed catalog/history read refuses routing rather than risking an extra agent.
+Each Leader conversation uses the live Implementer limit in **Settings → SymphonAI** (1–3, default 3). Existing conversations remain when the limit is lowered, while admissions respect the new active limit. The Leader plugin makes the only routing decision. `follows` pins follow-ups to their original owner; otherwise `agent` with `agent_id` sends a new spec to that idle agent; work for a busy target is queued and an unknown target lists the team. With `follows: new` and no agent id, the longest-idle agent is reused, or a new one starts if capacity remains. When all slots are busy or starting, the tool queues work within the bounded queue; the Leader does not resend queued work. Claims bridge delivery until an agent becomes running, and distinct pending new identities count only once alongside the catalog. Delivery failures release claims. Idle ordering uses live status transitions and, after restart, the latest turn-end time from public read-only session history. A failed catalog/history read refuses routing rather than risking an extra agent.
 
 Every Leader, Explorer or Reviewer bash or pwsh execution receives a transient **read-only** policy, including when the session's permissions picker says Full access. Wider `sandbox_permissions` requests are refused because Leaders delegate changes and Explorers and Reviewers change nothing. The plugin checks the confinement provider's result before a command spawns and refuses anything other than full enforcement; an unavailable backend also fails closed. On Windows the published ACL runner reports partial enforcement, so Leader, Explorer and Reviewer shell commands are refused. Linux needs a backend reporting full enforcement; macOS uses Seatbelt.
 
@@ -53,7 +53,7 @@ Disabling the bundle removes the panel and its header override; Harness's origin
 
 ## Role settings
 
-At the bottom of the Agents panel, Settings provides a model picker and a limit for Implementer, Explorer, and Reviewer. Models come from the person's configured provider catalogs (Settings → Models); “Same as Leader” is the default. Save settings writes the board plugin's own `symphonai-board` config form through the active profile's Cordis patch. The volatile `roles` field stores each role's `model` (empty string or `{provider, model}`) and integer `limit` (1–3). Defaults are 3 Implementers and 1 Explorer and 1 Reviewer. All three roles use their own model and live limit.
+**Settings → SymphonAI** provides a model picker and a limit for Implementer, Explorer, and Reviewer. Models come from the person's configured provider catalogs (Settings → Models); “Same as Leader” is the default. Save settings writes the board plugin's own `symphonai-board` config form through the active profile's Cordis patch. The volatile `roles` field stores each role's `model` (empty string or `{provider, model}`) and integer `limit` (1–3). Defaults are 3 Implementers and 1 Explorer and 1 Reviewer. All three roles use their own model and live limit.
 
 Changes apply live. Admission reads the current role limit and includes pending batched reservations. Lowering a limit retains existing conversations and restricts new work to that many busy or starting agents. New children receive the configured route through `request.agentOptions` after the public LLM resolver validates it; changing routes uses that model's reasoning defaults. A removed or unlisted model falls back to the Leader's current route, and settings identifies the missing choice. The model directory refreshes while settings is open. Existing agents keep their model when reused. The panel and status strip show the model name saved when each new agent starts; old records without model metadata keep their original display.
 
@@ -109,7 +109,7 @@ The panel labels each successful delivery's estimate “≈ tokens” (character
 
 ## Specs and reports
 
-For a new Implementer spec, the Leader's `agent` tool requires `description`, `follows`, `goal`, `edit` (allowed files/folders), and a non-empty string list `acceptance_criteria`. Follow-ups can omit description/edit/do_not_touch/context; their parent supplies those defaults, while goal/criteria/checks describe this follow-up only. Optional fields are `do_not_touch`, `context`, `contract`, `checks` (prefer one to three one-off commands) and/or `no_checks` (a reason for work that cannot be run), `cwd` and `agent_id`. Scope is rendered as “Edit only” and optional “Do not touch”. Criteria and checks are numbered from 1. The tool no longer accepts scope/validation as its spec fields. Empty optional sections are omitted, with no closing reminder line. An empty edit field is refused because the spec needs recorded scope; scope wording is guided rather than checked against a placeholder blacklist. Every new spec requires checks or a nonempty no_checks reason; both may be supplied. Standalone messages quote the request before their spec id; follow-ups begin with their parent/id header. Implementers have no send_message tool; submit_report still uses the subagent service to deliver reports. A spec is saved before delivery; failure refuses delivery. cwd applies to new agents. New agents use the model chosen in the Agents panel settings.
+For a new Implementer spec, the Leader's `agent` tool requires `description`, `follows`, `goal`, `edit` (allowed files/folders), and a non-empty string list `acceptance_criteria`. Follow-ups can omit description/edit/do_not_touch/context; their parent supplies those defaults, while goal/criteria/checks describe this follow-up only. Optional fields are `do_not_touch`, `context`, `contract`, `checks` (prefer one to three one-off commands) and/or `no_checks` (a reason for work that cannot be run), `cwd` and `agent_id`. Scope is rendered as “Edit only” and optional “Do not touch”. Criteria and checks are numbered from 1. The tool no longer accepts scope/validation as its spec fields. Empty optional sections are omitted, with no closing reminder line. An empty edit field is refused because the spec needs recorded scope; scope wording is guided rather than checked against a placeholder blacklist. Every new spec requires checks or a nonempty no_checks reason; both may be supplied. Standalone messages quote the request before their spec id; follow-ups begin with their parent/id header. Implementers have no send_message tool; submit_report still uses the subagent service to deliver reports. A spec is saved before delivery; failure refuses delivery. cwd applies to new agents. New agents use the model chosen in **Settings → SymphonAI**.
 
 Implementers submit `summary`, `changed_files`, and `criteria`: exactly one `{number, met, evidence}` result per criterion. Prefer concise evidence; multiline evidence is accepted and `risks_and_notes` is optional. Missing, duplicate or out-of-range criterion numbers are refused with the expected numbers. The report tool no longer accepts agent check claims. After criteria validation, the system runs the spec's checks sequentially through the real shell service with the implementer's current directory, managed environment and standing sandbox policy, without escalation. Each check gets at most 120 seconds and the set six minutes. Failure or timeout does not skip later checks; cancellation stops the remaining work. Commands are not written into a suite or into the project by the plugin.
 
@@ -208,9 +208,12 @@ The Agents board reads token counts from durable Harness session logs. The
 authenticated `GET /symphonai/usage?session=<leader-id>` route groups them by
 work item, loop, role and model. Steps without recorded usage are counted as
 unknown. Estimates use USD per million tokens for input, output, cache reads
-and cache writes. Enter overrides under **Settings → Prices**. Harness
-0.2.2-rc.3 does not expose token prices through its model listing, so estimates
-on this version depend on overrides for the token categories used.
+and cache writes. Each rate uses a saved override, a catalog price when
+available, or the dated built-in price, in that order. The built-in table
+covers the direct DeepSeek and Anthropic routes. It uses DeepSeek peak rates
+and standard Claude API rates with five-minute cache writes. Unpriced token
+categories remain unknown. [DeepSeek prices](https://api-docs.deepseek.com/quick_start/pricing/) ·
+[Claude prices](https://platform.claude.com/docs/en/about-claude/pricing?m=1)
 
 The Agents panel shows recorded tokens and estimated cost on work cards and in
 loop details. The bundle also mounts Harness's experimental **Statistics**
@@ -220,7 +223,7 @@ and client load when upgrading Harness.
 
 ### Anthropic billing
 
-Under **Agents → Settings → Anthropic billing**, save an Anthropic Admin API
+Under **Settings → SymphonAI → Billing**, save an Anthropic Admin API
 key and optionally an API key ID (`apikey_…`). Give Harness a dedicated
 Anthropic API key to scope billing to its requests. With no ID, Billing shows
 the whole organization. The admin key stays in Harness's credential store.
@@ -229,7 +232,7 @@ Use **Remove** in Settings to delete it.
 The Agents **Billing** section compares up to 31 completed UTC days of
 Anthropic token usage and costs with estimates from local Anthropic-route
 session logs. It marks differences above 10% for days covered by both
-analytics reports. Dollar estimates use the rates in Settings. The latest
+analytics reports. Dollar estimates use the rates in **Settings → SymphonAI → Prices**. The latest
 successful report is saved under `$DSH_HOME/symphonai/billing/anthropic.json`.
 Opening the panel checks at most hourly. **Refresh** requests the latest
 analytics on demand.
