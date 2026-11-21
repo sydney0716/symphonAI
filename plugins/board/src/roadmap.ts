@@ -219,7 +219,7 @@ export async function roadmap(ctx: Context, session: string, action: Action, lea
       const phase = data.phases[action.phase - 1]
       if (phase) {
         const { loop } = currentWork(phase, await snapshotFor(phase))
-        if (loop && unfinishedLoop(loop)) throw new Error(`Phase ${action.phase} has work in progress on ${loop.branch}. Stop or finish it first.`)
+        if (loop && unfinishedLoop(loop) && !(phase.done && loop.state === 'kept' && !loop.question_id)) throw new Error(`Phase ${action.phase} has work in progress on ${loop.branch}. Stop or finish it first.`)
       }
     }
     let mode: PlanMode | undefined
@@ -231,7 +231,7 @@ export async function roadmap(ctx: Context, session: string, action: Action, lea
         const snapshot = await snapshotFor(other)
         const progress = phaseProgress(other, snapshot)
         const { plan, loop } = currentWork(other, snapshot)
-        const unfinished = loop ? unfinishedLoop(loop) : Boolean(plan && (!plan.decision || plan.decision.state === 'approved'))
+        const unfinished = !other.done && (loop ? unfinishedLoop(loop) : Boolean(plan && (!plan.decision || plan.decision.state === 'approved')))
         if (other === phase && (unfinished || progress.state === 'Done' || progress.state === 'Blocked')) {
           throw new Error(`Phase ${action.phase} is ${progress.state}.`)
         }
