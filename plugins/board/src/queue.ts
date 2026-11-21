@@ -3,7 +3,7 @@ import type {Context} from '@deepseek-ai/cordis'
 import type {Agent} from '@deepseek-ai/dsh-agent'
 import type {ToolExecution} from '@deepseek-ai/dsh-tools'
 import type {WorkStore} from './store.js'
-import type {QueueItem} from './work.js'
+import type {BoardSnapshot, QueueItem} from './work.js'
 import type {} from './index.js'
 
 declare module '@deepseek-ai/dsh-llm/message' { interface MessageSourceMap { 'symphonai-queue': {kind:'symphonai-queue'} } }
@@ -12,23 +12,66 @@ export function createQueue(ctx:Context,store:WorkStore){
  const forced=new Map<string,{loop_id?:string;batch_id:string;original_batch:string;resolving?:boolean;continuing?:boolean;immediate?:boolean;stopSensitive?:boolean}>(),paused=new Set<string>(),held=new Set<string>()
  const calls=new Map<string,QueueItem>(),timers=new Map<string,ReturnType<typeof setTimeout>>(),draining=new Set<string>(),dirty=new Set<string>(),lifetime=new AbortController()
  const notify=(leader:Agent,text:string)=>leader.steer({id:randomUUID() as Parameters<Agent['steer']>[0]['id'],role:'user',source:{kind:'symphonai-queue'},content:[{type:'text',text}]})
- const blockFailed=async(root:string)=>{
-  if(ctx.symphonaiBoard.stops.isHeld(root))return []
-  const snapshot=await store.read(root),lines:string[]=[],blocked=new Map<string,string>()
-  for(const item of snapshot.queue??[]){
-   if(item.state!=='queued'||!item.entry.draft_id)continue
-   const [planId]=item.entry.draft_id.split('.'),plan=snapshot.agents.flatMap(agent=>agent.entries).find(entry=>entry.plan_id===planId)?.plan
-   const draft=plan?.drafts[Number(item.entry.draft_id.split('.')[1])-1]
-   for(const n of draft?.after??[]){
-    const dependency=plan!.drafts[n-1]?.sent_as
-    const work=dependency?snapshot.agents.flatMap(agent=>agent.entries).filter(entry=>entry.spec_id===dependency||entry.spec_id?.startsWith(`${dependency}F`)).at(-1):undefined
-    if(work&&(work.report&&work.report.outcome!=='completed'||work.error||work.stop_reason&&work.stop_reason!=='completed')){
-     const reason=`${planId}.${n} did not complete.`;blocked.set(item.id,reason);lines.push(`${item.entry.draft_id} (${item.work_id}) blocked: ${reason}`);break
-    }
+ const reconcile = (snapshot: BoardSnapshot) => {
+  const entries = snapshot.agents.flatMap(agent => agent.entries)
+  const changes = new Map<string, QueueItem>()
+  const blocked = new Set<string>()
+  const lines: string[] = []
+  for (const item of snapshot.queue ?? []) {
+   const draftId = item.entry.draft_id
+   if (!draftId || (item.state !== 'queued' && item.state !== 'blocked')) continue
+   const [planId, number] = draftId.split('.')
+   const plan = entries.find(entry => entry.plan_id === planId)?.plan
+   const draft = plan?.drafts[Number(number) - 1]
+   if (!plan || !draft?.after?.length) continue
+   const dependencies = draft.after.map(number => {
+    const id = `${planId}.${number}`
+    const sentAs = plan.drafts[number - 1]?.sent_as
+    const latest = sentAs ? entries.filter(entry => entry.spec_id === sentAs || entry.spec_id?.startsWith(sentAs + 'F'))
+     .sort((a, b) => Number(a.spec_id!.split('F')[1] ?? 0) - Number(b.spec_id!.split('F')[1] ?? 0)).at(-1) : undefined
+    const failed = Boolean(latest && (latest.error || (latest.stop_reason && latest.stop_reason !== 'completed') ||
+      (latest.report && latest.report.outcome !== 'completed')))
+    const complete = !failed && latest?.report?.outcome === 'completed' && (!item.entry.loop_id || latest.integration === 'done')
+    return { id, failed, complete }
+   })
+   if (item.state === 'queued') {
+    const failed = dependencies.find(dependency => dependency.failed)
+    if (!failed) continue
+    const reason = failed.id + ' did not complete.'
+    changes.set(item.id, { ...item, state: 'blocked', reason })
+    blocked.add(item.work_id)
+    lines.push(`${draftId} (${item.work_id}) blocked: ${reason}`)
+    continue
    }
+   const fixed = dependencies.find(dependency => item.reason === dependency.id + ' did not complete.')
+   if (!fixed || !dependencies.every(dependency => dependency.complete)) continue
+   // A manually resent draft already has its own reservation or delivery.
+   if (draft.sent_as && draft.sent_as !== item.work_id) continue
+   changes.set(item.id, { ...item, state: 'queued', reason: '' })
+   lines.push(`${draftId} (${item.work_id}) unblocked: ${fixed.id} completed after its fix.`)
   }
-  if(blocked.size)await store.transact(root,current=>({data:{...current,queue:current.queue?.map(item=>blocked.has(item.id)&&item.state==='queued'?{...item,state:'blocked' as const,reason:blocked.get(item.id)!}:item),agents:current.agents.map(agent=>({...agent,entries:agent.entries.map(entry=>entry.plan?{...entry,plan:{...entry.plan,drafts:entry.plan.drafts.map(draft=>[...blocked.keys()].some(id=>snapshot.queue?.find(item=>item.id===id)?.work_id===draft.sent_as)?{...draft,sent_as:undefined}:draft)}}:entry)}))},result:undefined}))
-  return lines
+  return { changes, blocked, lines }
+ }
+ const blockFailed = async (root: string) => {
+  if (ctx.symphonaiBoard.stops.isHeld(root)) return []
+  if (!reconcile(await store.read(root)).changes.size) return []
+  return store.transact(root, current => {
+   if (ctx.symphonaiBoard.stops.isHeld(root)) return { data: current, result: [] }
+   const { changes, blocked, lines } = reconcile(current)
+   return {
+    data: {
+     ...current,
+     queue: current.queue?.map(item => changes.get(item.id) ?? item),
+     agents: blocked.size ? current.agents.map(agent => ({
+      ...agent, entries: agent.entries.map(entry => entry.plan ? {
+       ...entry, plan: { ...entry.plan, drafts: entry.plan.drafts.map(draft =>
+        draft.sent_as && blocked.has(draft.sent_as) ? { ...draft, sent_as: undefined } : draft) },
+      } : entry),
+     })) : current.agents,
+    },
+    result: lines,
+   }
+  })
  }
  const schedule=(root:string,external=false)=>{
   if(lifetime.signal.aborted||paused.has(root)||held.has(root)||ctx.symphonaiBoard.stops.isHeld(root))return
