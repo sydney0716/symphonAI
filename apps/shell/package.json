@@ -1,0 +1,17 @@
+{
+  "name": "@symphonai/shell",
+  "private": true,
+  "type": "module",
+  "main": "./lib/main.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "@types/node": "24.10.1",
+    "electron": "45.4.1",
+    "typescript": "5.9.3",
+    "pnpm": "10.28.2"
+  }
+}

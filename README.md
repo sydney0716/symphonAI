@@ -236,3 +236,36 @@ analytics reports. Dollar estimates use the rates in **Settings â†’ SymphonAI â†
 successful report is saved under `$DSH_HOME/symphonai/billing/anthropic.json`.
 Opening the panel checks at most hourly. **Refresh** requests the latest
 analytics on demand.
+
+## SymphonAI development app on macOS
+
+Run `pnpm install` and then `pnpm run app` with Node 24.9 or newer and
+pnpm 10.28.2. The command packs the current bundle and starts the Electron
+shell. Electron is pinned in `apps/shell/package.json`.
+
+The shell creates the `symphonai` profile from Harness's Web template and
+reinstalls the development bundle on startup using the repository's pinned
+Harness CLI. It uses the active `DSH_HOME` (default `~/.dsh`), so it shares
+that home's sessions, credentials and settings. The shipped Desktop profile
+is separate. External links open in your system browser. The host log is at
+`~/Library/Logs/SymphonAI/host.log`, with launch tokens masked.
+
+| Harness Desktop feature | In the SymphonAI development shell |
+|---|---|
+| Native project and folder picker | Harness Web's workspace picker |
+| Native Browser tab | Harness Web's iframe Browser tab and system-browser links |
+| Signed installation and automatic updates | Update the checkout and rerun `pnpm install` and `pnpm run app` |
+| Desktop runtime and package manager | The repository's pinned Harness CLI and pnpm, with Node from your PATH |
+
+### Native Preview
+
+Open **Preview** from the conversation's right-sidebar tabs and enter an HTTP
+or HTTPS address. The shell remembers your submitted address per conversation.
+Use **Pick** to select an element, write a note, and save it. **Send** inserts
+the notes and computed styles into the conversation draft for review. The
+picker shows the captured element image in the note editor. The composer
+receives the note text.
+
+Preview pages use a separate Electron session. The shell blocks guest requests
+to the Harness host and injects no preload into a preview page. In the plain
+Web profile, the tab points to the SymphonAI app.

@@ -1,3 +1,4 @@
+import { registerPreview } from './preview.js'
 import { BillingPanel } from './billing.js'
 import { UsageHeader, useUsage } from './usage.js'
 import { RoadmapTab } from './roadmap.js'
@@ -137,6 +138,7 @@ export function apply(ctx: Context): void {
     return () => style.remove()
   })
   registerSettings(ctx)
+  registerPreview(ctx)
   const actions: Actions = {
     openAgents: () => ctx.sidebarRight.openTab(KIND),
     openAgent: address => ctx.uiWorkspace.openSession(address),
