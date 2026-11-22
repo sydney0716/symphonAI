@@ -1,8 +1,20 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ElementPick, ShellPreview } from '../../../../apps/shell/src/preview-contract.js'
+import type { WorkResponse } from '../work.js'
 import { refreshWork, useWork } from './use-work.js'
+
+// The optional rc.3 Document Preview package owns this session-scoped slot.
+declare module '@deepseek-ai/dsh-client-ui-slots' {
+  interface SlotMap {
+    'sidebar.right.tab.document.actions': {
+      kind: 'list'
+      scope: 'session'
+      owner: { readonly absolutePath: string }
+    }
+  }
+}
 
 declare global {
   interface Window {
@@ -28,7 +40,7 @@ type PreviewProps = PropsRuntime<'sidebar.right.pane.tab'>
 const styles = `
 .symphonai-preview{display:flex;flex-direction:column;box-sizing:border-box;height:100%;min-height:0;padding:12px;gap:8px;overflow:auto;color:inherit}
 .symphonai-preview form,.symphonai-preview nav{display:flex;flex-wrap:wrap;gap:6px}
-.symphonai-preview-address{flex:1 1 12em;min-width:0}
+.symphonai-preview-address{margin:0;overflow-wrap:anywhere;font-size:12px}
 .symphonai-preview-frame{flex:1 0 14em;min-height:14em;background:Canvas}
 .symphonai-preview-frame webview{display:flex;width:100%;height:100%}
 .symphonai-preview-editor{display:grid;gap:8px;margin:0}
@@ -65,14 +77,33 @@ export function previewNoteText(target: string, notes: readonly Note[]) {
   return `Notes from the preview of ${origin}:\n\n${lines.join('\n\n')}`
 }
 
+const route = 'symphonai/preview-target'
+const previewId = 'symphonai-preview'
+type Status = {
+  preview?: WorkResponse['preview']
+  revision?: number
+  launches?: { name: string; port: number; running: boolean }[]
+  error?: string
+}
+type PreviewAction = { action: 'file'; file: string } | { action: 'start' | 'stop'; name: string }
+
+async function updatePreview(session: string, action: PreviewAction, signal?: AbortSignal) {
+  const reply = await fetch(new URL(route, document.baseURI), {
+    method: 'POST', credentials: 'same-origin', cache: 'no-store', signal,
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session, ...action }),
+  })
+  const body = await reply.json() as { error?: string }
+  if (!reply.ok) throw new Error(body.error ?? 'Preview is unavailable.')
+  refreshWork(session)
+}
+
 function NativePreview({ sessionId, inputActions, useTabInfo, bridge }: PreviewProps & { bridge: ShellPreview }) {
-  const { snapshot } = useWork(sessionId)
   const visible = useTabInfo().tab.visible
-  const initial = useRef(false)
+  const previous = useRef<Status>()
   const frame = useRef<HTMLDivElement>(null)
   const view = useRef<GuestView | null>(null)
   const id = useRef<number | undefined>()
-  const save = useRef<AbortController | undefined>()
+  const action = useRef<AbortController>()
   const [target, setTarget] = useState<string>()
   const [launch, setLaunch] = useState<{ target: string }>()
   const [address, setAddress] = useState('')
@@ -81,14 +112,53 @@ function NativePreview({ sessionId, inputActions, useTabInfo, bridge }: PreviewP
   const [notes, setNotes] = useState<Note[]>([])
   const [draft, setDraft] = useState<Draft>()
   const [message, setMessage] = useState('')
-  const [saving, setSaving] = useState(false)
+  const [busy, setBusy] = useState<string>()
+  const [status, setStatus] = useState<Status>()
+  const [refresh, setRefresh] = useState(0)
 
   useEffect(() => {
-    if (!snapshot || initial.current) return
-    initial.current = true
-    const saved = snapshot.preview && parseAddress(snapshot.preview.target)
-    if (saved) { setTarget(saved.href); setAddress(saved.href); setLaunch({ target: saved.href }) }
-  }, [snapshot])
+    if (!visible) return
+    const controller = new AbortController()
+    let timer: ReturnType<typeof setTimeout>
+    const poll = async () => {
+      try {
+        const url = new URL(route, document.baseURI)
+        url.searchParams.set('session', sessionId)
+        const reply = await fetch(url, { cache: 'no-store', signal: controller.signal })
+        const next = await reply.json() as Status
+        if (!controller.signal.aborted) setStatus(next)
+      } catch { /* Retain the current preview while the host reconnects. */ }
+      finally { if (!controller.signal.aborted) timer = setTimeout(() => { void poll() }, 1000) }
+    }
+    void poll()
+    return () => { controller.abort(); clearTimeout(timer) }
+  }, [sessionId, visible, refresh])
+
+  useEffect(() => {
+    if (!status) return
+    const old = previous.current
+    previous.current = status
+    const saved = status.preview && parseAddress(status.preview.target)
+    if (!saved) {
+      if (old?.preview) {
+        setTarget(undefined)
+        setLaunch(undefined)
+        setAddress('')
+        setState({ ready: false, back: false, forward: false })
+      }
+      return
+    }
+    if (old?.preview?.target !== saved.href || old?.preview?.request !== status.preview?.request) {
+      setTarget(saved.href)
+      setAddress(saved.href)
+      setMessage('')
+      if (view.current?.isConnected && id.current !== undefined) {
+        void view.current.loadURL(saved.href).catch(() => setMessage('The preview page could not be loaded.'))
+      } else setLaunch({ target: saved.href })
+    } else if (old?.revision !== undefined && status.revision !== undefined && old.revision !== status.revision && id.current !== undefined) {
+      view.current?.reload()
+    }
+  }, [status])
 
   useEffect(() => {
     if (!launch || !frame.current) return
@@ -139,38 +209,24 @@ function NativePreview({ sessionId, inputActions, useTabInfo, bridge }: PreviewP
     // navigation uses loadURL so Back and Forward retain that guest's history.
   }, [launch, bridge])
 
-  useEffect(() => () => { save.current?.abort() }, [])
+  useEffect(() => () => { action.current?.abort() }, [])
   useEffect(() => {
     if (visible || id.current === undefined) return
     void bridge.pick(id.current, false).catch(() => {})
     setPicking(false)
   }, [visible, bridge])
 
-  const navigate = async () => {
-    const url = parseAddress(address)
-    if (!url) { setMessage('Enter an HTTP or HTTPS address.'); return }
-    if (url.origin === window.location.origin) { setMessage('Enter the address of the app you want to preview.'); return }
-    initial.current = true
-    save.current?.abort()
-    const request = new AbortController()
-    save.current = request
-    setSaving(true)
+  const runLaunch = async (name: string, running: boolean) => {
+    const controller = new AbortController()
+    action.current = controller
+    setBusy(name)
     setMessage('')
     try {
-      const response = await fetch(new URL('symphonai/preview-target', document.baseURI), {
-        method: 'POST', credentials: 'same-origin', cache: 'no-store', signal: request.signal,
-        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session: sessionId, target: url.href }),
-      })
-      if (!response.ok) throw new Error('Could not save the preview address.')
-      if (request.signal.aborted) return
-      setAddress(url.href)
-      setTarget(url.href)
-      refreshWork(sessionId)
-      if (view.current?.isConnected && id.current !== undefined) await view.current.loadURL(url.href)
-      else setLaunch({ target: url.href })
-    } catch {
-      if (!request.signal.aborted) setMessage('The preview address could not be opened.')
-    } finally { if (!request.signal.aborted) setSaving(false) }
+      await updatePreview(sessionId, { action: running ? 'stop' : 'start', name }, controller.signal)
+      if (!controller.signal.aborted) setRefresh(value => value + 1)
+    } catch (error) {
+      if (!controller.signal.aborted) setMessage(error instanceof Error ? error.message : 'Preview is unavailable.')
+    } finally { if (!controller.signal.aborted) setBusy(undefined) }
   }
 
   const togglePick = async () => {
@@ -196,11 +252,7 @@ function NativePreview({ sessionId, inputActions, useTabInfo, bridge }: PreviewP
   return <section className="symphonai-preview" aria-label="Preview" onKeyDown={event => {
     if (event.key === 'Escape' && picking) { event.preventDefault(); void togglePick() }
   }}>
-    <form onSubmit={event => { event.preventDefault(); void navigate() }}>
-      <input className="symphonai-preview-address" aria-label="Preview address" value={address} placeholder="http://localhost:3000"
-        onChange={event => setAddress(event.target.value)}/>
-      <button type="submit" disabled={saving}>Open</button>
-    </form>
+    {address && <p className="symphonai-preview-address" aria-label="Preview address">{address}</p>}
     <nav aria-label="Preview navigation">
       <button type="button" disabled={!state.back} onClick={() => view.current?.goBack()}>Back</button>
       <button type="button" disabled={!state.forward} onClick={() => view.current?.goForward()}>Forward</button>
@@ -210,8 +262,18 @@ function NativePreview({ sessionId, inputActions, useTabInfo, bridge }: PreviewP
       }}>Open in system browser</button>
       <button type="button" aria-pressed={picking} disabled={!state.ready || !!draft} onClick={() => { void togglePick() }}>Pick</button>
     </nav>
-    {message && <p role="status">{message}</p>}
+    {(message || status?.error) && <p role="status">{message || status?.error}</p>}
     <div className="symphonai-preview-frame" ref={frame} hidden={!target}/>
+    {status?.launches?.length ? <section aria-label="Saved launches">
+      <h3>Saved launches</h3>
+      <ul>{status.launches.map(row => <li key={row.name}>
+        {row.name} · Port {row.port}{' '}
+        <button type="button" disabled={!!busy} onClick={() => { void runLaunch(row.name, row.running) }}>
+          {busy === row.name ? row.running ? 'Stopping…' : 'Starting…' : row.running ? 'Stop' : 'Start'}
+        </button>
+      </li>)}</ul>
+    </section> : null}
+    {!target && <p>Right-click an HTML file and choose Open in Preview, or ask the Leader to show the app.</p>}
     {draft && <form className="symphonai-preview-editor" aria-label="Element note" onSubmit={event => {
       event.preventDefault()
       const text = draft.text.trim()
@@ -250,10 +312,63 @@ function Preview(props: PreviewProps) {
 }
 
 export function registerPreview(ctx: Context) {
-  const id = 'symphonai-preview'
+  const id = previewId
   ctx.effect(() => ctx.sidebarRightTabs.register({
     id, kind: id, title: () => 'Preview', keepMounted: true,
-    guide: [{ id, order: 12, title: () => 'Preview', description: () => 'Open a website and leave element notes' }],
+    guide: [{ id, order: 12, title: () => 'Preview', description: () => 'Preview project pages and leave element notes' }],
   }))
   ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({ name: 'sidebar.right.pane.tab', key: id }, Preview))
+  if (!window.symphonaiShell?.preview) return
+
+  const mounted = ctx.sidebarRight.mounted
+  const open = (session: string) => {
+    if (ctx.sidebarRight.mounted.getSnapshot() === session) ctx.sidebarRight.openTab(previewId)
+  }
+  const show = async (session: string, file: string) => {
+    await updatePreview(session, { action: 'file', file })
+    open(session)
+  }
+  ctx.effect(() => ctx.contextMenus.register({
+    id: 'symphonai.open-preview', target: 'file', order: 110,
+    resolve: ({ sessionId, path }) => /\.html?$/i.test(path) ? [{
+      id: 'open', label: 'Open in Preview', failureLabel: 'Could not open the HTML file in Preview.',
+      run: () => show(sessionId, path),
+    }] : [],
+  }))
+  ctx.slots.inject('sidebar.right.tab.document.actions', () => ctx.slots.register({
+    name: 'sidebar.right.tab.document.actions', id: 'symphonai.open-preview', inject: () => ({ show }),
+  }, DocumentAction))
+  ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
+    name: 'conversation.session.header.actions', id: 'symphonai.preview-reveal', inject: () => ({ open, mounted }),
+  }, Reveal))
+}
+
+function DocumentAction({ sessionId, absolutePath, show }: PropsRuntime<'sidebar.right.tab.document.actions'> &
+  { show(session: string, file: string): Promise<void> }) {
+  const [message, setMessage] = useState('')
+  if (!/\.html?$/i.test(absolutePath)) return null
+  return <>
+    <button type="button" onClick={() => {
+      setMessage('')
+      void show(sessionId, absolutePath).catch(error => setMessage(error instanceof Error ? error.message : 'Preview is unavailable.'))
+    }}>Open in Preview</button>
+    {message && <span role="status">{message}</span>}
+  </>
+}
+
+function Reveal({ sessionId, open, mounted }: PropsRuntime<'conversation.session.header.actions'> & {
+  open(session: string): void
+  mounted: { subscribe(listener: () => void): () => void; getSnapshot(): string | undefined }
+}) {
+  const focused = useSyncExternalStore(mounted.subscribe, mounted.getSnapshot)
+  const { snapshot } = useWork(sessionId)
+  const latest = useRef<string>()
+  const request = snapshot?.preview?.request
+  useEffect(() => {
+    if (focused === sessionId && request && latest.current !== request) {
+      latest.current = request
+      open(sessionId)
+    }
+  }, [sessionId, request, open, focused])
+  return null
 }

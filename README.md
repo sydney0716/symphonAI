@@ -259,8 +259,8 @@ is separate. External links open in your system browser. The host log is at
 
 ### Native Preview
 
-Open **Preview** from the conversation's right-sidebar tabs and enter an HTTP
-or HTTPS address. The shell remembers your submitted address per conversation.
+Open **Preview** from the conversation's right-sidebar tabs. The shell
+remembers the most recent preview selection per conversation.
 Use **Pick** to select an element, write a note, and save it. **Send** inserts
 the notes and computed styles into the conversation draft for review. The
 picker shows the captured element image in the note editor. The composer
@@ -269,3 +269,22 @@ receives the note text.
 Preview pages use a separate Electron session. The shell blocks guest requests
 to the Harness host and injects no preload into a preview page. In the plain
 Web profile, the tab points to the SymphonAI app.
+
+### Opening project previews
+
+In the SymphonAI app, right-click an HTML file and choose **Open in Preview**,
+or use the matching button in Document Preview. The shell serves that folder
+on loopback and reloads the Preview after a file change. Hidden paths and
+files outside the served folder are unavailable.
+
+For a dev server, save a list of launches in `.symphonai/launch.json`. Each
+entry has `name`, `command` and `port`, plus optional project-relative
+`cwd` and page `path` (defaults to `/`). Start and Stop are available in
+Preview. Stop controls the app's own launch process group. A server already
+answering on the port can be previewed without starting another process.
+
+In the shell, the Leader can open an HTML file with `preview_show` or save
+and open a launch with `preview_start`. A new command requires approval once
+per project. The **Start** button also grants approval for that command.
+Approval records stay in `$DSH_HOME/symphonai/`. The conversation remembers
+its selection, and saved launches start on request.
