@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import type { ElementPick, ShellPreview } from '../../../../apps/shell/src/preview-contract.js'
+import type { ShellPreview } from '../../../../apps/shell/src/preview-contract.js'
 import type { WorkResponse } from '../work.js'
+import { PreviewChip, previewNote, previewNoteText, type PreviewNote } from './preview-chips.js'
 import { refreshWork, useWork } from './use-work.js'
 
 // The optional rc.3 Document Preview package owns this session-scoped slot.
@@ -33,8 +34,7 @@ interface GuestView extends HTMLElement {
   reload(): void
 }
 
-type Note = { element: ElementPick; text: string }
-type Draft = Note & { index?: number }
+type Draft = PreviewNote & { index?: number }
 type PreviewProps = PropsRuntime<'sidebar.right.pane.tab'>
 
 const styles = `
@@ -58,25 +58,6 @@ function parseAddress(input: string) {
   } catch { /* Invalid address. */ }
 }
 
-export function previewNoteText(target: string, notes: readonly Note[]) {
-  const origin = new URL(target).origin
-  const lines = notes.map(({ element, text }, index) => {
-    const page = new URL(element.page)
-    const label = page.origin === origin ? page.pathname + page.search + page.hash : page.href
-    const selector = element.selector.replaceAll('`', '\\60 ')
-    const styles = Object.entries(element.styles).map(([name, value]) => `${name}: ${value}`).join('; ')
-    const note = text.split('\n').map(line => '   ' + line).join('\n')
-    return [
-      `${index + 1}. On ${label}, the element \`${selector}\` (${element.tag}, ${JSON.stringify(element.text)}):`,
-      note,
-      `   HTML: ${element.html}`,
-      `   Style: ${styles}`,
-      ...(element.boundary ? [`   Picked the ${element.boundary} host.`] : []),
-    ].join('\n')
-  })
-  return `Notes from the preview of ${origin}:\n\n${lines.join('\n\n')}`
-}
-
 const route = 'symphonai/preview-target'
 const previewId = 'symphonai-preview'
 type Status = {
@@ -97,7 +78,7 @@ async function updatePreview(session: string, action: PreviewAction, signal?: Ab
   refreshWork(session)
 }
 
-function NativePreview({ sessionId, inputActions, useTabInfo, bridge }: PreviewProps & { bridge: ShellPreview }) {
+function NativePreview({ sessionId, useTabInfo, bridge }: PreviewProps & { bridge: ShellPreview }) {
   const visible = useTabInfo().tab.visible
   const previous = useRef<Status>()
   const frame = useRef<HTMLDivElement>(null)
@@ -109,8 +90,11 @@ function NativePreview({ sessionId, inputActions, useTabInfo, bridge }: PreviewP
   const [address, setAddress] = useState('')
   const [state, setState] = useState({ ready: false, back: false, forward: false })
   const [picking, setPicking] = useState(false)
-  const [notes, setNotes] = useState<Note[]>([])
+  const [notes, setNotes] = useState<PreviewNote[]>([])
   const [draft, setDraft] = useState<Draft>()
+  const submission = useRef<{ id: string; address: string }>()
+  const sending = useRef(false)
+  const [submitting, setSubmitting] = useState(false)
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState<string>()
   const [status, setStatus] = useState<Status>()
@@ -242,11 +226,28 @@ function NativePreview({ sessionId, inputActions, useTabInfo, bridge }: PreviewP
       setMessage('Picking is unavailable on this page.')
     }
   }
-  const send = () => {
-    if (!target || !notes.length) return
-    const span = inputActions.captureInsertion()
-    if (inputActions.insertText(previewNoteText(target, notes), span)) { setNotes([]); setMessage('Notes inserted into the message box.') }
-    else setMessage('The message box is busy. Your notes are still here.')
+  const send = async () => {
+    const page = parseAddress(address || target || '')
+    if (!page || !notes.length || draft || picking || sending.current) return
+    sending.current = true
+    setSubmitting(true)
+    setMessage('')
+    submission.current ??= { id: crypto.randomUUID(), address: page.href }
+    const { id: requestId, address: previewAddress } = submission.current
+    try {
+      const reply = await fetch(new URL('symphonai/preview-send', document.baseURI), {
+        method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session: sessionId, requestId, clientTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          text: previewNoteText(previewAddress, notes), images: notes.flatMap(note => note.element.screenshot ? [note.element.screenshot] : []),
+        }),
+      })
+      const body = await reply.json() as { accepted?: boolean; error?: string }
+      if (!reply.ok || body.accepted !== true) throw new Error(body.error ?? 'Could not send preview notes.')
+      submission.current = undefined
+      setNotes([])
+      setMessage('Sent.')
+    } catch (error) { setMessage(error instanceof Error ? error.message : 'Could not send preview notes.') }
+    finally { sending.current = false; setSubmitting(false) }
   }
 
   return <section className="symphonai-preview" aria-label="Preview" onKeyDown={event => {
@@ -260,7 +261,7 @@ function NativePreview({ sessionId, inputActions, useTabInfo, bridge }: PreviewP
       <button type="button" disabled={!state.ready} onClick={() => {
         if (id.current !== undefined) void bridge.openExternal(id.current).catch(() => setMessage('The system browser could not open this address.'))
       }}>Open in system browser</button>
-      <button type="button" aria-pressed={picking} disabled={!state.ready || !!draft} onClick={() => { void togglePick() }}>Pick</button>
+      <button type="button" aria-pressed={picking} disabled={!state.ready || !!draft || submitting} onClick={() => { void togglePick() }}>Pick</button>
     </nav>
     {(message || status?.error) && <p role="status">{message || status?.error}</p>}
     <div className="symphonai-preview-frame" ref={frame} hidden={!target}/>
@@ -276,9 +277,9 @@ function NativePreview({ sessionId, inputActions, useTabInfo, bridge }: PreviewP
     {!target && <p>Right-click an HTML file and choose Open in Preview, or ask the Leader to show the app.</p>}
     {draft && <form className="symphonai-preview-editor" aria-label="Element note" onSubmit={event => {
       event.preventDefault()
-      const text = draft.text.trim()
-      if (!text) return
-      const next = { element: draft.element, text }
+      if (!draft.text.trim()) return
+      const next = { element: draft.element, text: draft.text }
+      submission.current = undefined
       setNotes(current => draft.index === undefined ? [...current, next] : current.map((note, index) => index === draft.index ? next : note))
       setDraft(undefined)
     }}>
@@ -295,12 +296,15 @@ function NativePreview({ sessionId, inputActions, useTabInfo, bridge }: PreviewP
     {notes.length > 0 && <section aria-label="Preview notes">
       <h3>Notes</h3>
       <ol>{notes.map((note, index) => <li key={index}>
-        <span>{note.element.page} · {note.element.tag} · {note.element.text}</span>
+        <PreviewChip {...previewNote(address || target || note.element.page, note)}/>
         <p>{note.text}</p>
-        <button type="button" disabled={!!draft} onClick={() => setDraft({ ...note, index })}>Edit</button>{' '}
-        <button type="button" disabled={!!draft} onClick={() => setNotes(current => current.filter((_, position) => position !== index))}>Remove</button>
+        <button type="button" disabled={!!draft || submitting} onClick={() => setDraft({ ...note, index })}>Edit</button>{' '}
+        <button type="button" disabled={!!draft || submitting} onClick={() => {
+          submission.current = undefined
+          setNotes(current => current.filter((_, position) => position !== index))
+        }}>Remove</button>
       </li>)}</ol>
-      <button type="button" disabled={!!draft} onClick={send}>Send</button>
+      <button type="button" disabled={!!draft || picking || submitting} onClick={() => { void send() }}>{submitting ? 'Sending…' : 'Send'}</button>
     </section>}
   </section>
 }

@@ -19,6 +19,7 @@ interface Agent {
   }
   session: object
 }
+type PromptPart = { type: 'text'; text: string } | { type: 'image'; mediaType: 'image/png'; data: string; name: string }
 type Tool = {
   name: string
   description: string
@@ -34,6 +35,9 @@ interface Context {
     transact(session: string, update: (snapshot: WorkSnapshot) => { data: WorkSnapshot; result: PreviewRecord | undefined }): Promise<PreviewRecord | undefined>
   } }
   sessionQuery: { readSession(id: string): Promise<{ session: { cwd?: string } }> }
+  sessionController: { prompt(request: {
+    sessionId: string; requestId: string; mode: 'queue'; content: PromptPart[]; clientTimeZone?: string
+  }, signal: AbortSignal): Promise<{ accepted: true }> }
   agents: { get(session: string): Agent | undefined }
   agentPresets: { composedPreset(ctx: Agent['ctx']): string | undefined }
   get(name: string): unknown
@@ -42,11 +46,45 @@ interface Context {
   effect(callback: () => () => void | Promise<void>): void
 }
 
-export const inject = ['webServer', 'connection', 'symphonaiBoard', 'sessionQuery', 'agents', 'agentPresets']
+export const inject = ['webServer', 'connection', 'symphonaiBoard', 'sessionQuery', 'sessionController', 'agents', 'agentPresets']
 const validId = (id: unknown): id is string => typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/.test(id)
 const failure = (error: unknown) => error instanceof Error ? error.message : 'Preview is unavailable.'
 const output: Tool['output'] = { schema: { type: 'object' }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] }
 const schema = (properties: Record<string, { type: string }>, required: string[]) => ({ type: 'object', properties, required, additionalProperties: false })
+
+class BodyTooLarge extends Error {}
+async function readJson(request: IncomingMessage, limit: number): Promise<unknown> {
+  let bytes = 0
+  const chunks: Buffer[] = []
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    bytes += buffer.length
+    if (bytes > limit) { request.resume(); throw new BodyTooLarge('The Preview request is too large.') }
+    chunks.push(buffer)
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+}
+
+function jsonResponse(response: ServerResponse, status: number, data: object = {}) {
+  response.writeHead(status, { 'Cache-Control': 'no-store', 'Content-Type': 'application/json' })
+  response.end(JSON.stringify(data))
+}
+
+function pngParts(images: unknown): PromptPart[] {
+  if (!Array.isArray(images)) throw new Error('Expected Preview images.')
+  const prefix = 'data:image/png;base64,'
+  return images.map((image: unknown, index) => {
+    if (typeof image !== 'string' || !image.startsWith(prefix) || image.length === prefix.length) {
+      throw new Error('A Preview screenshot is invalid.')
+    }
+    return { type: 'image', mediaType: 'image/png', data: image.slice(prefix.length), name: `preview-element-${index + 1}.png` }
+  })
+}
+
+function imageUnsupported(error: unknown) {
+  const value = error as { code?: string; details?: { reason?: string } } | null
+  return value?.code === 'session/attachment-invalid' && value.details?.reason === 'MODEL_DOES_NOT_SUPPORT_IMAGES'
+}
 
 export function apply(ctx: Context) {
   const files = staticPreviews()
@@ -141,12 +179,45 @@ export function apply(ctx: Context) {
   })
 
   ctx.effect(() => ctx.webServer.register({
+    kind: 'exact', path: '/symphonai/preview-send',
+    async handler(request, response) {
+      const reply = (status: number, data?: object) => jsonResponse(response, status, data)
+      const rejected = ctx.connection.requestRejection(request)
+      if (rejected !== undefined) return reply(rejected, { error: 'Preview access refused.' })
+      if (request.method !== 'POST') { response.setHeader('Allow', 'POST'); return reply(405) }
+      if (request.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') return reply(415)
+      const controller = new AbortController()
+      const disconnected = () => { if (!response.writableEnded) controller.abort() }
+      response.on('close', disconnected)
+      const signal = AbortSignal.any([controller.signal, lifetime.signal])
+      try {
+        const data = await readJson(request, 32 * 1024 * 1024) as {
+          session?: unknown; requestId?: unknown; text?: unknown; images?: unknown; clientTimeZone?: unknown
+        } | null
+        if (!validId(data?.session) || !validId(data.requestId) || typeof data.text !== 'string' || !data.text.trim() ||
+            (data.clientTimeZone !== undefined && typeof data.clientTimeZone !== 'string')) {
+          return reply(400, { error: 'Invalid Preview message.' })
+        }
+        const prompt = { sessionId: data.session, requestId: data.requestId, mode: 'queue' as const, clientTimeZone: data.clientTimeZone }
+        const text = { type: 'text' as const, text: data.text }
+        const images = pngParts(data.images)
+        let result: { accepted: true }
+        try { result = await ctx.sessionController.prompt({ ...prompt, content: [text, ...images] }, signal) }
+        catch (error) {
+          if (!images.length || !imageUnsupported(error)) throw error
+          result = await ctx.sessionController.prompt({ ...prompt, content: [text] }, signal)
+        }
+        if (!controller.signal.aborted) reply(200, result)
+      } catch (error) {
+        if (!controller.signal.aborted) reply(error instanceof BodyTooLarge ? 413 : 400, { error: failure(error) })
+      } finally { response.off('close', disconnected) }
+    },
+  }))
+
+  ctx.effect(() => ctx.webServer.register({
     kind: 'exact', path: '/symphonai/preview-target',
     async handler(request, response) {
-      const reply = (status: number, data: object = {}) => {
-        response.writeHead(status, { 'Cache-Control': 'no-store', 'Content-Type': 'application/json' })
-        response.end(JSON.stringify(data))
-      }
+      const reply = (status: number, data?: object) => jsonResponse(response, status, data)
       const rejected = ctx.connection.requestRejection(request)
       if (rejected !== undefined) return reply(rejected, { error: 'Preview access refused.' })
       if (request.method === 'GET') {
@@ -184,15 +255,7 @@ export function apply(ctx: Context) {
       response.on('close', disconnected)
       const signal = AbortSignal.any([controller.signal, lifetime.signal])
       try {
-        let bytes = 0
-        const chunks: Buffer[] = []
-        for await (const chunk of request.iterator({ destroyOnReturn: false })) {
-          const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-          bytes += buffer.length
-          if (bytes > 16384) { request.resume(); return reply(413) }
-          chunks.push(buffer)
-        }
-        const value = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+        const value = await readJson(request, 16384) as { session?: unknown; action?: unknown; file?: unknown; name?: unknown } | null
         if (!validId(value?.session)) return reply(400, { error: 'Invalid conversation.' })
         if (value.action === 'file' && typeof value.file === 'string') return reply(200, await showFile(value.session, value.file, signal))
         if (value.action === 'start' && typeof value.name === 'string') {
@@ -204,7 +267,7 @@ export function apply(ctx: Context) {
           return reply(200)
         }
         reply(400, { error: 'Invalid Preview action.' })
-      } catch (error) { if (!controller.signal.aborted) reply(400, { error: failure(error) }) }
+      } catch (error) { if (!controller.signal.aborted) reply(error instanceof BodyTooLarge ? 413 : 400, { error: failure(error) }) }
       finally { response.off('close', disconnected) }
     },
   }))

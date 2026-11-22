@@ -246,8 +246,11 @@ shell. Electron is pinned in `apps/shell/package.json`.
 The shell creates the `symphonai` profile from Harness's Web template and
 reinstalls the development bundle on startup using the repository's pinned
 Harness CLI. It uses the active `DSH_HOME` (default `~/.dsh`), so it shares
-that home's sessions, credentials and settings. The shipped Desktop profile
-is separate. External links open in your system browser. The host log is at
+that home's sessions and credentials. On first start, the shell imports model
+settings from Desktop when the app profile has no provider configuration.
+After import, change providers and defaults in the app's Settings and role
+models in **Settings → SymphonAI**. If Desktop has no model settings, set up
+the models in the app. External links open in your system browser. The host log is at
 `~/Library/Logs/SymphonAI/host.log`, with launch tokens masked.
 
 | Harness Desktop feature | In the SymphonAI development shell |
@@ -261,10 +264,11 @@ is separate. External links open in your system browser. The host log is at
 
 Open **Preview** from the conversation's right-sidebar tabs. The shell
 remembers the most recent preview selection per conversation.
-Use **Pick** to select an element, write a note, and save it. **Send** inserts
-the notes and computed styles into the conversation draft for review. The
-picker shows the captured element image in the note editor. The composer
-receives the note text.
+Use **Pick** to select an element, write a note, and save it. **Send** submits
+the notes together as one message, queued behind a running turn. The chat
+shows each note beneath an element chip. Hover over or focus a chip to see
+its HTML and computed styles. The message includes captured element images
+when the conversation's model accepts them.
 
 Preview pages use a separate Electron session. The shell blocks guest requests
 to the Harness host and injects no preload into a preview page. In the plain
