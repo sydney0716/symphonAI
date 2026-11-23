@@ -1,6 +1,6 @@
 # SymphonAI on DeepSeek Harness
 
-Specs 01a–01bF3: a Leader that reads and delegates through one `agent` tool, with independent implementers that cannot start agents. Harness remains an external dependency. All DSH packages target exactly `0.2.2-rc.3`. Spec 02a adds a live Agents panel to the right sidebar; 02bF4 routes every piece of work through a spec and a terminal report; 02bF6 adds follow-up spec ids, a composer status strip and a quiet Leader display; 03a runs up to three one-off checks through the implementer’s shell and derives the report outcome from real results.
+Specs 01a–01bF3: a Leader that reads and delegates through one `agent` tool, with independent implementers that cannot start agents. Harness remains an external dependency. All DSH packages target exactly `0.2.2-rc.5`. Spec 02a adds a live Agents panel to the right sidebar; 02bF4 routes every piece of work through a spec and a terminal report; 02bF6 adds follow-up spec ids, a composer status strip and a quiet Leader display; 03a runs up to three one-off checks through the implementer’s shell and derives the report outcome from real results.
 
 ## Build and install Web
 
@@ -135,7 +135,7 @@ Implementers use their immutable parent session metadata. Forks start a new hist
 
 ## Install Desktop
 
-Install a Desktop release whose Harness runtime is **0.2.2-rc.3**. Launch it once to initialize its profile, then fully quit it. Desktop must be managed with **its bundled CLI**, rather than the repository's npm-installed CLI.
+Install a Desktop release whose Harness runtime is **0.2.2-rc.5**. Launch it once to initialize its profile, then fully quit it. Desktop must be managed with **its bundled CLI**, rather than the repository's npm-installed CLI.
 
 On macOS, set this variable to the actual installed application path; its name is not significant:
 
@@ -218,7 +218,7 @@ categories remain unknown. [DeepSeek prices](https://api-docs.deepseek.com/quick
 The Agents panel shows recorded tokens and estimated cost on work cards and in
 loop details. The bundle also mounts Harness's experimental **Statistics**
 conversation tab for per-turn and per-step usage and timing. The Desktop
-0.2.2-rc.3 runtime already ships this package. Recheck the package-root row
+0.2.2-rc.5 runtime already ships this package. Recheck the package-root row
 and client load when upgrading Harness.
 
 ### Anthropic billing
@@ -267,10 +267,14 @@ the original Harness data. If a copied conversation uses an unsupported log
 format, the copy stays on disk. External links open in your system browser. The host log is at
 `~/Library/Logs/SymphonAI/host.log`, with launch tokens masked.
 
-**Settings → SymphonAI** shows the pinned Harness version. The app checks npm
-at most once a day for a newer release or release candidate. When a notice
-appears, ask for a reviewed move-to-version spec, then rerun `pnpm run app:install`
-after that change lands.
+**Settings → SymphonAI** shows the Harness version in use. This checkout moved
+to `0.2.2-rc.5` in 12j. Conversations written by rc.3 open in rc.5. An rc.3
+build cannot open rc.5 logs that contain the new DeepSeek web search event.
+Run
+`pnpm run harness:check` in the checkout to compare the repo's pin with npm's
+`latest` and `next` releases. If a newer version is available, ask Claude for a
+move spec. Make the update in the repo and rerun `pnpm run app:install` once the
+change lands. Release downloads will come later.
 
 | Harness Desktop feature | In SymphonAI |
 |---|---|

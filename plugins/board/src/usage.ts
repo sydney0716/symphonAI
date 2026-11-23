@@ -41,7 +41,7 @@ function addPriceSource(sources: PriceSource[], source: PriceSource) {
 }
 
 export function catalogPrices(model: unknown): Prices | undefined {
-  // Pinned rc.3 has no token price field on the public model listing.
+  // Pinned rc.5 has no token price field on the public model listing.
   const raw = (model as { pricing?: Prices } | undefined)?.pricing
   if (!raw) return undefined
   const prices = Object.fromEntries(tokenFields.flatMap(field => {

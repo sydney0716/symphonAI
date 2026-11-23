@@ -2,3 +2,14 @@ packages:
   - plugins/*
   - bundle
   - apps/*
+
+onlyBuiltDependencies:
+  - '@deepseek-ai/dsh-subprocess-local'
+  - esbuild
+  - koffi
+  - node-pty
+
+overrides:
+  '@deepseek-ai/dsh-brand': 0.2.2-rc.5
+  '@deepseek-ai/dsh-fs-patch': 0.2.2-rc.5
+  '@deepseek-ai/dsh-util-values': 0.2.2-rc.5

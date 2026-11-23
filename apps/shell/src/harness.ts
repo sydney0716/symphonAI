@@ -9,18 +9,16 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createInterface } from 'node:readline'
 import { loginEnvironment } from './launch-environment.js'
 import { defaultHomeName, HomeMigrationError, inspectHome, migrationNotice, pendingNotice, prepareHome } from './home-data.js'
-import { refreshHarnessUpdates } from './harness-updates.js'
 
 const repo = fileURLToPath(new URL('../../../', import.meta.url))
 const archiveName = 'symphonai-bundle-0.1.0.tgz'
 const profile = 'symphonai'
 // This overlay plugin starts even when the Preview plugin's services are unavailable.
-const updateRoutePlugin = `
-import { readFile } from 'node:fs/promises'
+const versionRoutePlugin = `
 export const inject = ['webServer', 'connection']
-export function apply(ctx, { pinned, cache }) {
+export function apply(ctx, { pinned }) {
   ctx.effect(() => ctx.webServer.register({
-    kind: 'exact', path: '/symphonai/harness-update',
+    kind: 'exact', path: '/symphonai/harness-version',
     async handler(request, response) {
       const reply = (status, body = {}) => {
         response.writeHead(status, { 'Cache-Control': 'no-store', 'Content-Type': 'application/json' })
@@ -29,9 +27,7 @@ export function apply(ctx, { pinned, cache }) {
       const rejection = ctx.connection.requestRejection(request)
       if (rejection !== undefined) return reply(rejection)
       if (request.method !== 'GET') { response.setHeader('Allow', 'GET'); return reply(405) }
-      const cached = await readFile(cache, 'utf8').then(JSON.parse).catch(() => undefined)
-      const available = cached?.pinned === pinned && typeof cached.available === 'string' ? cached.available : undefined
-      return reply(200, { pinned, available })
+      return reply(200, { pinned })
     },
   }))
 }
@@ -104,8 +100,6 @@ export class Harness {
   private readonly sensitive = new Set<string>()
   private readonly home: string
   private readonly legacy?: string
-  private readonly shutdown = new AbortController()
-  private updates?: Promise<void>
   private readonly bin: string
   private readonly node: string
   private readonly cli: string
@@ -247,13 +241,9 @@ export class Harness {
     const notice = join(this.home, pendingNotice)
     if (showMigrationNotice && await stat(notice).catch(missing)) {
       await showMigrationNotice(migrationNotice)
-      this.shutdown.signal.throwIfAborted()
+      if (this.stopped) throw new Error('Shell is closing.')
       await rm(notice, { force: true })
     }
-    const pinned: string = createRequire(this.anchor)('@deepseek-ai/dsh/package.json').version
-    const cache = join(this.home, 'symphonai', 'harness-update.json')
-    this.updates ??= refreshHarnessUpdates(cache, pinned, this.shutdown.signal, line => this.write(line))
-      .catch(() => { if (!this.stopped) this.write('Harness update status could not be saved.') })
     const run = (...args: string[]) => runAt(this.home, ...args)
     const manifest = join(this.home, 'profiles', profile, 'package.json')
     const loadManifest = async () => JSON.parse(await readFile(manifest, 'utf8')) as { dependencies?: Record<string, unknown> }
@@ -276,14 +266,17 @@ export class Harness {
     await run('plugin', '--profile', profile, 'add', this.archive)
 
     if (!this.overlay) {
+      const require = createRequire(this.anchor)
+      const pinned: string = this.resources ? require('@deepseek-ai/dsh/package.json').version
+        : require(join(repo, 'package.json')).devDependencies['@deepseek-ai/dsh']
       const directory = await mkdtemp(join(tmpdir(), 'symphonai-shell-'))
       if (this.stopped) { await rm(directory, { recursive: true, force: true }); throw new Error('Shell is closing.') }
       this.overlay = directory
-      const updatePlugin = join(directory, 'harness-update.mjs')
-      await writeFile(updatePlugin, updateRoutePlugin, { mode: 0o600 })
+      const versionPlugin = join(directory, 'harness-version.mjs')
+      await writeFile(versionPlugin, versionRoutePlugin, { mode: 0o600 })
       await writeFile(join(directory, 'preview.json'), JSON.stringify([{ insert: [
         { id: 'symphonai-native-preview', name: this.plugin, config: { launchEnvironment: this.login } },
-        { id: 'symphonai-harness-update', name: pathToFileURL(updatePlugin).href, config: { pinned, cache } },
+        { id: 'symphonai-harness-version', name: pathToFileURL(versionPlugin).href, config: { pinned } },
       ] }]), { mode: 0o600 })
     }
     let ready!: (url: URL) => void
@@ -328,10 +321,8 @@ export class Harness {
 
   async dispose() {
     this.stopped = true
-    this.shutdown.abort()
     if (this.active) await this.terminate(this.active)
     if (this.overlay) await rm(this.overlay, { recursive: true, force: true })
-    await this.updates
     if (this.log) await new Promise<void>(resolve => this.log!.end(resolve))
   }
 }

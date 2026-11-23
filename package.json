@@ -11,10 +11,11 @@
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p plugins/board/tsconfig.json --noEmit && pnpm --filter @symphonai/shell run typecheck",
     "pack:bundle": "pnpm run build && pnpm --dir bundle pack --pack-destination ../dist",
     "app": "pnpm run pack:bundle && pnpm --filter @symphonai/shell run build && pnpm --filter @symphonai/shell run start",
-    "app:install": "node apps/shell/build/install.mjs"
+    "app:install": "node apps/shell/build/install.mjs",
+    "harness:check": "node tools/harness-check.mjs"
   },
   "devDependencies": {
-    "@deepseek-ai/dsh": "0.2.2-rc.3",
+    "@deepseek-ai/dsh": "0.2.2-rc.5",
     "typescript": "5.9.3",
     "esbuild": "0.25.12",
     "@types/react": "18.3.27"

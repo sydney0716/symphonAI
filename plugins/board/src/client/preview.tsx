@@ -6,7 +6,7 @@ import type { WorkResponse } from '../work.js'
 import { PreviewChip, previewNote, previewNoteText, type PreviewNote } from './preview-chips.js'
 import { refreshWork, useWork } from './use-work.js'
 
-// The optional rc.3 Document Preview package owns this session-scoped slot.
+// The optional rc.5 Document Preview package owns this session-scoped slot.
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface SlotMap {
     'sidebar.right.tab.document.actions': {
