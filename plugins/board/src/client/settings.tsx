@@ -30,6 +30,56 @@ function ComputerSettings() {
     <p>Use the Computer menu to add a host or change the default.</p>
   </section>
 }
+type KeyPlan = { added: string[]; replace: string[] }
+type KeyCopyResult = { added: string[]; replaced: string[]; skipped: string[]; canceled?: boolean }
+
+function CopyApiKeys() {
+  const bridge = window.symphonaiShell as {
+    computer?: { remote: boolean }
+    phone?(action: 'keys-plan' | 'keys-copy', data?: 'new' | 'replace'): Promise<unknown>
+  } | undefined
+  const [plan, setPlan] = useState<KeyPlan>()
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState('')
+  if (!bridge?.computer?.remote || !bridge.phone) return null
+  const request = bridge.phone
+  const run = async (action: () => Promise<void>) => {
+    setBusy(true)
+    setMessage('')
+    try { await action() }
+    catch (error) {
+      const text = error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': Error: /, '') : 'Could not copy API keys.'
+      setMessage(text)
+      setPlan(undefined)
+    } finally { setBusy(false) }
+  }
+  const copy = (mode: 'new' | 'replace') => run(async () => {
+    const result = await request('keys-copy', mode) as KeyCopyResult
+    if (result.canceled) return
+    setPlan(undefined)
+    const changes = [
+      result.added.length ? 'Added ' + result.added.join(', ') + '.' : '',
+      result.replaced.length ? 'Replaced ' + result.replaced.join(', ') + '.' : '',
+      result.skipped.length ? 'Kept Ubuntu’s existing ' + result.skipped.join(', ') + '.' : '',
+    ].filter(Boolean)
+    setMessage(changes.join(' ') || 'No API keys were copied.')
+  })
+  return <section aria-label="Copy API keys">
+    <button type="button" disabled={busy} onClick={() => { void run(async () => {
+      setPlan(await request('keys-plan') as KeyPlan)
+    }) }}>Copy API keys from this Mac</button>
+    {plan && <div>
+      {plan.added.length > 0 && <p>Add <code>{plan.added.join(', ')}</code></p>}
+      {plan.replace.length > 0 && <p>Already on Ubuntu <code>{plan.replace.join(', ')}</code></p>}
+      {!plan.added.length && !plan.replace.length && <p>No API keys are saved on this Mac.</p>}
+      {plan.added.length > 0 && <button type="button" disabled={busy} onClick={() => { void copy('new') }}>Copy new keys</button>}
+      {plan.replace.length > 0 && <button type="button" disabled={busy} onClick={() => { void copy('replace') }}>Copy and replace existing keys</button>}
+      <button type="button" disabled={busy} onClick={() => setPlan(undefined)}>Cancel</button>
+    </div>}
+    {message && <p role="status">{message}</p>}
+  </section>
+}
+
 type PhoneStatus = {
   enabled: boolean
   domain?: string
@@ -246,6 +296,7 @@ function SymphonAISettings({ form }: { form: RolesForm }) {
     <h2>SymphonAI</h2>
     {harnessVersion && <p>Harness {harnessVersion}</p>}
     <ComputerSettings/>
+    <CopyApiKeys/>
     <AwakeSetting/>
     <PhoneAccess/>
     {state.status !== 'ready' ? <p role="status">{state.status === 'loading' ? 'Loading settings…' : 'Settings are unavailable.'}</p> : null}

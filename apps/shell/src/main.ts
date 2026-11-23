@@ -1,6 +1,6 @@
 import { writeFile } from 'node:fs/promises'
 import { connect as connectTLS } from 'node:tls'
-import { app, BrowserWindow, dialog, ipcMain, Menu, powerMonitor, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, powerMonitor, shell } from 'electron'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { installPreview, registerPreviewIpc } from './preview.js'
@@ -8,7 +8,7 @@ import { Harness } from './harness.js'
 import { HomeMigrationError } from './home-data.js'
 import { localComputer, readComputers, saveComputers, sshAliases } from './computers.js'
 import { RemoteConnection, type Computer } from './remote-connection.js'
-import { sshArguments } from './remote-install.js'
+import { copyCredentials, planCredentialCopy, RemoteError, sshArguments } from './remote-install.js'
 
 app.setName('SymphonAI')
 const actionScheme = 'symphonai-computer:'
@@ -17,9 +17,10 @@ const page = (content: string) => 'data:text/html;charset=utf-8,' + encodeURICom
 <meta charset="utf-8"><meta name="color-scheme" content="light dark">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; form-action symphonai-computer:">
 <title>SymphonAI</title><style>body{font:menu;display:grid;place-content:center;min-height:85vh;padding:12px}a{color:inherit;margin-right:1em}input{min-width:16em}</style>${content}`)
-const statusPage = (message: string, controls = false, remote = false) => page(
+const statusPage = (message: string, controls = false, remote = false, command?: string) => page(
   `<h1>${html(message)}</h1>` + (controls ? `<p><a href="${actionScheme}//retry/">${remote ? 'Reconnect' : 'Restart'}</a>
-   ${remote ? `<a href="${actionScheme}//local/">Switch to This Mac</a>` : ''}</p>` : ''))
+   ${remote ? `<a href="${actionScheme}//local/">Switch to This Mac</a>` : ''}</p>` : '') +
+   (command ? `<form method="get" action="${actionScheme}//copy/"><button type="submit">Copy command</button></form>` : ''))
 const preload = fileURLToPath(new URL('./preload.cjs', import.meta.url))
 const allowedPermission = (name: string) => ['clipboard-read', 'clipboard-sanitized-write', 'notifications'].includes(name)
 const originOf = (raw: string) => {
@@ -49,12 +50,14 @@ async function run() {
   let window: BrowserWindow | undefined
   let addWindow: BrowserWindow | undefined
   let hostOrigin: string | undefined
+  let keyPlan: { selection: number; plan: Awaited<ReturnType<typeof planCredentialCopy>> } | undefined
   let preview: ReturnType<typeof installPreview> | undefined
   let reconnect: ReturnType<typeof setTimeout> | undefined
   let idle: ReturnType<typeof setTimeout> | undefined
   let retries = 0
   let lostAt = 0
   let waking = false
+  let manualReconnect = false
   let connecting: number | undefined
   let quitting = false
   let quitAllowed = false
@@ -68,7 +71,35 @@ async function run() {
 
   ipcMain.handle('symphonai:phone', async (event, action: unknown, data: unknown) => {
     if (!window || !selected.remote || event.sender !== window.webContents || event.senderFrame !== event.sender.mainFrame ||
-        !hostOrigin || originOf(event.senderFrame.url) !== hostOrigin) throw new Error('Phone settings access refused.')
+        !hostOrigin || originOf(event.senderFrame.url) !== hostOrigin) throw new Error('Remote settings access refused.')
+    if (action === 'keys-plan') {
+      const current = selection
+      keyPlan = undefined
+      const plan = await planCredentialCopy(selected.id)
+      if (current !== selection) throw new Error('The connected computer changed.')
+      keyPlan = { selection: current, plan }
+      return plan
+    }
+    if (action === 'keys-copy' && (data === 'new' || data === 'replace')) {
+      const pending = keyPlan
+      if (!pending || pending.selection !== selection) throw new Error('Review the API key names again before copying.')
+      const host = selected
+      keyPlan = undefined
+      const { plan } = pending
+      const overwrite = data === 'replace'
+      const sections = [
+        ...(plan.added.length ? ['Add: ' + plan.added.join(', ')] : []),
+        ...(overwrite && plan.replace.length ? ['Replace: ' + plan.replace.join(', ')] : []),
+      ]
+      if (!sections.length) return { added: [], replaced: [], skipped: [] }
+      const { response } = await dialog.showMessageBox(window, {
+        type: 'question', message: `Copy API keys to ${host.label}?`, detail: sections.join('\n'),
+        buttons: ['Cancel', overwrite ? 'Copy and replace' : 'Copy'], defaultId: 0, cancelId: 0,
+      })
+      if (response !== 1) { if (selection === pending.selection) keyPlan ??= pending; return { canceled: true } }
+      if (selection !== pending.selection) throw new Error('The connected computer changed.')
+      return copyCredentials(host.id, plan, overwrite)
+    }
     if (action === 'reconnect') { remote?.disconnect(); return }
     if (action === 'save') {
       if (typeof data !== 'string' || data.length > 65_536) throw new Error('Invalid device certificate.')
@@ -156,7 +187,7 @@ async function run() {
     await render()
   }
 
-  function show(url: string, origin?: string) {
+  function show(url: string, origin?: string, copyCommand?: string) {
     const previous = window
     const next = new BrowserWindow({
       ...(previous && !previous.isDestroyed() ? previous.getBounds() : { width: 1400, height: 900 }),
@@ -187,6 +218,7 @@ async function run() {
         const action = new URL(url).hostname
         if (action === 'retry') select(selected)
         if (action === 'local') select(localComputer)
+        if (action === 'copy' && copyCommand) clipboard.writeText(copyCommand)
       } else external(url)
     })
     contents.on('will-redirect', event => {
@@ -221,7 +253,7 @@ async function run() {
     lostAt ||= Date.now()
     const stalled = Date.now() - lostAt >= 120_000
     const message = `Reconnecting to ${computer.label}…`
-    show(statusPage(reason ? message + ' ' + reason : message, stalled, true))
+    show(statusPage(reason ? message + ' ' + reason : message, stalled || !!reason, true))
     clearTimeout(reconnect)
     const seconds = waking ? 0 : ([1, 2, 5, 10][retries++] ?? 30)
     waking = false
@@ -247,7 +279,21 @@ async function run() {
     } catch (error) {
       if (quitting || seq !== selection) return
       const message = error instanceof Error ? error.message : 'Remote connection failed.'
-      scheduleReconnect(seq, computer, message, install)
+      if (error instanceof RemoteError && error.kind === 'network') {
+        scheduleReconnect(seq, computer, message, install)
+      } else {
+        manualReconnect = true
+        clearTimeout(reconnect)
+        if (error instanceof RemoteError && error.kind === 'auth') {
+          const key = error.keyPath
+          const argument = key && (/^[A-Za-z0-9_./~-]+$/.test(key) && !key.startsWith('-') ? key : "'" + key.replaceAll("'", "'\\''") + "'")
+          const command = key ? 'ssh-add --apple-use-keychain ' + (key.startsWith('-') ? '-- ' : '') + argument : 'ssh-copy-id ' + computer.id
+          const guidance = key
+            ? `Your SSH key ${key} has a passphrase, and SymphonAI can't type it. In Terminal, run ${command} once, then Reconnect.`
+            : `The Ubuntu account doesn't know any of this Mac's SSH keys. In Terminal, run ${command}, then Reconnect.`
+          show(statusPage(guidance, true, true, command), undefined, command)
+        } else show(statusPage(message, true, true))
+      }
     } finally { if (connecting === seq) connecting = undefined }
   }
 
@@ -255,6 +301,7 @@ async function run() {
     if (quitting) return
     const seq = ++selection
     selected = computer
+    keyPlan = undefined
     clearTimeout(reconnect)
     clearTimeout(idle)
     remote?.dispose()
@@ -262,6 +309,7 @@ async function run() {
     retries = 0
     lostAt = 0
     waking = false
+    manualReconnect = false
     menu()
     if (computer.remote) {
       remote = new RemoteConnection(computer)
@@ -295,7 +343,7 @@ async function run() {
   }
 
   powerMonitor.on('resume', () => {
-    if (!selected.remote || quitting || connecting === selection) return
+    if (!selected.remote || quitting || manualReconnect || connecting === selection) return
     if (lostAt) {
       clearTimeout(reconnect)
       void connectRemote(selection, selected, false)

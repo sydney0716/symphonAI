@@ -286,21 +286,44 @@ change lands. Release downloads will come later.
 ### Ubuntu server
 
 The Mac installer packages server archives for Ubuntu 22.04 or newer on
-arm64 and x64. A development checkout can build just the server archives with
-`pnpm run app:install --servers-only`. The SSH installer uses your OpenSSH
+arm64 and x64. In a development checkout, `pnpm run app` builds missing or
+outdated Ubuntu archives before opening. You can also build just the archives
+with `pnpm run app:install --servers-only`. The SSH installer uses your OpenSSH
 configuration and key. It installs the server under `~/.symphonai-app/server/`
 and installs Linux dependencies on Ubuntu, where npm registry access is needed.
 Harness listens on Ubuntu's loopback address. The `symphonai.service` user unit
 logs to the journal and keeps the latest and previous server versions.
 
 If Ubuntu refuses to enable linger, run the `sudo loginctl enable-linger`
-command shown during setup. Enter API keys on the computer where Harness runs.
+command shown during setup. The first server installation copies saved API
+key references from this Mac over SSH. SymphonAI uses the Mac’s
+`~/.symphonai-app/.credentials.yaml` first and fills missing names from
+`~/.dsh/.credentials.yaml`. Ubuntu keeps any existing names on first install.
+Browser sessions and account grants stay in the credential store where they
+were created.
+
+To update keys later, connect to Ubuntu and use **Settings → SymphonAI →
+Copy API keys from this Mac**. Review the names and confirm any replacements.
+The app updates Ubuntu’s credential file without restarting Harness.
 
 In the Mac app, choose **Computer → Add computer…** and select an SSH alias or
 enter `user@host`. The first remote becomes the default. The app connects
 through a loopback-only SSH forward and reconnects if it loses the connection.
 Choose **This Mac** to work locally. Remote work continues when the Mac sleeps,
 switches computers, or quits the app.
+
+If the connection reports a passphrase-protected key, run the displayed
+`ssh-add --apple-use-keychain` command on the Mac, then choose **Reconnect**.
+Add these lines under the matching `Host` entry in `~/.ssh/config` to reuse the
+passphrase after a restart.
+
+```sshconfig
+  UseKeychain yes
+  AddKeysToAgent yes
+```
+
+If Ubuntu did not accept a key, run the displayed `ssh-copy-id` command to
+authorize your Mac key on that account, then choose **Reconnect**.
 
 #### Where projects live
 

@@ -2,6 +2,7 @@ import { execFile, spawn } from 'node:child_process'
 import { randomBytes, randomUUID, X509Certificate } from 'node:crypto'
 import { chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
+import { createRequire } from 'node:module'
 import { homedir, networkInterfaces } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -412,6 +413,130 @@ export function restartPhoneHost() {
 }
 
 
+export const referenceName = /^[A-Za-z_][A-Za-z0-9_]*$/
+type CredentialRefs = Record<string, string>
+
+function credentialPackages(anchor: string) {
+  const cli = createRequire(createRequire(anchor).resolve('@deepseek-ai/dsh/package.json'))
+  const base = createRequire(cli.resolve('@deepseek-ai/dsh-base/package.json'))
+  return createRequire(base.resolve('@deepseek-ai/dsh-credentials-local/package.json'))
+}
+
+function referenceMap(value: unknown): CredentialRefs {
+  if (typeof value !== 'object' || value === null || Array.isArray(value) ||
+      Object.entries(value).some(([name, entry]) => !referenceName.test(name) || typeof entry !== 'string' || !entry.length)) {
+    throw new Error('Invalid credential references.')
+  }
+  return value as CredentialRefs
+}
+
+export function credentialDocument(anchor: string, text: string) {
+  const { isMap, parseDocument } = credentialPackages(anchor)('yaml') as {
+    isMap(value: unknown): boolean
+    parseDocument(text: string, options: object): {
+      errors: unknown[]
+      toJS(options: object): unknown
+      get(key: string, keepScalar?: boolean): unknown
+      createNode(value: unknown): { comment?: string; commentBefore?: string }
+      set(key: string, value: unknown): void
+      setIn(path: string[], value: string): void
+      toString(options: object): string
+    }
+  }
+  const doc = parseDocument(text, { prettyErrors: false, uniqueKeys: true })
+  if (doc.errors.length) throw new Error('Invalid credential document.')
+  const root = doc.toJS({ maxAliasCount: 100 }) ?? {}
+  if (typeof root !== 'object' || root === null || Array.isArray(root) ||
+      (Object.keys(root).length > 0 && (!('version' in root) || root.version !== 1))) {
+    throw new Error('Invalid credential document.')
+  }
+  const refs = 'refs' in root && root.refs != null ? referenceMap(root.refs) : {}
+  return { doc, refs, refsMap: isMap(doc.get('refs', true)) }
+}
+
+const credentialFile = join(home, '.credentials.yaml')
+export const ubuntuCredentialError = 'Ubuntu’s credential file could not be parsed. No API keys were written.'
+const anchor = join(runtime, 'package.json')
+
+async function ubuntuCredentials() {
+  try { return credentialDocument(anchor, (await optional(credentialFile)) ?? '') }
+  catch { throw new Error(ubuntuCredentialError) }
+}
+
+async function mergeCredentials(incoming: CredentialRefs, allowed: string[]) {
+  const { withFileLock, writeFileAtomic } = credentialPackages(anchor)('@deepseek-ai/dsh-atomic-write') as {
+    withFileLock<T>(file: string, action: () => Promise<T>, options: { waitMs: number }): Promise<T>
+    writeFileAtomic(file: string, content: string, options: { mode: number; dirMode: number }): Promise<void>
+  }
+  return withFileLock(credentialFile, async () => {
+    const { doc, refs, refsMap } = await ubuntuCredentials()
+    let hasRefsMap = refsMap
+    const overwrite = new Set(allowed)
+    const result = { added: [] as string[], replaced: [] as string[], skipped: [] as string[] }
+    for (const [name, value] of Object.entries(incoming)) {
+      const existing = Object.hasOwn(refs, name)
+      if (existing && !overwrite.has(name)) {
+        result.skipped.push(name)
+        continue
+      }
+      if (doc.get('version') === undefined) doc.set('version', 1)
+      if (!hasRefsMap) {
+        const old = doc.get('refs', true) as { comment?: string; commentBefore?: string } | undefined
+        const next = doc.createNode(refs)
+        if (old?.comment) next.comment = old.comment
+        if (old?.commentBefore) next.commentBefore = old.commentBefore
+        doc.set('refs', next)
+        hasRefsMap = true
+      }
+      doc.setIn(['refs', name], value)
+      const changed = existing ? result.replaced : result.added
+      changed.push(name)
+    }
+    if (result.added.length || result.replaced.length) {
+      await writeFileAtomic(credentialFile, doc.toString({ lineWidth: 0 }), { mode: 0o600, dirMode: 0o700 })
+    }
+    return result
+  }, { waitMs: 10_000 })
+}
+
+async function readCredentialInput() {
+  const chunks: Buffer[] = []
+  let bytes = 0
+  for await (const chunk of process.stdin) {
+    bytes += chunk.length
+    if (bytes > 4 * 1024 * 1024) throw new Error('Credential transfer is too large.')
+    chunks.push(chunk)
+  }
+  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')) as { rows?: unknown; refs?: unknown; replace?: unknown } }
+  catch { throw new Error('Invalid credential transfer.') }
+}
+
+async function credentialCommand(command: string) {
+  try {
+    if (command === '--credential-names') {
+      const { refs } = await ubuntuCredentials()
+      console.log(JSON.stringify({ names: Object.keys(refs) }))
+      return
+    }
+    const input = await readCredentialInput()
+    const refs = referenceMap(input.refs ?? {})
+    if (command === '--import-install-state') {
+      if (Array.isArray(input.rows) && input.rows.length) {
+        await publish(join(state, '.incoming-model-rows.json'), JSON.stringify(input.rows))
+      }
+      if (Object.keys(refs).length) await mergeCredentials(refs, [])
+      return
+    }
+    if (!Array.isArray(input.replace) || input.replace.some(name => typeof name !== 'string' || !referenceName.test(name))) {
+      throw new Error('Invalid credential transfer.')
+    }
+    console.log(JSON.stringify(await mergeCredentials(refs, input.replace as string[])))
+  } catch (error) {
+    const message = error instanceof Error && error.message === ubuntuCredentialError ? ubuntuCredentialError : 'Could not copy API keys to Ubuntu.'
+    console.log(JSON.stringify({ error: message }))
+  }
+}
+
 async function freePort() {
   const listener = createServer()
   return new Promise<number>((resolve, reject) => {
@@ -475,7 +600,10 @@ async function run() {
 
 const entry = basename(process.argv[1] ?? '')
 if (entry === 'server.mjs' || entry === 'server.js') {
-  const task = process.argv.includes('--run-caddy') ? runCaddy(false)
+  const command = process.argv[2] ?? ''
+  const credentialCommands = ['--credential-names', '--merge-credentials', '--import-install-state']
+  const task = credentialCommands.includes(command) ? credentialCommand(command)
+    : process.argv.includes('--run-caddy') ? runCaddy(false)
     : process.argv.includes('--reload-caddy') ? runCaddy(true)
     : process.argv.includes('--prepare-caddy') ? prepareCaddy() : run()
   void task.catch(error => {

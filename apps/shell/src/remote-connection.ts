@@ -4,7 +4,7 @@ import { createConnection, createServer } from 'node:net'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
-import { ensureServer, readRemoteServer, sshArguments } from './remote-install.js'
+import { diagnoseAuthentication, ensureServer, readRemoteServer, remoteError, RemoteError, sshArguments } from './remote-install.js'
 
 export type Computer = { id: string; label: string; remote: boolean }
 
@@ -50,10 +50,7 @@ export async function openForward(host: string, peer: string, targetPort: number
       if (await accepts(port)) return { port, closed, close }
       await wait(150, undefined, { signal })
     }
-    if (/permission denied/i.test(error)) throw new Error('SSH authentication failed.')
-    if (/could not resolve|connection refused|no route|timed out/i.test(error)) throw new Error('SSH host unreachable.')
-    if (/host key verification/i.test(error)) throw new Error('SSH host key verification failed.')
-    throw new Error('SSH port forward could not start.')
+    throw remoteError('SSH port forward could not start.', error)
   } catch (failure) { close(); throw failure }
 }
 
@@ -104,7 +101,7 @@ export class RemoteConnection {
       const url = new URL('http://127.0.0.1:' + this.port)
       url.searchParams.set('token', info.token)
       const response = await fetch(url, { redirect: 'manual', signal: AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(5000)]) })
-        .catch(() => { throw new Error('Server did not start.') })
+        .catch(() => { throw new RemoteError('Could not reach the server through SSH.', 'network') })
       if (!response.ok && response.status !== 302 && response.status !== 303) throw new Error('Server did not start.')
       this.cookie = response.headers.getSetCookie().map(line => line.split(';')[0]).join('; ')
       void forward.closed.then(() => this.closePreviews())
@@ -113,6 +110,9 @@ export class RemoteConnection {
       this.forward?.close()
       const error = reason instanceof Error ? reason.message : 'Remote connection failed.'
       void this.log(error).catch(() => {})
+      if (reason instanceof RemoteError && reason.kind === 'auth' && !this.lifetime.signal.aborted) {
+        throw await diagnoseAuthentication(this.computer.id)
+      }
       throw reason
     }
   }
