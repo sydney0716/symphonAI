@@ -1,5 +1,6 @@
 import electron = require('electron')
 
+import type { ComputerAction, ComputersBridge } from './computer-contract.js'
 import type { PreviewEvent, ShellPreview } from './preview-contract.js'
 
 const argument = process.argv.find(value => value.startsWith('--symphonai-host-origin='))
@@ -18,11 +19,36 @@ if (process.isMainFrame && origin && window.location.origin === origin) {
   }
   const computerArg = process.argv.find(value => value.startsWith('--symphonai-computer='))
   const computer = computerArg && JSON.parse(computerArg.slice('--symphonai-computer='.length))
+  const command = (action: string, ...args: (string | boolean | undefined)[]) => ipcRenderer.invoke('symphonai:computers', action, ...args)
+  const computerTree: ComputersBridge = {
+    snapshot: () => command('snapshot'),
+    subscribe(listener) {
+      ipcRenderer.on('symphonai:computers-change', listener)
+      return () => { ipcRenderer.off('symphonai:computers-change', listener) }
+    },
+    receive(listener) {
+      const relay = (_event: Electron.IpcRendererEvent, action: ComputerAction) => listener(action)
+      ipcRenderer.on('symphonai:computer-action', relay)
+      return () => { ipcRenderer.off('symphonai:computer-action', relay) }
+    },
+    ready: () => command('ready'),
+    openConversation: (id, sessionId) => command('open', id, sessionId),
+    activate: id => command('activate', id),
+    start: (id, workspaceId) => command('new', id, workspaceId),
+    addWorkspace: id => command('workspace', id),
+    reconnect: id => command('retry', id),
+    copyCommand: id => command('copy', id),
+    setCollapsed: (id, collapsed) => command('collapse', id, collapsed),
+    add: () => command('add'),
+    rename: (id, label) => command('rename', id, label),
+    remove: id => command('remove', id),
+    makeDefault: id => command('default', id),
+  }
   electron.contextBridge.exposeInMainWorld('symphonaiShell', Object.freeze({
     version: process.versions.electron,
     platform: process.platform,
     computer,
-    computers: () => ipcRenderer.invoke('symphonai:computers'),
+    computerTree,
     phone: (action: string, data?: string) => ipcRenderer.invoke('symphonai:phone', action, data),
     preview,
   }))

@@ -6,15 +6,16 @@ import { sshArguments } from './remote-install.js'
 import type { Computer } from './remote-connection.js'
 
 export const localComputer: Computer = { id: 'local', label: 'This Mac', remote: false }
-export interface Computers { hosts: Computer[]; defaultId: string }
+export interface Computers { hosts: Computer[]; defaultId: string; collapsed?: Record<string, boolean> }
 
 export async function readComputers(file: string): Promise<Computers> {
   try {
-    const { hosts, defaultId } = JSON.parse(await readFile(file, 'utf8')) as Computers
+    const { hosts, defaultId, collapsed } = JSON.parse(await readFile(file, 'utf8')) as Computers
     if (!Array.isArray(hosts)) throw new Error()
     for (const host of hosts) sshArguments(host.id)
-    return { hosts: hosts.map(host => ({ id: host.id, label: host.id, remote: true })),
-      defaultId: hosts.some(host => host.id === defaultId) ? defaultId : 'local' }
+    return { hosts: hosts.map(host => ({ id: host.id, label: typeof host.label === 'string' && host.label.trim() && host.label.length <= 80 ? host.label : host.id, remote: true })),
+      defaultId: hosts.some(host => host.id === defaultId) ? defaultId : 'local',
+      collapsed: Object.fromEntries(['local', ...hosts.map(host => host.id)].filter(id => collapsed?.[id] === true).map(id => [id, true])) }
   } catch { return { hosts: [], defaultId: 'local' } }
 }
 

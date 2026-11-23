@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { exportedModelRows } from './model-settings.js'
 import { credentialDocument, referenceName, ubuntuCredentialError } from './server.js'
 
-interface Version { version: string; commit: string; dsh: string }
+interface Version { version: string; commit: string; content: string; dsh: string }
 export interface RemoteServer {
   port: number
   token: string
@@ -19,7 +19,7 @@ export interface RemoteServer {
   pid: number
 }
 type Progress = (step: string) => void
-const installation = /^[\w.-]+-[a-f0-9]{7,40}$/
+const installation = /^[\w.-]+-[a-f0-9]{7,40}(?:-[a-f0-9]{12})?$/
 const quote = (arg: string) => "'" + arg.replaceAll("'", "'\\''") + "'"
 
 export function sshArguments(host: string, options: string[] = []) {
@@ -181,10 +181,15 @@ root="$HOME/.symphonai-app"
 export XDG_RUNTIME_DIR="\${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 export DBUS_SESSION_BUS_ADDRESS="\${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
 for n in $(seq 1 120); do
-  if systemctl --user is-active --quiet symphonai.service && test -s "$root/symphonai/server.json"; then
-    if "$root/server/current/node" -e 'const x=require(process.argv[1]); if (x.version+"-"+x.commit!==process.argv[2])process.exit(1)' "$root/symphonai/server.json" "$1"; then
-      exit 0
-    fi
+  if test "$(readlink "$root/server/current")" = "$1" &&
+     systemctl --user is-active --quiet symphonai.service && test -s "$root/symphonai/server.json"; then
+    pid=$(systemctl --user show --property MainPID --value symphonai.service)
+    if "$root/server/current/node" -e '
+      const live = require(process.argv[1])
+      const pkg = require(process.argv[2])
+      if (live.version !== pkg.version || live.commit !== pkg.commit || live.pid !== Number(process.argv[3]) ||
+          [pkg.version, pkg.commit, pkg.content].join("-") !== process.argv[4]) process.exit(1)
+    ' "$root/symphonai/server.json" "$root/server/current/versions.json" "$pid" "$1"; then exit 0; fi
   fi
   sleep 1
 done
@@ -305,8 +310,8 @@ export async function ensureServer(sshHost: string, progress: Progress = () => {
   const folder = process.env.SYMPHONAI_SERVER_PACKAGES ?? (packaged && !process.defaultApp ? join(packaged, 'servers') : dev)
   const version: Version = await readFile(join(folder, 'versions.json'), 'utf8').then(JSON.parse)
     .catch(() => { throw new RemoteError('Server packages are missing. Run pnpm run app:install --servers-only in the checkout, or reinstall the Mac app.', 'packages') })
-  const key = version.version + '-' + version.commit
-  if (!installation.test(key)) throw new Error('Invalid local server package version.')
+  const key = [version.version, version.commit, version.content].join('-')
+  if (!/^[a-f0-9]{7,40}$/.test(version.commit) || !/^[a-f0-9]{12}$/.test(version.content) || !installation.test(key)) throw new Error('Invalid local server package version.')
   let archive = ''
   let digest = ''
   let rows: Awaited<ReturnType<typeof exportedModelRows>> = []

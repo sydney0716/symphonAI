@@ -1,12 +1,14 @@
+import { createHash } from 'node:crypto'
 import { writeFile } from 'node:fs/promises'
 import { connect as connectTLS } from 'node:tls'
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, powerMonitor, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, powerMonitor, shell, WebContentsView, type IpcMainInvokeEvent, type WebContents } from 'electron'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import type { ComputerAction, ComputerCatalog, ComputerRow, ComputerSnapshot } from './computer-contract.js'
 import { installPreview, registerPreviewIpc } from './preview.js'
 import { Harness } from './harness.js'
 import { HomeMigrationError } from './home-data.js'
-import { localComputer, readComputers, saveComputers, sshAliases } from './computers.js'
+import { localComputer, readComputers, saveComputers, sshAliases, type Computers } from './computers.js'
 import { RemoteConnection, type Computer } from './remote-connection.js'
 import { copyCredentials, planCredentialCopy, RemoteError, sshArguments } from './remote-install.js'
 
@@ -17,10 +19,7 @@ const page = (content: string) => 'data:text/html;charset=utf-8,' + encodeURICom
 <meta charset="utf-8"><meta name="color-scheme" content="light dark">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; form-action symphonai-computer:">
 <title>SymphonAI</title><style>body{font:menu;display:grid;place-content:center;min-height:85vh;padding:12px}a{color:inherit;margin-right:1em}input{min-width:16em}</style>${content}`)
-const statusPage = (message: string, controls = false, remote = false, command?: string) => page(
-  `<h1>${html(message)}</h1>` + (controls ? `<p><a href="${actionScheme}//retry/">${remote ? 'Reconnect' : 'Restart'}</a>
-   ${remote ? `<a href="${actionScheme}//local/">Switch to This Mac</a>` : ''}</p>` : '') +
-   (command ? `<form method="get" action="${actionScheme}//copy/"><button type="submit">Copy command</button></form>` : ''))
+const statusPage = (message: string) => page(`<h1>${html(message)}</h1>`)
 const preload = fileURLToPath(new URL('./preload.cjs', import.meta.url))
 const allowedPermission = (name: string) => ['clipboard-read', 'clipboard-sanitized-write', 'notifications'].includes(name)
 const originOf = (raw: string) => {
@@ -40,42 +39,395 @@ function phoneURL(raw: unknown) {
   return url
 }
 
+type Machine = {
+  computer: Computer
+  state: ComputerRow['state']
+  view?: WebContentsView
+  preview?: ReturnType<typeof installPreview>
+  origin?: string
+  cookie?: string
+  remote?: RemoteConnection
+  catalog?: ComputerCatalog
+  socketError?: string
+  command?: string
+  generation: number
+  retries: number
+  timer?: ReturnType<typeof setTimeout>
+  ready: boolean
+  connecting?: boolean
+  startupUnavailable?: boolean
+  pending?: ComputerAction
+}
+
 async function run() {
   const computerFile = join(app.getPath('userData'), 'computers.json')
   let computers = await readComputers(computerFile)
-  let selected = localComputer
-  let selection = 0
-  let local: { runner: Harness; ready: ReturnType<Harness['start']> } | undefined
-  let remote: RemoteConnection | undefined
-  let window: BrowserWindow | undefined
+  const window = new BrowserWindow({ width: 1400, height: 900, title: 'SymphonAI — This Mac',
+    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } })
+  const machines = new Map<string, Machine>()
+  const senderMachine = new Map<WebContents, Machine>()
+  const local = new Harness(app.isPackaged ? process.resourcesPath : undefined)
   let addWindow: BrowserWindow | undefined
-  let hostOrigin: string | undefined
+  let selected = 'local'
+  let startup: string | undefined = computers.defaultId
+  let selection = 0
   let keyPlan: { selection: number; plan: Awaited<ReturnType<typeof planCredentialCopy>> } | undefined
-  let preview: ReturnType<typeof installPreview> | undefined
-  let reconnect: ReturnType<typeof setTimeout> | undefined
-  let idle: ReturnType<typeof setTimeout> | undefined
-  let retries = 0
-  let lostAt = 0
-  let waking = false
-  let manualReconnect = false
-  let connecting: number | undefined
   let quitting = false
   let quitAllowed = false
-  registerPreviewIpc(() => preview)
+  let refreshing = false
+  let lastPoll = Number.NEGATIVE_INFINITY
+  let pollTimer: ReturnType<typeof setTimeout> | undefined
+  // Leave time for the request and renderer update within the five-second target.
+  const catalogInterval = 4750
 
-  ipcMain.handle('symphonai:computers', event => {
-    if (!window || event.sender !== window.webContents || event.senderFrame !== event.sender.mainFrame ||
-        !hostOrigin || originOf(event.senderFrame.url) !== hostOrigin) throw new Error('Computer settings access refused.')
-    return { ...computers, selected: selected.id }
+  Menu.setApplicationMenu(Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }]))
+  void window.loadURL(statusPage('Starting Harness…')).catch(() => {})
+  registerPreviewIpc(contents => senderMachine.get(contents)?.preview)
+
+  function publish() {
+    for (const machine of machines.values()) {
+      const contents = machine.view?.webContents
+      if (contents && !contents.isDestroyed()) contents.send('symphonai:computers-change')
+    }
+  }
+
+  function checkSender(event: IpcMainInvokeEvent) {
+    const machine = senderMachine.get(event.sender)
+    if (!machine?.origin || event.senderFrame !== event.sender.mainFrame ||
+        originOf(event.senderFrame.url) !== machine.origin) throw new Error('Computer settings access refused.')
+    return machine
+  }
+
+  function snapshot(): ComputerSnapshot {
+    return { selected, defaultId: computers.defaultId, computers: [...machines.values()].map(machine => ({
+      ...machine.computer, state: machine.state, catalog: machine.catalog,
+      error: machine.socketError, canCopy: !!machine.command, collapsed: computers.collapsed?.[machine.computer.id] === true,
+    })) }
+  }
+
+  function resize() {
+    const { width, height } = window.getContentBounds()
+    for (const machine of machines.values()) machine.view?.setBounds({ x: 0, y: 0, width, height })
+  }
+  window.on('resize', resize)
+
+  function choose(machine: Machine) {
+    if (!machine.view) return
+    if (selected !== machine.computer.id) {
+      selected = machine.computer.id
+      selection++
+      keyPlan = undefined
+    }
+    window.setTitle('SymphonAI — ' + machine.computer.label)
+    for (const view of machines.values()) view.view?.setVisible(view === machine)
+    machine.view.webContents.focus()
+    publish()
+  }
+
+  function detach(machine: Machine) {
+    const view = machine.view
+    machine.view = undefined
+    machine.origin = undefined
+    machine.ready = false
+    if (!view) return
+    senderMachine.delete(view.webContents)
+    window.contentView.removeChildView(view)
+    view.webContents.close({ waitForBeforeUnload: false })
+  }
+
+  function configureView(machine: Machine, origin: string) {
+    if (machine.view && machine.origin === origin) return machine.view
+    detach(machine)
+    const partition = createHash('sha256').update(machine.computer.id).digest('hex').slice(0, 20)
+    const view = new WebContentsView({ webPreferences: {
+      contextIsolation: true, sandbox: true, nodeIntegration: false, webviewTag: true, preload,
+      partition: 'persist:symphonai-host-' + partition,
+      additionalArguments: ['--symphonai-host-origin=' + origin, '--symphonai-computer=' + JSON.stringify(machine.computer)],
+    } })
+    machine.view = view
+    machine.origin = origin
+    const contents = view.webContents
+    senderMachine.set(contents, machine)
+    contents.session.setPermissionCheckHandler((sender, permission, requestingOrigin, details) =>
+      Boolean(sender === contents && !contents.isDestroyed() && originOf(contents.getURL()) === origin &&
+        requestingOrigin === origin && details.isMainFrame && allowedPermission(permission)))
+    contents.session.setPermissionRequestHandler((sender, permission, callback, details) =>
+      callback(Boolean(sender === contents && !contents.isDestroyed() && originOf(contents.getURL()) === origin &&
+        originOf(details.requestingUrl) === origin && details.isMainFrame && allowedPermission(permission))))
+    machine.preview = installPreview(contents, origin, machine.remote, 'persist:symphonai-preview-' + partition)
+    contents.on('will-navigate', event => {
+      if (originOf(event.url) !== origin) { event.preventDefault(); external(event.url) }
+    })
+    contents.on('will-redirect', event => {
+      if (event.isMainFrame && originOf(event.url) !== origin) { event.preventDefault(); external(event.url) }
+    })
+    contents.setWindowOpenHandler(({ url }) => { external(url); return { action: 'deny' } })
+    contents.on('did-start-navigation', event => {
+      if (event.isMainFrame && !event.isSameDocument) machine.ready = false
+    })
+    window.contentView.addChildView(view)
+    resize()
+    view.setVisible(selected === machine.computer.id)
+    return view
+  }
+
+  function deliver(machine: Machine) {
+    if (machine.ready && machine.pending && machine.view && machine.state === 'connected') {
+      machine.view.webContents.send('symphonai:computer-action', machine.pending)
+      machine.pending = undefined
+    }
+  }
+
+  function open(machine: Machine, command?: ComputerAction) {
+    if (machine.state !== 'connected' || !machine.view) return
+    startup = undefined
+    if (command) machine.pending = command
+    choose(machine)
+    deliver(machine)
+  }
+
+  async function fetchCatalog(machine: Machine) {
+    const { origin, cookie, generation } = machine
+    if (!origin || !cookie || machine.state !== 'connected') return
+    try {
+      const response = await fetch(origin + '/symphonai/sessions', {
+        headers: { Cookie: cookie }, redirect: 'error', signal: AbortSignal.timeout(3500),
+      })
+      if (!response.ok || machine.generation !== generation || machine.state !== 'connected') return
+      const data = await response.json() as ComputerCatalog
+      if (Array.isArray(data.workspaces) && Array.isArray(data.ungrouped) && machine.generation === generation &&
+          machine.state === 'connected' && JSON.stringify(data) !== JSON.stringify(machine.catalog)) {
+        machine.catalog = data
+        publish()
+      }
+    } catch { /* Retain the last catalogue during transport failures. */ }
+  }
+
+  async function poll() {
+    clearTimeout(pollTimer)
+    if (quitting || refreshing || !window.isFocused()) return
+    const delay = lastPoll + catalogInterval - Date.now()
+    if (delay > 0) {
+      pollTimer = setTimeout(() => { void poll() }, delay)
+      return
+    }
+    refreshing = true
+    lastPoll = Date.now()
+    try { await Promise.all([...machines.values()].map(fetchCatalog)) }
+    finally {
+      refreshing = false
+      if (!quitting && window.isFocused()) {
+        pollTimer = setTimeout(() => { void poll() }, Math.max(0, lastPoll + catalogInterval - Date.now()))
+      }
+    }
+  }
+
+  function linked(machine: Machine, url: URL, cookie: string) {
+    const view = configureView(machine, url.origin)
+    machine.state = 'connected'
+    machine.cookie = cookie
+    machine.command = undefined
+    machine.socketError = undefined
+    machine.retries = 0
+    machine.startupUnavailable = false
+    machine.ready = false
+    void view.webContents.loadURL(url.href).catch(() => {})
+    if (startup === machine.computer.id || selected === machine.computer.id) choose(machine)
+    if (startup === machine.computer.id) startup = undefined
+    publish()
+    void fetchCatalog(machine)
+  }
+
+  function retry(machine: Machine, install: boolean, immediate = false) {
+    if (quitting) return
+    clearTimeout(machine.timer)
+    machine.state = machine.startupUnavailable ? 'offline' : 'reconnecting'
+    const seconds = immediate ? 0 : ([1, 2, 5, 10][machine.retries++] ?? 30)
+    machine.timer = setTimeout(() => { void connect(machine, install) }, seconds * 1000)
+    publish()
+  }
+
+  async function connect(machine: Machine, install: boolean) {
+    if (quitting || !machine.remote || machine.connecting) return
+    machine.connecting = true
+    clearTimeout(machine.timer)
+    machine.timer = undefined
+    const generation = ++machine.generation
+    machine.state = machine.startupUnavailable ? 'offline' : 'reconnecting'
+    publish()
+    let linger: string | undefined
+    try {
+      const host = await machine.remote.connect(install, step => {
+        if (step.startsWith('To keep ')) linger = step
+      })
+      if (quitting || generation !== machine.generation) return
+      linked(machine, host.url, host.cookie)
+      if (linger) void dialog.showMessageBox(window, { type: 'info', message: linger })
+      void host.closed.then(() => {
+        if (generation !== machine.generation || quitting) return
+        retry(machine, false)
+      })
+    } catch (error) {
+      if (quitting || generation !== machine.generation) return
+      if (startup === machine.computer.id) {
+        startup = undefined
+        machine.startupUnavailable = true
+      }
+      machine.socketError = error instanceof Error ? error.message : 'Remote connection failed.'
+      machine.command = undefined
+      if (error instanceof RemoteError && error.kind === 'network') {
+        retry(machine, install)
+        return
+      }
+      if (error instanceof RemoteError && error.kind === 'auth') {
+        const key = error.keyPath
+        const argument = key && (/^[A-Za-z0-9_./~-]+$/.test(key) && !key.startsWith('-') ? key : "'" + key.replaceAll("'", "'\\''") + "'")
+        const command = key ? 'ssh-add --apple-use-keychain ' + (key.startsWith('-') ? '-- ' : '') + argument : 'ssh-copy-id ' + machine.computer.id
+        machine.command = command
+        machine.socketError = key
+          ? `Your SSH key ${key} has a passphrase, and SymphonAI can't type it. In Terminal, run ${command} once, then Reconnect.`
+          : `The Ubuntu account doesn't know any of this Mac's SSH keys. In Terminal, run ${command}, then Reconnect.`
+      }
+      machine.state = 'offline'
+      publish()
+    } finally { machine.connecting = false }
+  }
+
+  function addRemote(computer: Computer) {
+    const machine: Machine = { computer, remote: new RemoteConnection(computer), generation: 0,
+      retries: 0, ready: false, state: 'reconnecting' }
+    machines.set(computer.id, machine)
+    void connect(machine, true)
+  }
+
+  const localMachine: Machine = { computer: localComputer, generation: 0, retries: 0, ready: false, state: 'reconnecting' }
+  machines.set('local', localMachine)
+  async function startLocal() {
+    localMachine.generation++
+    try {
+      const host = await local.start(message => dialog.showMessageBox(window, { type: 'info', message, buttons: ['Continue'] }))
+      if (quitting) return
+      const admission = await fetch(host.url, { redirect: 'manual', signal: AbortSignal.timeout(4000) })
+      if (quitting) return
+      linked(localMachine, host.url, admission.headers.getSetCookie().map(line => line.split(';')[0]).join('; '))
+      await host.exited
+      if (quitting) return
+      localMachine.state = 'reconnecting'
+      localMachine.socketError = 'The local Harness host stopped.'
+      publish()
+      localMachine.timer = setTimeout(() => { void startLocal() }, 1000)
+    } catch (error) {
+      if (quitting) return
+      localMachine.state = 'offline'
+      localMachine.socketError = error instanceof HomeMigrationError ? error.message : 'The local Harness host could not start.'
+      void window.loadURL(statusPage(localMachine.socketError)).catch(() => {})
+      publish()
+    }
+  }
+  void startLocal()
+  for (const computer of computers.hosts) addRemote(computer)
+
+  let storeWrites = Promise.resolve()
+  function changeComputers(update: (current: Computers) => Computers) {
+    const operation = storeWrites.then(async () => {
+      const next = update(computers)
+      await saveComputers(computerFile, next)
+      computers = next
+    })
+    storeWrites = operation.catch(() => {})
+    return operation
+  }
+
+  async function addComputer() {
+    if (addWindow) { addWindow.focus(); return }
+    const aliases = await sshAliases()
+    if (addWindow || quitting) return
+    const form = new BrowserWindow({ width: 460, height: 280, title: 'Add computer', parent: window, modal: true,
+      webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false } })
+    addWindow = form
+    form.once('closed', () => { if (addWindow === form) addWindow = undefined })
+    const render = (error?: string) => form.loadURL(page(`<h1>Add computer</h1>
+      ${error ? `<p role="alert">${html(error)}</p>` : ''}
+      <form method="get" action="${actionScheme}//add/">
+      <label>SSH host <input name="host" list="ssh-hosts" placeholder="user@host" autofocus required></label>
+      <datalist id="ssh-hosts">${aliases.map(alias => `<option value="${html(alias)}"></option>`).join('')}</datalist>
+      <button type="submit">Add</button></form>`))
+    form.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    form.webContents.on('will-navigate', event => {
+      event.preventDefault()
+      const url = URL.parse(event.url)
+      if (url?.protocol !== actionScheme || url.hostname !== 'add') return
+      const id = url.searchParams.get('host')?.trim() ?? ''
+      try { sshArguments(id); if (id === 'local') throw new Error() }
+      catch { void render('Enter a valid SSH host or user@host.'); return }
+      const computer = { id, label: id, remote: true }
+      void changeComputers(current => current.hosts.some(row => row.id === id) ? current : {
+        ...current, hosts: [...current.hosts, computer], defaultId: current.hosts.length ? current.defaultId : id,
+      }).then(() => {
+        if (!form.isDestroyed()) form.close()
+        if (!machines.has(id)) addRemote(computer)
+        publish()
+      }, () => { if (!form.isDestroyed()) void render('Could not save the computer.') })
+    })
+    await render()
+  }
+
+  ipcMain.handle('symphonai:computers', async (event, action: unknown, id: unknown, value: unknown) => {
+    const source = checkSender(event)
+    if (action === 'snapshot') return snapshot()
+    if (action === 'ready') { source.ready = true; deliver(source); return }
+    if (source.computer.id !== selected) throw new Error('Switch to this computer before making changes.')
+    if (action === 'add') { await addComputer(); return }
+    const machine = typeof id === 'string' ? machines.get(id) : undefined
+    if (!machine) throw new Error('Computer is unavailable.')
+    if (action === 'open' || action === 'new') {
+      if (value !== undefined && (typeof value !== 'string' || !/^[A-Za-z0-9_-]{1,200}$/.test(value))) throw new Error('Invalid conversation or workspace.')
+      if (action === 'open' && typeof value === 'string') open(machine, { type: 'open', sessionId: value })
+      if (action === 'new') open(machine, { type: 'new', workspaceId: value })
+    } else if (action === 'workspace') open(machine, { type: 'workspace' })
+    else if (action === 'activate') open(machine)
+    else if (action === 'copy' && machine.command) clipboard.writeText(machine.command)
+    else if (action === 'retry' && machine.remote && machine.state !== 'connected') {
+      machine.retries = 0
+      void connect(machine, true)
+    } else if (action === 'collapse' && typeof value === 'boolean') {
+      await changeComputers(current => ({ ...current, collapsed: { ...current.collapsed, [machine.computer.id]: value } }))
+      publish()
+    } else if (action === 'default') {
+      await changeComputers(current => ({ ...current, defaultId: machine.computer.id }))
+      publish()
+    } else if (action === 'rename' && machine.remote && typeof value === 'string' && value.trim() && value.trim().length <= 80) {
+      const label = value.trim()
+      await changeComputers(current => ({ ...current, hosts: current.hosts.map(host =>
+        host.id === machine.computer.id ? { ...host, label } : host) }))
+      machine.computer = { ...machine.computer, label }
+      if (selected === machine.computer.id) window.setTitle('SymphonAI — ' + label)
+      publish()
+    } else if (action === 'remove' && machine.remote) {
+      await changeComputers(current => ({ ...current, hosts: current.hosts.filter(host => host.id !== machine.computer.id),
+        defaultId: current.defaultId === machine.computer.id ? 'local' : current.defaultId }))
+      machine.generation++
+      clearTimeout(machine.timer)
+      machine.remote.dispose()
+      detach(machine)
+      machines.delete(machine.computer.id)
+      if (selected === machine.computer.id) {
+        selected = 'local'
+        selection++
+        keyPlan = undefined
+        choose(localMachine)
+      }
+      publish()
+    }
   })
 
   ipcMain.handle('symphonai:phone', async (event, action: unknown, data: unknown) => {
-    if (!window || !selected.remote || event.sender !== window.webContents || event.senderFrame !== event.sender.mainFrame ||
-        !hostOrigin || originOf(event.senderFrame.url) !== hostOrigin) throw new Error('Remote settings access refused.')
+    const source = checkSender(event)
+    if (!source.remote || source.computer.id !== selected) throw new Error('Remote settings access refused.')
     if (action === 'keys-plan') {
       const current = selection
       keyPlan = undefined
-      const plan = await planCredentialCopy(selected.id)
+      const plan = await planCredentialCopy(source.computer.id)
       if (current !== selection) throw new Error('The connected computer changed.')
       keyPlan = { selection: current, plan }
       return plan
@@ -83,7 +435,7 @@ async function run() {
     if (action === 'keys-copy' && (data === 'new' || data === 'replace')) {
       const pending = keyPlan
       if (!pending || pending.selection !== selection) throw new Error('Review the API key names again before copying.')
-      const host = selected
+      const host = source.computer
       keyPlan = undefined
       const { plan } = pending
       const overwrite = data === 'replace'
@@ -100,7 +452,7 @@ async function run() {
       if (selection !== pending.selection) throw new Error('The connected computer changed.')
       return copyCredentials(host.id, plan, overwrite)
     }
-    if (action === 'reconnect') { remote?.disconnect(); return }
+    if (action === 'reconnect') { source.remote.disconnect(); return }
     if (action === 'save') {
       if (typeof data !== 'string' || data.length > 65_536) throw new Error('Invalid device certificate.')
       let bundle: { name?: unknown; p12?: unknown }
@@ -131,242 +483,33 @@ async function run() {
     throw new Error('Invalid phone settings request.')
   })
 
-  const known = () => [localComputer, ...computers.hosts]
-  async function setDefault(id: string) {
-    await saveComputers(computerFile, { ...computers, defaultId: id })
-    computers = { ...computers, defaultId: id }
-    menu()
-  }
-
-  function menu() {
-    Menu.setApplicationMenu(Menu.buildFromTemplate([
-      { role: 'appMenu' }, { role: 'editMenu' },
-      { label: 'Computer', submenu: [
-        ...known().map(computer => ({ label: computer.label, type: 'radio' as const, checked: selected.id === computer.id,
-          click: () => select(computer) })),
-        { type: 'separator' },
-        { label: 'Add computer…', click: () => { void addComputer() } },
-        { label: 'Default computer', submenu: known().map(computer => ({ label: computer.label, type: 'radio' as const,
-          checked: computers.defaultId === computer.id, click: () => { void setDefault(computer.id).catch(() => dialog.showErrorBox('SymphonAI', 'Could not save the default computer.')) } })) },
-      ] }, { role: 'windowMenu' },
-    ]))
-  }
-
-  async function addComputer() {
-    if (addWindow) { addWindow.focus(); return }
-    const aliases = await sshAliases()
-    if (addWindow || quitting) return
-    const form = new BrowserWindow({ width: 460, height: 280, title: 'Add computer', parent: window,
-      webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false } })
-    addWindow = form
-    form.once('closed', () => { if (addWindow === form) addWindow = undefined })
-    const render = (error?: string) => form.loadURL(page(`<h1>Add computer</h1>
-      ${error ? `<p role="alert">${html(error)}</p>` : ''}
-      <form method="get" action="${actionScheme}//add/">
-      <label>SSH host <input name="host" list="ssh-hosts" placeholder="user@host" autofocus required></label>
-      <datalist id="ssh-hosts">${aliases.map(alias => `<option value="${html(alias)}"></option>`).join('')}</datalist>
-      <button type="submit">Add</button></form>`))
-    form.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-    form.webContents.on('will-navigate', event => {
-      event.preventDefault()
-      const url = URL.parse(event.url)
-      if (url?.protocol !== actionScheme || url.hostname !== 'add') return
-      const id = url.searchParams.get('host')?.trim() ?? ''
-      try { sshArguments(id); if (id === 'local') throw new Error() }
-      catch { void render('Enter a valid SSH host or user@host.'); return }
-      const existing = computers.hosts.find(computer => computer.id === id)
-      const computer = existing ?? { id, label: id, remote: true }
-      const next = existing ? computers : { hosts: [...computers.hosts, computer],
-        defaultId: computers.hosts.length ? computers.defaultId : id }
-      void saveComputers(computerFile, next).then(() => {
-        computers = next
-        form.close()
-        select(computer)
-      }, () => { void render('Could not save the computer.') })
-    })
-    await render()
-  }
-
-  function show(url: string, origin?: string, copyCommand?: string) {
-    const previous = window
-    const next = new BrowserWindow({
-      ...(previous && !previous.isDestroyed() ? previous.getBounds() : { width: 1400, height: 900 }),
-      title: 'SymphonAI — ' + selected.label,
-      webPreferences: {
-        contextIsolation: true, sandbox: true, nodeIntegration: false, webviewTag: true, preload,
-        additionalArguments: origin ? ['--symphonai-host-origin=' + origin, '--symphonai-computer=' + JSON.stringify(selected)] : [],
-      },
-    })
-    window = next
-    hostOrigin = origin
-    next.on('page-title-updated', event => event.preventDefault())
-    const contents = next.webContents
-    contents.session.setPermissionCheckHandler((sender, permission, requestingOrigin, details) =>
-      Boolean(origin && sender === contents && !contents.isDestroyed() && originOf(contents.getURL()) === origin
-        && requestingOrigin === origin && details.isMainFrame && allowedPermission(permission)))
-    contents.session.setPermissionRequestHandler((sender, permission, callback, details) =>
-      callback(Boolean(origin && sender === contents && !contents.isDestroyed() && originOf(contents.getURL()) === origin
-        && originOf(details.requestingUrl) === origin && details.isMainFrame && allowedPermission(permission))))
-    previous?.destroy()
-    if (origin) preview = installPreview(contents, origin, remote)
-    else { preview = undefined; contents.on('will-attach-webview', event => event.preventDefault()) }
-    contents.on('will-navigate', event => {
-      const { url } = event
-      if (origin && originOf(url) === origin) return
-      event.preventDefault()
-      if (contents.getURL().startsWith('data:text/html;') && url.startsWith(actionScheme)) {
-        const action = new URL(url).hostname
-        if (action === 'retry') select(selected)
-        if (action === 'local') select(localComputer)
-        if (action === 'copy' && copyCommand) clipboard.writeText(copyCommand)
-      } else external(url)
-    })
-    contents.on('will-redirect', event => {
-      const { url, isMainFrame } = event
-      if (isMainFrame && originOf(url) !== origin) { event.preventDefault(); external(url) }
-    })
-    contents.setWindowOpenHandler(({ url }) => { external(url); return { action: 'deny' } })
-    void next.loadURL(url).catch(() => {})
-  }
-
-  async function stopIdle() {
-    clearTimeout(idle)
-    const instance = local
-    if (!instance || !selected.remote || quitting) return
-    try {
-      const { url } = await instance.ready
-      if (!selected.remote || local !== instance || quitting) return
-      const admission = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(3000) })
-      const cookie = admission.headers.getSetCookie().map(line => line.split(';')[0]).join('; ')
-      const response = await fetch(new URL('/symphonai/host-busy', url), { headers: { Cookie: cookie }, signal: AbortSignal.timeout(3000) })
-      if (response.ok && (await response.json() as { busy: boolean }).busy === false && selected.remote && local === instance) {
-        local = undefined
-        await instance.runner.dispose()
-        return
-      }
-    } catch { /* Retain the host if its state could not be verified. */ }
-    if (local === instance && selected.remote && !quitting) idle = setTimeout(() => { void stopIdle() }, 3000)
-  }
-
-  function scheduleReconnect(seq: number, computer: Computer, reason?: string, install = false) {
-    if (quitting || seq !== selection) return
-    lostAt ||= Date.now()
-    const stalled = Date.now() - lostAt >= 120_000
-    const message = `Reconnecting to ${computer.label}…`
-    show(statusPage(reason ? message + ' ' + reason : message, stalled || !!reason, true))
-    clearTimeout(reconnect)
-    const seconds = waking ? 0 : ([1, 2, 5, 10][retries++] ?? 30)
-    waking = false
-    reconnect = setTimeout(() => { void connectRemote(seq, computer, install) }, seconds * 1000)
-  }
-
-  async function connectRemote(seq: number, computer: Computer, install: boolean) {
-    const connection = remote
-    if (!connection || quitting || seq !== selection || connecting === seq) return
-    connecting = seq
-    let linger: string | undefined
-    try {
-      const host = await connection.connect(install, step => {
-        if (step.startsWith('To keep ')) { linger = step; return }
-        if (seq === selection && !quitting) show(statusPage(`${step} · ${computer.label}`))
-      })
-      if (quitting || seq !== selection) return
-      retries = 0
-      lostAt = 0
-      show(host.url.href, host.url.origin)
-      if (linger) void dialog.showMessageBox({ type: 'info', message: linger })
-      void host.closed.then(() => scheduleReconnect(seq, computer))
-    } catch (error) {
-      if (quitting || seq !== selection) return
-      const message = error instanceof Error ? error.message : 'Remote connection failed.'
-      if (error instanceof RemoteError && error.kind === 'network') {
-        scheduleReconnect(seq, computer, message, install)
-      } else {
-        manualReconnect = true
-        clearTimeout(reconnect)
-        if (error instanceof RemoteError && error.kind === 'auth') {
-          const key = error.keyPath
-          const argument = key && (/^[A-Za-z0-9_./~-]+$/.test(key) && !key.startsWith('-') ? key : "'" + key.replaceAll("'", "'\\''") + "'")
-          const command = key ? 'ssh-add --apple-use-keychain ' + (key.startsWith('-') ? '-- ' : '') + argument : 'ssh-copy-id ' + computer.id
-          const guidance = key
-            ? `Your SSH key ${key} has a passphrase, and SymphonAI can't type it. In Terminal, run ${command} once, then Reconnect.`
-            : `The Ubuntu account doesn't know any of this Mac's SSH keys. In Terminal, run ${command}, then Reconnect.`
-          show(statusPage(guidance, true, true, command), undefined, command)
-        } else show(statusPage(message, true, true))
-      }
-    } finally { if (connecting === seq) connecting = undefined }
-  }
-
-  function select(computer: Computer) {
-    if (quitting) return
-    const seq = ++selection
-    selected = computer
-    keyPlan = undefined
-    clearTimeout(reconnect)
-    clearTimeout(idle)
-    remote?.dispose()
-    remote = undefined
-    retries = 0
-    lostAt = 0
-    waking = false
-    manualReconnect = false
-    menu()
-    if (computer.remote) {
-      remote = new RemoteConnection(computer)
-      show(statusPage(`Connecting · ${computer.label}`))
-      void stopIdle()
-      void connectRemote(seq, computer, true)
-      return
-    }
-    show(statusPage('Starting Harness…'))
-    if (!local) {
-      const runner = new Harness(app.isPackaged ? process.resourcesPath : undefined)
-      const ready = runner.start(message => dialog.showMessageBox({ type: 'info', message, buttons: ['Continue'] }))
-      const instance = { runner, ready }
-      local = instance
-      void ready.then(host => host.exited).catch(() => {}).then(() => {
-        if (local !== instance) return
-        local = undefined
-        void runner.dispose()
-        if (!selected.remote && !quitting && seq !== selection) show(statusPage('Harness stopped', true))
-      })
-    }
-    const chosen = local
-    void chosen.ready.then(host => {
-      if (!quitting && seq === selection) {
-        show(host.url.href, host.url.origin)
-        void host.exited.then(() => { if (!quitting && seq === selection) show(statusPage('Harness stopped', true)) })
-      }
-    }, error => {
-      if (!quitting && seq === selection) show(statusPage(error instanceof HomeMigrationError ? error.message : 'Harness stopped', true))
-    })
-  }
-
+  window.on('focus', () => { void poll() })
+  window.on('blur', () => { clearTimeout(pollTimer) })
+  void poll()
   powerMonitor.on('resume', () => {
-    if (!selected.remote || quitting || manualReconnect || connecting === selection) return
-    if (lostAt) {
-      clearTimeout(reconnect)
-      void connectRemote(selection, selected, false)
-    } else {
-      waking = true
-      remote?.disconnect()
+    for (const machine of machines.values()) {
+      if (!machine.remote || machine.state === 'offline') continue
+      if (machine.state === 'connected') machine.remote.disconnect()
+      else if (machine.timer) retry(machine, !machine.view, true)
     }
   })
-  app.on('second-instance', () => { if (window?.isMinimized()) window.restore(); window?.focus() })
-  app.on('window-all-closed', () => app.quit())
+  app.on('second-instance', () => { if (window.isMinimized()) window.restore(); window.focus() })
+  window.on('close', event => { if (!quitAllowed) { event.preventDefault(); app.quit() } })
   app.on('before-quit', event => {
     if (quitAllowed) return
     event.preventDefault()
     if (quitting) return
     quitting = true
-    clearTimeout(idle)
-    clearTimeout(reconnect)
-    remote?.dispose()
-    void Promise.resolve(local?.runner.dispose()).finally(() => { quitAllowed = true; app.quit() })
+    clearTimeout(pollTimer)
+    for (const machine of machines.values()) {
+      clearTimeout(machine.timer)
+      machine.remote?.dispose()
+      detach(machine)
+    }
+    void local.dispose().finally(() => { quitAllowed = true; app.quit() })
   })
   process.on('SIGTERM', () => app.quit())
   process.on('SIGINT', () => app.quit())
-  select(known().find(computer => computer.id === computers.defaultId) ?? localComputer)
 }
 
 if (app.requestSingleInstanceLock()) void app.whenReady().then(run)

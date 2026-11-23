@@ -19,7 +19,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 
 declare global {
   interface Window {
-    symphonaiShell?: { version: string; platform: string; computer?: { remote: boolean }; preview?: ShellPreview }
+    symphonaiShell?: { version: string; platform: string; computer?: { id: string; remote: boolean }; preview?: ShellPreview }
   }
 }
 

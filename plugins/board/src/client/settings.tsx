@@ -1,3 +1,4 @@
+import { computerBridge, useComputerSnapshot } from './computers.js'
 import { AwakeSetting } from './awake.js'
 import { AdminKeyField, billingChanged } from './billing.js'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
@@ -11,23 +12,40 @@ import { roles, roleDefaults, modelKey, type ModelChoice, type RoleSettings } fr
 type Settings = { roles: RoleSettings; prices: { overrides: PriceOverride[] }; billing: { apiKeyId: string } }
 type CatalogModel = ModelChoice & { prices?: Prices }
 type RolesForm = ConfigForm<Settings>
-type Computers = { hosts: { id: string; label: string }[]; defaultId: string; selected: string }
-
 function ComputerSettings() {
-  const [computers, setComputers] = useState<Computers>()
-  useEffect(() => {
-    const bridge = window.symphonaiShell as { computers?: () => Promise<Computers> } | undefined
-    let mounted = true
-    void bridge?.computers?.().then(value => { if (mounted) setComputers(value) }, () => {})
-    return () => { mounted = false }
-  }, [])
-  if (!computers) return null
+  const bridge = computerBridge()
+  const snapshot = useComputerSnapshot(bridge)
+  const [editing, setEditing] = useState<{ id: string; label: string }>()
+  const [message, setMessage] = useState('')
+  if (!bridge || !snapshot) return null
+  const run = (operation: Promise<unknown>) => {
+    setMessage('')
+    void operation.catch(() => setMessage('Could not change the computer settings.'))
+  }
   return <section aria-labelledby="symphonai-settings-computers">
     <h3 id="symphonai-settings-computers">Computers</h3>
-    <ul>{[{ id: 'local', label: 'This Mac' }, ...computers.hosts].map(computer => <li key={computer.id}>
-      {computer.label}{computers.defaultId === computer.id ? ' · Default' : ''}{computers.selected === computer.id ? ' · Connected' : ''}
+    <button type="button" onClick={() => run(bridge.add())}>Add computer…</button>
+    <ul>{snapshot.computers.map(computer => <li key={computer.id}>
+      {editing?.id === computer.id ? <form onSubmit={event => {
+        event.preventDefault()
+        const { id, label } = editing
+        run(bridge.rename(id, label).then(() => setEditing(undefined)))
+      }}>
+        <label>Computer name <input required maxLength={80} value={editing.label}
+          onChange={event => setEditing({ id: computer.id, label: event.currentTarget.value })}/></label>
+        <button type="submit">Save name</button>{' '}
+        <button type="button" onClick={() => setEditing(undefined)}>Cancel</button>
+      </form> : <>
+        {computer.label}{snapshot.defaultId === computer.id ? ' · Default' : ''} · {computer.state}{' '}
+        {computer.remote && <>
+          <button type="button" onClick={() => setEditing({ id: computer.id, label: computer.label })}>Rename</button>{' '}
+          <button type="button" onClick={() => run(bridge.remove(computer.id))}>Remove</button>{' '}
+        </>}
+        {snapshot.defaultId !== computer.id &&
+          <button type="button" onClick={() => run(bridge.makeDefault(computer.id))}>Make default</button>}
+      </>}
     </li>)}</ul>
-    <p>Use the Computer menu to add a host or change the default.</p>
+    {message && <p role="status">{message}</p>}
   </section>
 }
 type KeyPlan = { added: string[]; replace: string[] }

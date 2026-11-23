@@ -144,10 +144,35 @@ async function downloadNode(platform, arch, expected, work, node, license) {
   await cp(join(work, name, 'LICENSE'), license)
 }
 
+const serverFiles = ['server', 'host-runner', 'home-data', 'model-settings', 'launch-environment',
+  'preview-route', 'preview-launches', 'preview-launch-runner', 'preview-static'].map(file => 'lib/' + file + '.js')
+
+async function packageContent(application, unpackedBundle) {
+  const files = new Map([...serverFiles, 'server.mjs', 'package.json', 'runtime/package.json', 'runtime/pnpm-lock.yaml']
+    .map(file => [file, join(application, file)]))
+  for (const entry of await readdir(unpackedBundle, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue
+    const path = join(entry.parentPath, entry.name)
+    files.set('bundle/' + relative(unpackedBundle, path), path)
+  }
+  const hash = createHash('sha256')
+  for (const file of [...files.keys()].sort()) {
+    const bytes = await readFile(files.get(file))
+    hash.update(JSON.stringify([file, bytes.length]) + '\n')
+    hash.update(bytes)
+  }
+  return hash.digest('hex').slice(0, 12)
+}
+
 async function buildServerPackages(destination, work, versions, version) {
   const commit = command('/usr/bin/git', ['rev-parse', '--short=12', 'HEAD'], { capture: true })
   const pnpmRoot = await realpath(join(shell, 'node_modules', 'pnpm'))
   await mkdir(destination, { recursive: true })
+  const packedBundle = join(root, 'dist', archive)
+  const unpackedBundle = join(work, 'unpacked-bundle')
+  await mkdir(unpackedBundle)
+  command('/usr/bin/tar', ['-xf', packedBundle, '-C', unpackedBundle])
+  let manifest
   for (const arch of ['x64', 'arm64']) {
     const platform = 'linux-' + arch
     const application = join(work, platform)
@@ -166,17 +191,17 @@ async function buildServerPackages(destination, work, versions, version) {
     await writeFile(join(application, 'package.json'), '{"type":"module"}\n')
     await writeFile(join(application, 'server.mjs'), "import './lib/server.js'\n")
     await mkdir(join(application, 'lib'))
-    for (const file of ['server', 'host-runner', 'home-data', 'model-settings', 'launch-environment',
-      'preview-route', 'preview-launches', 'preview-launch-runner', 'preview-static']) {
-      await cp(join(shell, 'lib', file + '.js'), join(application, 'lib', file + '.js'))
-    }
-    await cp(join(root, 'dist', archive), join(application, archive))
-    await writeFile(join(application, 'versions.json'), JSON.stringify({ version, commit, ...versions }) + '\n')
+    for (const file of serverFiles) await cp(join(shell, file), join(application, file))
+    await cp(packedBundle, join(application, archive))
+    const content = await packageContent(application, unpackedBundle)
+    if (manifest && manifest.content !== content) throw new Error('Ubuntu server payloads differ between architectures.')
+    manifest = { version, commit, content, ...versions }
+    await writeFile(join(application, 'versions.json'), JSON.stringify(manifest) + '\n')
     const output = join(work, platform + '.tar.gz')
     command('/usr/bin/tar', ['--disable-copyfile', '-czf', output, '-C', application, '.'])
     await cp(output, join(destination, platform + '.tar.gz'))
   }
-  await writeFile(join(destination, 'versions.json'), JSON.stringify({ version, commit, ...versions }) + '\n')
+  await writeFile(join(destination, 'versions.json'), JSON.stringify(manifest) + '\n')
 }
 
 function trash(path) {

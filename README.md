@@ -287,12 +287,14 @@ change lands. Release downloads will come later.
 
 The Mac installer packages server archives for Ubuntu 22.04 or newer on
 arm64 and x64. In a development checkout, `pnpm run app` builds missing or
-outdated Ubuntu archives before opening. You can also build just the archives
+outdated Ubuntu archives before opening, including when only a plugin changes. You can also build just the archives
 with `pnpm run app:install --servers-only`. The SSH installer uses your OpenSSH
 configuration and key. It installs the server under `~/.symphonai-app/server/`
 and installs Linux dependencies on Ubuntu, where npm registry access is needed.
 Harness listens on Ubuntu's loopback address. The `symphonai.service` user unit
-logs to the journal and keeps the latest and previous server versions.
+logs to the journal and keeps the current and one previous server version.
+The install key includes a content hash, so an uncommitted package change is
+installed on the next connection and an identical rebuild reuses the server.
 
 If Ubuntu refuses to enable linger, run the `sudo loginctl enable-linger`
 command shown during setup. The first server installation copies saved API
@@ -306,11 +308,17 @@ To update keys later, connect to Ubuntu and use **Settings → SymphonAI →
 Copy API keys from this Mac**. Review the names and confirm any replacements.
 The app updates Ubuntu’s credential file without restarting Harness.
 
-In the Mac app, choose **Computer → Add computer…** and select an SSH alias or
-enter `user@host`. The first remote becomes the default. The app connects
-through a loopback-only SSH forward and reconnects if it loses the connection.
-Choose **This Mac** to work locally. Remote work continues when the Mac sleeps,
-switches computers, or quits the app.
+In the Mac app, open **Settings → SymphonAI → Computers** to add an SSH alias
+or enter `user@host`. Use the same section to rename or remove computers and
+choose the default view at startup. The sidebar groups workspaces and
+conversations under each computer. Choose any conversation to open it on
+the computer where it runs. **New conversation** and **Add workspace** act on
+the computer whose row you use.
+
+The Mac host stays running while the app is open. Remote connections use
+separate loopback-only SSH forwards, and each reconnects independently. The
+sidebar keeps the last list for an offline computer during reconnection.
+Remote work continues when the Mac sleeps or the app quits.
 
 If the connection reports a passphrase-protected key, run the displayed
 `ssh-add --apple-use-keychain` command on the Mac, then choose **Reconnect**.

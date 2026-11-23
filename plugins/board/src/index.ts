@@ -1,3 +1,4 @@
+import { registerComputerSessions } from './computer-sessions.js'
 import { keepAwake } from './awake.js'
 import { createBusy } from './busy.js'
 import { roadmapHandler } from './roadmap.js'
@@ -40,6 +41,7 @@ export interface BoardService {
 declare module '@deepseek-ai/cordis' { interface Context { symphonaiBoard: BoardService } }
 
 export function apply(ctx: Context, config: Config): void {
+  registerComputerSessions(ctx)
   let loops: ReturnType<typeof createLoops> | undefined
   let queue: ReturnType<typeof createQueue> | undefined
   let reviews: ReturnType<typeof createReviewCoordinator> | undefined

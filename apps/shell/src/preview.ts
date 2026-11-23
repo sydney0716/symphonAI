@@ -4,7 +4,7 @@ import { recordPick } from './picker.js'
 import { previewPort, type RemoteConnection } from './remote-connection.js'
 import type { PreviewEvent } from './preview-contract.js'
 
-const partition = 'persist:symphonai-preview'
+const requestedPartition = 'persist:symphonai-preview'
 const changed = 'symphonai:preview:event'
 const httpUrl = (raw: string) => {
   try {
@@ -13,7 +13,7 @@ const httpUrl = (raw: string) => {
   } catch { /* Invalid address. */ }
 }
 
-export function installPreview(embedder: WebContents, hostOrigin: string, remote?: RemoteConnection) {
+export function installPreview(embedder: WebContents, hostOrigin: string, remote?: RemoteConnection, partition = requestedPartition) {
   const permits = new Map<string, { target: string; until: number }>()
   const guests = new Map<number, WebContents>()
   const sessions = new Set<string>()
@@ -62,8 +62,9 @@ export function installPreview(embedder: WebContents, hostOrigin: string, remote
   embedder.on('will-attach-webview', (event, preferences, params) => {
     const permit = permits.get(params.src)
     permits.delete(params.src)
-    if (!trusted() || params.partition !== partition || !permit || permit.until < Date.now()) { event.preventDefault(); return }
+    if (!trusted() || params.partition !== requestedPartition || !permit || permit.until < Date.now()) { event.preventDefault(); return }
     params.src = permit.target
+    params.partition = partition
     delete preferences.preload
     delete params.preload
     Object.assign(preferences, {
@@ -168,9 +169,9 @@ export function installPreview(embedder: WebContents, hostOrigin: string, remote
   }
 }
 
-export function registerPreviewIpc(current: () => ReturnType<typeof installPreview> | undefined) {
+export function registerPreviewIpc(current: (sender: WebContents) => ReturnType<typeof installPreview> | undefined) {
   const checkHost = (event: IpcMainInvokeEvent) => {
-    const preview = current()
+    const preview = current(event.sender)
     if (!preview?.authorized(event)) throw new Error('Preview access refused.')
     return preview
   }

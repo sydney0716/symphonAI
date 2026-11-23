@@ -1,3 +1,4 @@
+import { registerComputerTree } from './computers.js'
 import { AwakeIndicator } from './awake.js'
 import { registerPreview } from './preview.js'
 import { registerPreviewChips } from './preview-chips.js'
@@ -140,6 +141,7 @@ export function apply(ctx: Context): void {
     return () => style.remove()
   })
   registerSettings(ctx)
+  registerComputerTree(ctx)
   registerPreviewChips(ctx)
   registerPreview(ctx)
   const actions: Actions = {

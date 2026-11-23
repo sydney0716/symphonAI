@@ -105,7 +105,7 @@ export class RemoteConnection {
       if (!response.ok && response.status !== 302 && response.status !== 303) throw new Error('Server did not start.')
       this.cookie = response.headers.getSetCookie().map(line => line.split(';')[0]).join('; ')
       void forward.closed.then(() => this.closePreviews())
-      return { url, closed: forward.closed }
+      return { url, closed: forward.closed, cookie: this.cookie }
     } catch (reason) {
       this.forward?.close()
       const error = reason instanceof Error ? reason.message : 'Remote connection failed.'
