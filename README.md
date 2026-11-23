@@ -404,12 +404,14 @@ To undo the grant, remove the file for your Ubuntu version:
 
 In the Mac app, connect to Ubuntu and open **Settings → SymphonAI → Phone
 access**. Enter your DuckDNS name and token, then forward the external port
-shown in Settings to the same port on Ubuntu. Add a device, save its profile,
-and transfer it to the iPhone via AirDrop or Files. The passphrase unlocks the
-profile. Scan the sign-in code after installing it. Use Safari’s **Add to Home
-Screen** to keep the app accessible. **Remove device** revokes one profile.
-**Turn off phone access** stops the proxy and DuckDNS timer and keeps your CA
-and device list.
+shown in Settings to the same port on Ubuntu. Add a device and save its
+`SymphonAI-<device name>.p12` file. Copy this file to your phone (USB, Google
+Drive or Quick Share, never email). The SymphonAI Android app asks for it and
+the passphrase on first start. Delete the file from the phone afterwards. Use
+the public address shown in Settings. The native Android app is phase 14.
+
+**Remove device** revokes its certificate. **Turn off phone access** stops the
+proxy and DuckDNS timer and keeps your CA and device list.
 
 While phone access is enabled, managed Preview ports get their own names, such
 as `5173.home.duckdns.org`. Requests preserve the public Host. For a Vite dev

@@ -1,4 +1,3 @@
-import { execFile } from 'node:child_process'
 import { writeFile } from 'node:fs/promises'
 import { connect as connectTLS } from 'node:tls'
 import { app, BrowserWindow, dialog, ipcMain, Menu, powerMonitor, shell } from 'electron'
@@ -33,40 +32,11 @@ const external = (raw: string) => {
   } catch { /* An invalid URL is not an external destination. */ }
 }
 
-const qrScript = `
-ObjC.import('Foundation')
-ObjC.import('AppKit')
-ObjC.import('CoreImage')
-const input = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile
-const filter = $.CIFilter.filterWithName('CIQRCodeGenerator')
-filter.setValueForKey(input, 'inputMessage')
-filter.setValueForKey($('M'), 'inputCorrectionLevel')
-const code = filter.outputImage
-const rect = code.extent
-const image = $.NSImage.alloc.initWithSize(rect.size)
-image.lockFocus
-code.drawAtPointFromRectOperationFraction(rect.origin, rect, $.NSCompositingOperationCopy, 1)
-const bitmap = $.NSBitmapImageRep.alloc.initWithFocusedViewRect(rect)
-image.unlockFocus
-ObjC.unwrap(bitmap.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $.NSDictionary.dictionary).base64EncodedStringWithOptions(0))
-`
 function phoneURL(raw: unknown) {
   const url = typeof raw === 'string' && raw.length < 1024 ? URL.parse(raw) : null
   if (url?.protocol !== 'https:' || !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.duckdns\.org$/.test(url.hostname) ||
       !url.port || Number(url.port) < 1024 || url.username || url.password || url.pathname !== '/') throw new Error('Invalid phone address.')
   return url
-}
-
-function invitationQR(url: URL) {
-  return new Promise<string>((resolve, reject) => {
-    const child = execFile('/usr/bin/osascript', ['-l', 'JavaScript', '-e', qrScript], { timeout: 10_000 }, (error, stdout) => {
-      const data = stdout.trim()
-      if (error || !/^[A-Za-z0-9+/=]+$/.test(data)) reject(new Error('Could not draw the sign-in QR code.'))
-      else resolve('data:image/png;base64,' + data)
-    })
-    child.stdin?.on('error', () => {})
-    child.stdin?.end(url.href)
-  })
 }
 
 async function run() {
@@ -101,19 +71,23 @@ async function run() {
         !hostOrigin || originOf(event.senderFrame.url) !== hostOrigin) throw new Error('Phone settings access refused.')
     if (action === 'reconnect') { remote?.disconnect(); return }
     if (action === 'save') {
-      if (typeof data !== 'string' || data.length > 65_536 || !data.startsWith('<?xml') || !data.includes('com.apple.security.pkcs12')) {
-        throw new Error('Invalid configuration profile.')
-      }
+      if (typeof data !== 'string' || data.length > 65_536) throw new Error('Invalid device certificate.')
+      let bundle: { name?: unknown; p12?: unknown }
+      try { bundle = JSON.parse(data) ?? {} }
+      catch { throw new Error('Invalid device certificate.') }
+      const { name, p12 } = bundle
+      if (typeof name !== 'string' || !name.trim() || name.length > 80 ||
+          typeof p12 !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(p12)) throw new Error('Invalid device certificate.')
+      const contents = Buffer.from(p12, 'base64')
+      if (contents[0] !== 0x30 || contents.toString('base64') !== p12) throw new Error('Invalid device certificate.')
+      const fileName = name.trim().replace(/[<>:"/\\|?*\p{Cc}]/gu, '-')
       const result = await dialog.showSaveDialog(window, {
-        defaultPath: 'SymphonAI.mobileconfig', filters: [{ name: 'Configuration Profile', extensions: ['mobileconfig'] }],
+        defaultPath: `SymphonAI-${fileName}.p12`, filters: [{ name: 'PKCS #12 (.p12)', extensions: ['p12'] }],
       })
-      if (result.filePath && !result.canceled) { await writeFile(result.filePath, data, { mode: 0o600 }); return true }
+      if (result.filePath && !result.canceled) { await writeFile(result.filePath, contents, { mode: 0o600 }); return true }
       return false
     }
     const url = phoneURL(data)
-    if (action === 'qr' && /^[A-Za-z0-9_-]+$/.test(url.searchParams.get('token') ?? '') && [...url.searchParams].length === 1) {
-      return invitationQR(url)
-    }
     if (action === 'check' && !url.search && !url.hash) {
       return new Promise<boolean>(resolve => {
         const socket = connectTLS({ host: url.hostname, port: Number(url.port), servername: url.hostname })

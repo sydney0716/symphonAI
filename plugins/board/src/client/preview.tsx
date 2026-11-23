@@ -43,7 +43,7 @@ const styles = `
 .symphonai-preview form,.symphonai-preview nav{display:flex;flex-wrap:wrap;gap:6px}
 .symphonai-preview-address{margin:0;overflow-wrap:anywhere;font-size:12px}
 .symphonai-preview-frame{flex:1 0 14em;min-height:14em;background:Canvas}
-.symphonai-preview-frame webview,.symphonai-preview-frame iframe{display:flex;width:100%;height:100%;border:0}
+.symphonai-preview-frame webview{display:flex;width:100%;height:100%}
 .symphonai-preview-editor{display:grid;gap:8px;margin:0}
 .symphonai-preview-editor textarea{display:block;box-sizing:border-box;width:100%;min-height:5em;resize:vertical}
 .symphonai-preview-editor img{max-width:100%;max-height:10em;object-fit:contain;object-position:left}
@@ -66,7 +66,7 @@ type Status = {
   revision?: number
   launches?: { name: string; port: number; running: boolean }[]
   staticFiles?: { name: string; port: number }[]
-  phone?: { domain: string; externalPort: number; ready: number[] }
+  phone?: { ready: number[] }
   error?: string
 }
 type PreviewAction = { action: 'file'; file: string } | { action: 'start' | 'stop'; name: string }
@@ -347,45 +347,10 @@ function NativePreview({ sessionId, useTabInfo, bridge, remote }: PreviewProps &
   </section>
 }
 
-function PhonePreview({ sessionId, useTabInfo }: PreviewProps) {
-  const status = usePreviewStatus(sessionId, useTabInfo().tab.visible)
-  const phone = status?.phone
-  const primary = phone ? phone.domain + ':' + phone.externalPort : undefined
-  const current = status?.preview && parseAddress(status.preview.target)
-  const currentPort = current ? Number(current.port) : undefined
-  const [history, setHistory] = useState<{ urls: string[]; index: number }>({ urls: [], index: -1 })
-  const [revision, setRevision] = useState(0)
-  const address = current && phone && currentPort && phone.ready.includes(currentPort) ?
-    `https://${currentPort}.${primary}${current.pathname}${current.search}${current.hash}` : undefined
-
-  useEffect(() => {
-    if (!address) return
-    setHistory(state => state.urls.at(-1) === address ? state : {
-      urls: [...state.urls.slice(-31), address], index: Math.min(state.urls.length, 31),
-    })
-  }, [address])
-
-  if (location.protocol !== 'https:' || primary !== location.host) return <p>Preview works in the SymphonAI app.</p>
-  const previous = history.urls[history.index]
-  const frame = previous && phone?.ready.some(port => new URL(previous).hostname === port + '.' + phone.domain) ? previous : address
-  return <section className="symphonai-preview" aria-label="Preview">
-    <nav aria-label="Preview navigation">
-      <button type="button" disabled={history.index < 1} onClick={() => setHistory(state => ({ ...state, index: state.index - 1 }))}>Back</button>
-      <button type="button" disabled={!frame} onClick={() => setRevision(value => value + 1)}>Reload</button>
-      {frame && <a href={frame} target="_blank" rel="noopener noreferrer">Open</a>}
-    </nav>
-    {current && !address && <p role="status">Getting certificate…</p>}
-    {!current && <p>No project page is open in Preview.</p>}
-    {frame && <div className="symphonai-preview-frame">
-      <iframe key={revision} title="Preview page" src={frame} sandbox="allow-scripts allow-same-origin allow-forms"/>
-    </div>}
-  </section>
-}
-
 function Preview(props: PreviewProps) {
   const bridge = window.symphonaiShell?.preview
   return bridge ? <><style>{styles}</style><NativePreview key={props.sessionId} {...props} bridge={bridge} remote={window.symphonaiShell?.computer?.remote === true}/></>
-    : <><style>{styles}</style><PhonePreview key={props.sessionId} {...props}/></>
+    : <p>Preview works in the SymphonAI app.</p>
 }
 
 export function registerPreview(ctx: Context) {

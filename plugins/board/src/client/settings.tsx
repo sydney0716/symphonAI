@@ -41,7 +41,7 @@ type PhoneStatus = {
 }
 type PhoneBridge = {
   computer?: { remote: boolean }
-  phone?(action: 'qr' | 'save' | 'check' | 'reconnect', data?: string): Promise<unknown>
+  phone?(action: 'save' | 'check' | 'reconnect', data?: string): Promise<unknown>
 }
 
 async function phoneFetch<T>(body?: Record<string, unknown>): Promise<T> {
@@ -63,8 +63,7 @@ function PhoneAccess() {
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState('')
   const [outside, setOutside] = useState('')
-  const [invite, setInvite] = useState('')
-  const [profile, setProfile] = useState<{ profile: string; passphrase: string }>()
+  const [deviceFile, setDeviceFile] = useState<{ name: string; p12: string; passphrase: string }>()
   const token = useRef<HTMLInputElement>(null)
   useEffect(() => {
     if (!bridge?.computer?.remote || !bridge.phone) return
@@ -91,6 +90,10 @@ function PhoneAccess() {
   }, [bridge])
   if (!status || !bridge?.phone) return null
   const phone = bridge.phone
+  const publicAddress = `https://${status.domain}:${status.externalPort}/`
+  const saveDevice = async ({ name, p12 }: { name: string; p12: string }) => {
+    await phone('save', JSON.stringify({ name, p12 }))
+  }
   const run = async (operation: () => Promise<void>) => {
     setSaving(true)
     setMessage('')
@@ -117,8 +120,9 @@ function PhoneAccess() {
     <p>Forward router port {port} to {status.lan ?? 'the Ubuntu LAN address'} on port {port}.</p>
     {status.enabled && <>
       {status.certificate && <p>Certificate · {status.certificate}</p>}
+      <p>Public address <code>{publicAddress}</code></p>
       <button type="button" disabled={saving} onClick={() => { void run(async () => {
-        const reachable = await phone('check', 'https://' + status.domain + ':' + status.externalPort + '/')
+        const reachable = await phone('check', publicAddress)
         setOutside(reachable ? 'The public address answered from this Mac.' : 'The public address could not be reached from this Mac.')
       }) }}>Check public address</button>
       {outside && <p role="status">{outside}</p>}
@@ -129,34 +133,26 @@ function PhoneAccess() {
           setStatus(await phoneFetch<PhoneStatus>())
         }) }}>Remove device</button></li>)}</ul>
       <form onSubmit={event => { event.preventDefault(); void run(async () => {
-        setProfile(undefined)
-        const next = await phoneFetch<{ profile: string; passphrase: string }>({ action: 'add', name })
-        setProfile(next)
+        setDeviceFile(undefined)
+        const next = await phoneFetch<{ p12: string; passphrase: string }>({ action: 'add', name })
+        const device = { ...next, name: name.trim() }
+        setDeviceFile(device)
         setName('')
         setStatus(await phoneFetch<PhoneStatus>())
+        await saveDevice(device)
       }) }}>
         <label>Device name <input required maxLength={80} value={name} onChange={event => setName(event.target.value)}/></label>
         <button type="submit" disabled={saving}>Add device</button>
       </form>
-      {profile && <div>
-        <p>One-time passphrase <code>{profile.passphrase}</code></p>
-        <p>Save the profile and send it to your iPhone with AirDrop or Files.</p>
-        <button type="button" disabled={saving} onClick={() => { void run(async () => { await phone('save', profile.profile) }) }}>Save profile</button>{' '}
-        <button type="button" onClick={() => setProfile(undefined)}>Done</button>
-      </div>}
-      <button type="button" disabled={saving || !status.devices.length} onClick={() => { void run(async () => {
-        const result = await phoneFetch<{ invitation: string }>({ action: 'invite' })
-        setInvite(String(await phone('qr', result.invitation)))
-      }) }}>Show sign-in QR code</button>
-      {invite && <div>
-        <img src={invite} width={220} height={220} style={{ imageRendering: 'pixelated', padding: 12, background: 'white' }} alt="SymphonAI sign-in QR code"/>
-        <p>Install the device profile, then scan this code in Safari. In Safari’s Share menu, choose Add to Home Screen.</p>
-        <button type="button" onClick={() => setInvite('')}>Hide sign-in code</button>
+      {deviceFile && <div>
+        <p>One-time passphrase <code>{deviceFile.passphrase}</code></p>
+        <p>Copy this file to your phone (USB, Google Drive or Quick Share, never email). The SymphonAI Android app asks for it and the passphrase on first start. Delete the file from the phone afterwards.</p>
+        <button type="button" disabled={saving} onClick={() => { void run(() => saveDevice(deviceFile)) }}>Save PKCS #12 file</button>{' '}
+        <button type="button" onClick={() => setDeviceFile(undefined)}>Done</button>
       </div>}
       <button type="button" disabled={saving} onClick={() => { void run(async () => {
         await phoneFetch({ action: 'disable' })
-        setProfile(undefined)
-        setInvite('')
+        setDeviceFile(undefined)
         setMessage('Reconnecting to Ubuntu…')
         window.setTimeout(() => { void phone('reconnect').catch(() => {}) }, 1500)
       }) }}>Turn off phone access</button>

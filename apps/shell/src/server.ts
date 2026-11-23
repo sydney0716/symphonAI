@@ -114,7 +114,6 @@ async function prepareCA() {
   } finally { await rm(staging, { recursive: true, force: true }) }
 }
 
-const xml = (raw: string) => raw.replace(/[<>&]/g, char => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' })[char]!)
 async function issueDevice(name: string) {
   await prepareCA()
   const id = randomUUID()
@@ -130,23 +129,14 @@ async function issueDevice(name: string) {
     await publish(extensions, 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=clientAuth\n')
     await openssl(['x509', '-req', '-days', '365', '-in', csr, '-CA', join(ca, 'ca.pem'), '-CAkey', join(ca, 'ca.key'),
       '-set_serial', '0x' + id.replaceAll('-', ''), '-extfile', extensions, '-out', cert])
-    await openssl(['pkcs12', '-export', '-inkey', key, '-in', cert, '-name', name, '-passout', 'stdin', '-out', p12], passphrase + '\n')
+    await openssl(['pkcs12', '-export', '-inkey', key, '-in', cert, '-certfile', join(ca, 'ca.pem'), '-name', name,
+      '-keypbe', 'AES-256-CBC', '-certpbe', 'AES-256-CBC', '-macalg', 'sha256',
+      '-passout', 'stdin', '-out', p12], passphrase + '\n')
     const payload = await readFile(p12)
     const expires = new X509Certificate(await readFile(cert)).validToDate.toISOString()
     await rename(cert, join(trustedLeaves, id + '.pem'))
     await publish(join(leaves, id + '.json'), JSON.stringify({ id, name, expires }))
-    const profile = `<?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0"><dict>
-<key>PayloadType</key><string>Configuration</string><key>PayloadVersion</key><integer>1</integer>
-<key>PayloadUUID</key><string>${randomUUID()}</string><key>PayloadIdentifier</key><string>org.symphonai.${id}</string>
-<key>PayloadDisplayName</key><string>SymphonAI — ${xml(name)}</string>
-<key>PayloadContent</key><array><dict>
-<key>PayloadType</key><string>com.apple.security.pkcs12</string><key>PayloadVersion</key><integer>1</integer>
-<key>PayloadUUID</key><string>${randomUUID()}</string><key>PayloadIdentifier</key><string>org.symphonai.${id}.device</string>
-<key>PayloadDisplayName</key><string>Device Certificate</string><key>PayloadCertificateFileName</key><string>device.p12</string>
-<key>PayloadContent</key><data>${payload.toString('base64')}</data>
-</dict></array></dict></plist>`
-    return { id, profile, passphrase }
+    return { id, p12: payload.toString('base64'), passphrase }
   } finally { await rm(directory, { recursive: true, force: true }) }
 }
 
@@ -392,12 +382,6 @@ export function phoneRequest(method: string, value?: Record<string, unknown>) {
       for (const file of [phoneFile, tokenFile, curlConfig]) await rm(file, { force: true })
       return { restart: true }
     }
-    if (value?.action === 'invite') {
-      const { token } = JSON.parse(await readFile(metadata, 'utf8'))
-      const invitation = new URL(`https://${previous.domain}:${previous.externalPort}/`)
-      invitation.searchParams.set('token', token)
-      return { invitation: invitation.href }
-    }
     if (value?.action === 'add') {
       const name = typeof value.name === 'string' ? value.name.trim() : ''
       if (!name || name.length > 80 || /[\x00-\x1f]/.test(name)) throw new Error('Enter a device name.')
@@ -408,7 +392,7 @@ export function phoneRequest(method: string, value?: Record<string, unknown>) {
         await rm(join(leaves, device.id + '.json'), { force: true })
         throw error
       }
-      return { profile: device.profile, passphrase: device.passphrase }
+      return { p12: device.p12, passphrase: device.passphrase }
     }
     if (value?.action === 'remove' && typeof value.id === 'string' && /^[a-f0-9-]{36}$/.test(value.id)) {
       await rm(join(trustedLeaves, value.id + '.pem'), { force: true })
