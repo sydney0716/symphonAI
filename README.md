@@ -450,3 +450,43 @@ server, add that exact name to [`server.allowedHosts`](https://vite.dev/config/s
 For versions of Next.js that support it, add the exact name to
 [`allowedDevOrigins`](https://nextjs.org/docs/app/api-reference/config/next-config-js/allowedDevOrigins)
 in `next.config.js`. No Next.js version is pinned by this repository.
+
+### Android app
+
+The Kotlin and Material 3 app uses the versioned SymphonAI mobile API. Start
+with the phone address from the Mac’s phone settings, the device’s `.p12`
+file, and its passphrase. Android keeps the imported key in its Keystore.
+Delete the `.p12` from Downloads after setup. Use Settings in the Android app
+to check the app and server versions or replace the certificate. The mobile
+listener is still pending deployment in the packaged host. See the phase 14a
+report for the packaging dependencies.
+
+To build on macOS or Ubuntu, install [Temurin JDK 17](https://adoptium.net/temurin/releases/?version=17)
+and the [Android SDK command-line tools](https://developer.android.com/studio#command-tools)
+in user-owned directories. Set `JAVA_HOME` and `ANDROID_HOME` to their install
+paths. Use `sdkmanager` to install `platforms;android-37.0`,
+`build-tools;36.0.0`, and `platform-tools`. Run `pnpm run android:build` for
+`dist/SymphonAI-<version>.apk`. Gradle 9.8.1 and AGP 9.2.0 build with Kotlin
+2.2.21. The app supports Android 10 and later and targets Android 17.
+
+The first build creates its release signing identity under
+`~/.symphonai-app/android-signing/`. Keep the keystore and its password file
+backed up together. Losing the signing identity means you must uninstall the
+previous app before installing a build signed by a new key. To install, copy
+the APK to Downloads and open it, or use `adb install -r path/to/SymphonAI-0.1.0.apk`
+with a paired [wireless ADB connection](https://developer.android.com/tools/adb#wireless-android11-command-line).
+
+The app uses AndroidX Activity and Compose, OkHttp, Kotlin coroutines,
+kotlinx.serialization, and the Compose Multiplatform Markdown renderer.
+Each is distributed under Apache License 2.0. Versions and resolved
+transitive dependencies are pinned in `apps/android`.
+
+The Android drawer shows pending decisions in **Waiting**. Open the
+conversation to answer a card. The **Agents** tab shows agent and loop
+progress and opens an agent’s transcript read-only. Agent messaging is
+available in the Mac app.
+
+Open **Preview** from the Ubuntu computer menu or an Ubuntu conversation’s
+top bar. The app uses the device certificate for published Ubuntu preview
+hosts under the configured DuckDNS name. Preview pages open inside the app.
+Element picking remains in the Mac app.

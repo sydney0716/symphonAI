@@ -1,0 +1,383 @@
+package app.symphonai.android
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.Uri
+import android.os.Bundle
+import android.text.format.DateUtils
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SecondaryTabRow
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import com.mikepenz.markdown.m3.Markdown
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
+
+class MainActivity : ComponentActivity() {
+    private val work = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private lateinit var state: MobileState
+    private lateinit var network: ConnectivityManager
+    private val callback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(value: Network) = checkNetwork()
+        override fun onLost(value: Network) = checkNetwork()
+        override fun onCapabilitiesChanged(value: Network, capabilities: NetworkCapabilities) = checkNetwork()
+    }
+    private var connectedNetwork: Network? = null
+    private var observedNetwork = false
+    private fun checkNetwork() {
+        work.launch {
+            val current = network.activeNetwork
+            val next = current?.takeIf { network.getNetworkCapabilities(it)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true }
+            if (!observedNetwork || next != connectedNetwork) {
+                observedNetwork = true
+                connectedNetwork = next
+                state.onNetworkChanged(next != null)
+            }
+        }
+    }
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        state = MobileState(applicationContext, work)
+        network = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        setContent { MaterialTheme { AppScreen(state) } }
+    }
+    override fun onStart() {
+        super.onStart()
+        observedNetwork = false
+        network.registerDefaultNetworkCallback(callback)
+        state.setForeground(true)
+    }
+    override fun onStop() {
+        network.unregisterNetworkCallback(callback)
+        state.setForeground(false)
+        super.onStop()
+    }
+    override fun onDestroy() { work.cancel(); super.onDestroy() }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable private fun AppScreen(state: MobileState) {
+    var settings by remember { mutableStateOf(false) }
+    var create by remember { mutableStateOf<Pair<String, Workspace>?>(null) }
+    var preview by remember { mutableStateOf<String?>(null) }
+    val drawer = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+    val current = state.route
+    val showSettings = settings || state.alias == null
+    val previewComputer = preview
+    if (!showSettings && previewComputer != null) {
+        PreviewScreen(state, previewComputer) { preview = null }
+        return
+    }
+    BackHandler(enabled = settings || current?.parent != null) {
+        if (settings) settings = false else current?.parent?.let { parent ->
+            val title = state.trees[current.computer].orEmpty().flatMap { it.conversations }.firstOrNull { it.id == parent }?.title ?: "Conversation"
+            state.open(Route(current.computer, parent, title))
+        }
+    }
+    ModalNavigationDrawer(drawerState = drawer, gesturesEnabled = !showSettings, drawerContent = {
+        ModalDrawerSheet(modifier = Modifier.width(340.dp)) {
+            Tree(state, onOpen = { state.open(it); scope.launch { drawer.close() } }, onCreate = { id, workspace ->
+                create = id to workspace
+                scope.launch { drawer.close() }
+            }, onPreview = { id -> preview = id; scope.launch { drawer.close() } })
+        }
+    }) {
+        Scaffold(topBar = {
+            TopAppBar(title = { Text(if (showSettings) "Settings" else current?.title ?: "SymphonAI", maxLines = 1) },
+                navigationIcon = {
+                    if (!showSettings) TextButton(onClick = { scope.launch { drawer.open() } }) { Text("Computers") }
+                    else if (state.alias != null) TextButton(onClick = { settings = false }) { Text("Back") }
+                }, actions = {
+                    if (!showSettings) {
+                        if (current?.computer == "ubuntu" && state.previews[current.computer].orEmpty().isNotEmpty()) {
+                            TextButton(onClick = { preview = current.computer }) { Text("Preview") }
+                        }
+                        TextButton(onClick = { settings = true }) { Text("Settings") }
+                    }
+                })
+        }) { padding ->
+            Column(Modifier.fillMaxSize().padding(padding).imePadding()) {
+                if (showSettings) Settings(state) else {
+                    if (state.connection != Connection.CONNECTED) StatusBar(if (state.connection == Connection.OFFLINE) "Offline" else "Reconnecting…")
+                    state.answerNotice?.let { StatusBar(it) }
+                    if (current == null) Tree(state, { state.open(it) }, { id, workspace -> create = id to workspace }, { preview = it })
+                    else key(current) { ConversationTabs(state, current) }
+                }
+            }
+        }
+    }
+    if (state.reminder) AlertDialog(onDismissRequest = state::dismissReminder,
+        title = { Text("Certificate imported") },
+        text = { Text("Delete the .p12 file from Downloads after you finish setting up this device.") },
+        confirmButton = { TextButton(onClick = state::dismissReminder) { Text("OK") } })
+    create?.let { (computer, workspace) ->
+        var text by remember(computer, workspace) { mutableStateOf("") }
+        AlertDialog(onDismissRequest = { if (!state.actionBusy) create = null }, title = { Text("New conversation in ${workspace.title}") },
+            text = { Column { OutlinedTextField(text, { text = it }, label = { Text("Message") }, minLines = 3); state.error?.let { Text(it) } } },
+            confirmButton = { TextButton(enabled = text.isNotBlank() && !state.actionBusy && state.isOnline(computer),
+                onClick = { state.create(computer, workspace, text) { create = null } }) { Text("Send") } },
+            dismissButton = { TextButton(onClick = { create = null }, enabled = !state.actionBusy) { Text("Cancel") } })
+    }
+}
+
+
+@Composable internal fun StatusBar(message: String) {
+    Surface(color = MaterialTheme.colorScheme.tertiaryContainer, modifier = Modifier.fillMaxWidth()) {
+        Text(message, Modifier.padding(horizontal = 16.dp, vertical = 5.dp), style = MaterialTheme.typography.labelMedium)
+    }
+}
+
+@Composable private fun Settings(state: MobileState) {
+    var address by remember(state.address) { mutableStateOf(state.address) }
+    var selection by remember { mutableStateOf<Uri?>(null) }
+    var password by remember { mutableStateOf("") }
+    var remove by remember { mutableStateOf(false) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> selection = uri }
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(if (state.alias == null) "Connect to SymphonAI" else "Server and device certificate", style = MaterialTheme.typography.headlineSmall)
+        OutlinedTextField(address, { address = it }, label = { Text("Server address") }, placeholder = { Text("https://name.duckdns.org:8443") },
+            modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = !state.setupBusy)
+        TextButton(enabled = !state.setupBusy, onClick = { picker.launch(arrayOf("*/*")) }) {
+            Text(if (selection != null) "Certificate file selected" else if (state.alias == null) "Choose .p12 file" else "Replace certificate")
+        }
+        if (selection != null) OutlinedTextField(password, { password = it }, label = { Text("Certificate passphrase") }, singleLine = true,
+            visualTransformation = PasswordVisualTransformation(), enabled = !state.setupBusy, modifier = Modifier.fillMaxWidth())
+        Button(enabled = address.isNotBlank() && !state.setupBusy && (selection != null || state.alias != null), onClick = {
+            val chars = password.toCharArray()
+            password = ""
+            state.setup(address, selection, chars)
+        }) { Text(if (state.setupBusy) "Checking…" else "Connect") }
+        state.settingsError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        if (state.alias != null) TextButton(enabled = !state.setupBusy, onClick = { remove = true }) { Text("Remove certificate") }
+        if (remove) AlertDialog(onDismissRequest = { remove = false }, title = { Text("Remove this certificate?") },
+            text = { Text("You’ll need a device certificate to reconnect.") },
+            confirmButton = { TextButton(onClick = { remove = false; state.removeKey() }) { Text("Remove") } },
+            dismissButton = { TextButton(onClick = { remove = false }) { Text("Cancel") } })
+        Text("App ${BuildConfig.VERSION_NAME}")
+        state.computerInfo?.let { Text("Server ${it.serverVersion} · API ${it.apiVersion}") }
+    }
+}
+
+@Composable private fun Tree(state: MobileState, onOpen: (Route) -> Unit, onCreate: (String, Workspace) -> Unit, onPreview: (String) -> Unit) {
+    val computers = state.computerInfo?.computers.orEmpty()
+    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        if (state.waiting.isNotEmpty()) {
+            item { Text("Waiting", Modifier.padding(top = 16.dp, bottom = 4.dp), style = MaterialTheme.typography.titleMedium) }
+            items(state.waiting, key = { "waiting:${it.key}" }) { pending ->
+                val owner = computers.firstOrNull { it.id == pending.computer }
+                Column(Modifier.fillMaxWidth().clickable(enabled = state.isOnline(pending.computer)) {
+                    onOpen(Route(pending.computer, pending.decision.session, pending.decision.conversation))
+                }.padding(vertical = 8.dp)) {
+                    Text(pending.decision.title, style = MaterialTheme.typography.bodyMedium)
+                    Text("${owner?.title ?: pending.computer} · ${pending.decision.conversation}", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+            item { HorizontalDivider() }
+        }
+        if (computers.isEmpty()) item { Text("Loading computers…", Modifier.padding(vertical = 16.dp)) }
+        computers.forEach { computer ->
+            item(key = "computer:${computer.id}") {
+                val status = if (state.connection == Connection.OFFLINE) "offline" else if (state.connection == Connection.RECONNECTING) "reconnecting" else computer.state
+                Row(Modifier.fillMaxWidth().clickable { state.toggle(computer.id) }.padding(vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(9.dp).background(when (status) { "connected" -> Color(0xFF2A8A63); "reconnecting" -> Color(0xFFAE7114); else -> Color.Gray }, CircleShape)
+                        .semantics { contentDescription = status })
+                    Text(computer.title, Modifier.padding(horizontal = 10.dp).weight(1f), style = MaterialTheme.typography.titleMedium)
+                    Text(if (state.isCollapsed(computer.id)) "Show" else "Hide", style = MaterialTheme.typography.labelMedium)
+                    if (computer.id == "ubuntu") {
+                        var menu by remember { mutableStateOf(false) }
+                        Box {
+                            TextButton(onClick = { menu = true }) { Text("More") }
+                            DropdownMenu(menu, { menu = false }) {
+                                DropdownMenuItem({ Text("Preview") }, { menu = false; onPreview(computer.id) })
+                            }
+                        }
+                    }
+                }
+            }
+            if (!state.isCollapsed(computer.id)) state.trees[computer.id].orEmpty().forEach { tree ->
+                item(key = "workspace:${computer.id}:${tree.workspace.id}") {
+                    var menu by remember { mutableStateOf(false) }
+                    Row(Modifier.padding(start = 12.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(tree.workspace.title, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                        Box {
+                            TextButton(enabled = state.isOnline(computer.id), onClick = { menu = true }) { Text("More") }
+                            DropdownMenu(menu, { menu = false }) {
+                                DropdownMenuItem({ Text("New conversation") }, { menu = false; onCreate(computer.id, tree.workspace) })
+                            }
+                        }
+                    }
+                }
+                items(tree.conversations, key = { "conversation:${computer.id}:${tree.workspace.id}:${it.id}" }) { item ->
+                    val available = state.isOnline(computer.id)
+                    Column(Modifier.padding(start = 20.dp).fillMaxWidth().clickable(enabled = available) { onOpen(Route(computer.id, item.id, item.title)) }
+                        .padding(vertical = 9.dp)) {
+                        Text(item.title, color = if (available) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
+                        val activity = item.updatedAt.takeIf { it > 0 }?.let { DateUtils.getRelativeTimeSpanString(it).toString() }
+                        val marker = if (item.waiting) "Waiting" else if (item.running) "Running" else null
+                        val description = listOfNotNull(marker, activity).joinToString(" · ")
+                        if (description.isNotEmpty()) Text(description, style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+            item(key = "separator:${computer.id}") { HorizontalDivider() }
+        }
+    }
+}
+
+@Composable private fun ConversationTabs(state: MobileState, current: Route) {
+    if (current.parent != null) {
+        ConversationScreen(state, current)
+        return
+    }
+    var selected by remember { mutableStateOf(0) }
+    DisposableEffect(selected, current) {
+        state.showAgents(current.takeIf { selected == 1 })
+        onDispose { state.showAgents(null) }
+    }
+    Column(Modifier.fillMaxSize()) {
+        SecondaryTabRow(selectedTabIndex = selected) {
+            Tab(selected == 0, onClick = { selected = 0 }, text = { Text("Conversation") })
+            Tab(selected == 1, onClick = { selected = 1 }, text = { Text("Agents") })
+        }
+        if (selected == 0) ConversationScreen(state, current) else AgentScreen(state.agentSnapshot) { agent ->
+            state.open(Route(current.computer, agent.id, agent.title, parent = current.id))
+        }
+    }
+}
+
+@Composable private fun ConversationScreen(state: MobileState, current: Route) {
+    val page = state.transcript
+    val rows = page?.items.orEmpty()
+    val scroll = rememberLazyListState()
+    var ready by remember { mutableStateOf(false) }
+    var followLatest by remember { mutableStateOf(true) }
+    if (!state.isOnline(current.computer) && state.connection == Connection.CONNECTED) StatusBar("Offline on ${state.computerInfo?.computers?.firstOrNull { it.id == current.computer }?.title ?: current.computer}")
+    LaunchedEffect(scroll) {
+        snapshotFlow { scroll.isScrollInProgress }.collect { scrolling ->
+            if (!scrolling && ready) followLatest = !scroll.canScrollForward
+        }
+    }
+    LaunchedEffect(rows.lastOrNull()?.id) {
+        if (rows.isNotEmpty() && (!ready || followLatest)) {
+            scroll.scrollToItem(rows.lastIndex + if (page?.before != null) 1 else 0)
+            ready = true
+        }
+    }
+    LaunchedEffect(scroll, ready) {
+        if (ready) snapshotFlow { scroll.isScrollInProgress && scroll.firstVisibleItemIndex < 2 }.distinctUntilChanged().collect { top -> if (top) state.older() }
+    }
+    Column(Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = scroll, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (page?.before != null) item(key = "older") {
+                TextButton(enabled = !state.loadingOlder && state.isOnline(current.computer), onClick = state::older) {
+                    Text(if (state.loadingOlder) "Loading…" else "Load earlier messages")
+                }
+            }
+            if (page == null) item { Text("Loading conversation…", Modifier.padding(16.dp)) }
+            else if (rows.isEmpty()) item { Text("No messages yet", Modifier.padding(16.dp)) }
+            items(rows, key = { it.id }) { item -> TranscriptRow(item) }
+        }
+        if (current.parent == null) {
+            val waiting = state.waiting.filter { it.computer == current.computer && it.decision.session == current.id }
+            if (waiting.isNotEmpty()) Column(Modifier.fillMaxWidth().heightIn(max = 340.dp).verticalScroll(rememberScrollState())) {
+                waiting.forEach { pending -> key(pending.key) { DecisionCard(state, pending) } }
+            }
+            state.error?.let { StatusBar(it) }
+            val online = state.isOnline(current.computer)
+            Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+                OutlinedTextField(state.draft, state::editDraft, label = { Text("Message") }, modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 5)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.align(Alignment.End)) {
+                    if (page?.running == true) TextButton(enabled = online && !state.actionBusy, onClick = state::stop) { Text("Stop") }
+                    Button(enabled = online && !state.actionBusy && state.draft.isNotBlank(), onClick = state::send) { Text("Send") }
+                }
+            }
+        } else StatusBar("Agent conversation · Read only")
+    }
+}
+
+@Composable private fun TranscriptRow(item: TranscriptItem) {
+    val modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+    when (item.kind) {
+        "assistant" -> SelectionContainer(modifier) { Markdown(item.text.orEmpty()) }
+        "tool" -> {
+            var expanded by remember(item.id) { mutableStateOf(false) }
+            Card(modifier.clickable { expanded = !expanded }) {
+                Column(Modifier.fillMaxWidth().padding(10.dp)) {
+                    Text(listOfNotNull(item.summary ?: item.name, item.state).joinToString(" · "), maxLines = 1)
+                    if (expanded) Text(item.excerpt ?: "No result yet", Modifier.padding(top = 6.dp))
+                }
+            }
+        }
+        "user" -> Surface(modifier, color = MaterialTheme.colorScheme.secondaryContainer, shape = MaterialTheme.shapes.medium) {
+            SelectionContainer { Text(item.text.orEmpty(), Modifier.padding(12.dp)) }
+        }
+        else -> Text(item.text.orEmpty(), modifier, style = MaterialTheme.typography.labelLarge)
+    }
+}
