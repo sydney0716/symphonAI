@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { realpath } from 'node:fs/promises'
+import { readFile, realpath } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { launchPreviews, readLaunches } from './preview-launches.js'
 import { staticPreviews } from './preview-static.js'
@@ -86,7 +86,7 @@ function imageUnsupported(error: unknown) {
   return value?.code === 'session/attachment-invalid' && value.details?.reason === 'MODEL_DOES_NOT_SUPPORT_IMAGES'
 }
 
-export function apply(ctx: Context, config?: { launchEnvironment?: NodeJS.ProcessEnv }) {
+export function apply(ctx: Context, config?: { launchEnvironment?: NodeJS.ProcessEnv; harnessUpdate?: { pinned: string; cache: string } }) {
   const files = staticPreviews()
   const launches = launchPreviews(config?.launchEnvironment)
   const { store } = ctx.symphonaiBoard
@@ -177,6 +177,20 @@ export function apply(ctx: Context, config?: { launchEnvironment?: NodeJS.Proces
     for (const dispose of disposers.get(agent) ?? []) dispose()
     disposers.delete(agent)
   })
+
+  const update = config?.harnessUpdate
+  if (update) ctx.effect(() => ctx.webServer.register({
+    kind: 'exact', path: '/symphonai/harness-update',
+    async handler(request, response) {
+      const rejection = ctx.connection.requestRejection(request)
+      if (rejection !== undefined) return jsonResponse(response, rejection)
+      if (request.method !== 'GET') { response.setHeader('Allow', 'GET'); return jsonResponse(response, 405) }
+      const cached = await readFile(update.cache, 'utf8').then(text => JSON.parse(text) as { pinned?: string; available?: string })
+        .catch(() => undefined)
+      return jsonResponse(response, 200, { pinned: update.pinned,
+        available: cached?.pinned === update.pinned && typeof cached.available === 'string' ? cached.available : undefined })
+    },
+  }))
 
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact', path: '/symphonai/preview-send',

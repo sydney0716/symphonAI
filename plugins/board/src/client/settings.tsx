@@ -10,6 +10,7 @@ import { roles, roleDefaults, modelKey, type ModelChoice, type RoleSettings } fr
 type Settings = { roles: RoleSettings; prices: { overrides: PriceOverride[] }; billing: { apiKeyId: string } }
 type CatalogModel = ModelChoice & { prices?: Prices }
 type RolesForm = ConfigForm<Settings>
+type HarnessUpdate = { pinned: string; available?: string }
 const priceLabels = { inputTokens: 'Input', outputTokens: 'Output', cacheReadTokens: 'Cache read', cacheWriteTokens: 'Cache write' }
 function SymphonAISettings({ form }: { form: RolesForm }) {
   const state = useSyncExternalStore(listener => form.subscribe(listener), () => form.getSnapshot(), () => form.getSnapshot())
@@ -19,6 +20,24 @@ function SymphonAISettings({ form }: { form: RolesForm }) {
   const [catalogFailed, setCatalogFailed] = useState(false)
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState('')
+  const [harnessUpdate, setHarnessUpdate] = useState<HarnessUpdate>()
+  useEffect(() => {
+    if (!window.symphonaiShell) return
+    const controller = new AbortController()
+    let timer: ReturnType<typeof setTimeout>
+    const load = async () => {
+      try {
+        const response = await fetch(new URL('symphonai/harness-update', document.baseURI), { cache: 'no-store', signal: controller.signal })
+        if (response.ok) {
+          const value = await response.json() as HarnessUpdate
+          if (!controller.signal.aborted && typeof value.pinned === 'string') setHarnessUpdate(value)
+        }
+      } catch { /* The local status is optional. */ }
+      finally { if (!controller.signal.aborted) timer = setTimeout(() => { void load() }, 10_000) }
+    }
+    void load()
+    return () => { controller.abort(); clearTimeout(timer) }
+  }, [])
   useEffect(() => {
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout>
@@ -79,6 +98,9 @@ function SymphonAISettings({ form }: { form: RolesForm }) {
   const override = settings.prices.overrides.find(row => modelKey(row) === priceKey)?.prices ?? {}
   return <div className="symphonai-settings" aria-label="SymphonAI settings">
     <h2>SymphonAI</h2>
+    {harnessUpdate && <p>{harnessUpdate.available
+      ? `Harness ${harnessUpdate.available} is available. SymphonAI uses ${harnessUpdate.pinned}. Ask to move to ${harnessUpdate.available}.`
+      : `SymphonAI uses Harness ${harnessUpdate.pinned}.`}</p>}
     {state.status !== 'ready' ? <p role="status">{state.status === 'loading' ? 'Loading settings…' : 'Settings are unavailable.'}</p> : null}
     <section aria-labelledby="symphonai-settings-roles">
       <h3 id="symphonai-settings-roles">Roles</h3>

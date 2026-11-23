@@ -1,13 +1,15 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { createWriteStream, type WriteStream } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
 import { delimiter, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createInterface } from 'node:readline'
 import { loginEnvironment } from './launch-environment.js'
+import { HomeMigrationError, migrationNotice, pendingNotice, prepareHome } from './home-data.js'
+import { refreshHarnessUpdates } from './harness-updates.js'
 
 const repo = fileURLToPath(new URL('../../../', import.meta.url))
 const archiveName = 'symphonai-bundle-0.1.0.tgz'
@@ -78,7 +80,10 @@ export class Harness {
   private overlay?: string
   private stopped = false
   private readonly sensitive = new Set<string>()
-  private readonly home = resolve(process.env.DSH_HOME || join(homedir(), '.dsh'))
+  private readonly home: string
+  private readonly legacy?: string
+  private readonly shutdown = new AbortController()
+  private updates?: Promise<void>
   private readonly bin: string
   private readonly node: string
   private readonly cli: string
@@ -87,7 +92,9 @@ export class Harness {
   private readonly anchor: string
   private login?: NodeJS.ProcessEnv
 
-  constructor(private readonly resources?: string) {
+  constructor(private readonly resources?: string, private readonly userHome = homedir()) {
+    this.home = resolve(process.env.DSH_HOME || join(userHome, '.symphonai'))
+    this.legacy = process.env.DSH_HOME ? undefined : join(userHome, '.dsh')
     const runtime = resources ? join(resources, 'runtime') : undefined
     this.bin = runtime ? join(runtime, 'bin') : fileURLToPath(new URL('../node_modules/.bin/', import.meta.url))
     this.node = runtime ? join(this.bin, 'node') : 'node'
@@ -105,10 +112,10 @@ export class Harness {
     this.log?.write(safe + '\n')
   }
 
-  private launch(command: string, args: string[], observe?: (line: string) => void): Running {
+  private launch(command: string, args: string[], observe?: (line: string) => void, home = this.home): Running {
     if (this.stopped) throw new Error('Shell is closing.')
     const child = spawn(command, args, {
-      cwd: this.home, env: { ...process.env, DSH_HOME: this.home, PATH: this.bin + delimiter + (process.env.PATH ?? '') },
+      cwd: home, env: { ...process.env, DSH_HOME: home, PATH: this.bin + delimiter + (process.env.PATH ?? '') },
       stdio: ['ignore', 'pipe', 'pipe'], detached: true,
     })
     const running: Running = {
@@ -131,21 +138,30 @@ export class Harness {
     return running
   }
 
-  private async copyModelSettings() {
-    const profiles = join(this.home, 'profiles')
+  private async copyModelSettings(home: string, from: string, report = true): Promise<number> {
+    const profiles = join(home, 'profiles')
     const target = join(profiles, profile, 'cordis.patch.yml')
     const marker = join(profiles, profile, '.desktop-model-settings-imported')
-    if (await stat(marker).catch(missing)) return
+    if (await stat(marker).catch(missing)) return 0
     const read = (path: string) => readFile(path, 'utf8').catch(missing)
-    const desktop = join(profiles, 'desktop', 'cordis.patch.yml')
-    if (!await stat(desktop).catch(missing)) return
+    const sourceProfiles = join(from, 'profiles')
+    const sourceProfile = join(sourceProfiles, 'desktop')
+    const desktop = join(sourceProfile, 'cordis.patch.yml')
+    for (const directory of [sourceProfiles, sourceProfile]) {
+      const info = await lstat(directory).catch(missing)
+      if (!info) return 0
+      if (!info.isDirectory()) throw new Error('Cannot read the Desktop profile patch for model settings import.')
+    }
+    const info = await lstat(desktop).catch(missing)
+    if (!info) return 0
+    if (!info.isFile()) throw new Error('Cannot read the Desktop profile patch for model settings import.')
     const codec = patchCodec(this.anchor)
     const parse = (text: string | void, name: string) => {
       try { return text === undefined ? [] : codec.parse(text) }
       catch { throw new Error(`Cannot read the ${name} profile patch for model settings import.`) }
     }
     const current = parse(await read(target), profile)
-    if (current.some(row => row.id === 'llm-pi-ai' || row.insert?.some(entry => entry.id === 'llm-pi-ai'))) return
+    if (current.some(row => row.id === 'llm-pi-ai' || row.insert?.some(entry => entry.id === 'llm-pi-ai'))) return 0
 
     const copied: PatchRow[] = []
     const ids = new Set<string>()
@@ -161,21 +177,22 @@ export class Harness {
         if (insert.length) copied.push({ id: row.id, insert })
       } else if (select(row)) copied.push(row)
     }
-    if (!copied.length) return
+    if (!copied.length) return 0
 
     const temporary = target + '.' + randomUUID()
     try {
       await writeFile(temporary, codec.dump([...copied, ...current]), { flag: 'wx', mode: 0o600 })
       await rename(temporary, target)
       await writeFile(marker, '', { mode: 0o600 })
-      this.write(`Imported Desktop model settings: ${[...ids].join(', ')}`)
+      if (report) this.write(`Imported Desktop model settings: ${[...ids].join(', ')}`)
+      return copied.reduce((count, row) => count + (row.insert?.length ?? 1), 0)
     } finally { await rm(temporary, { force: true }) }
   }
 
-  async start(): Promise<HarnessHost> {
+  async start(showMigrationNotice?: (message: string) => Promise<unknown>): Promise<HarnessHost> {
     this.sensitive.clear()
-    const logs = join(homedir(), 'Library', 'Logs', 'SymphonAI')
-    await Promise.all([mkdir(this.home, { recursive: true }), mkdir(logs, { recursive: true, mode: 0o700 })])
+    const logs = join(this.userHome, 'Library', 'Logs', 'SymphonAI')
+    await mkdir(logs, { recursive: true, mode: 0o700 })
     if (this.stopped) throw new Error('Shell is closing.')
     if (!this.log) {
       const log = createWriteStream(join(logs, 'host.log'), { flags: 'a', mode: 0o600 })
@@ -184,15 +201,37 @@ export class Harness {
     }
     let version = ''
     if (this.resources) this.login ??= await loginEnvironment(this.node, () => this.write('Login shell environment unavailable. Using the launch environment and standard local paths.'))
-    const check = this.launch(this.node, ['--version'], line => { version = line.trim() })
+    const check = this.launch(this.node, ['--version'], line => { version = line.trim() }, this.userHome)
     const matchCode = await check.closed
     const match = /^v(\d+)\.(\d+)\.\d+$/.exec(version)
     if (matchCode !== 0 || !match || +match[1] < 24 || (+match[1] === 24 && +match[2] < 9)) {
       throw new Error('Node 24.9 or newer is required on PATH.')
     }
-    const run = async (...args: string[]) => {
-      if (await this.launch(this.cli, args).closed !== 0) throw new Error('Harness profile setup failed.')
+    const runAt = async (home: string, ...args: string[]) => {
+      if (await this.launch(this.cli, args, undefined, home).closed !== 0) throw new Error('Harness profile setup failed.')
     }
+    const initialize = (home: string) => runAt(home, '--profile', profile, '--from-default-profile', 'web', '--dump-config')
+    await prepareHome(this.home, this.legacy, async (stage, legacy) => {
+      await initialize(stage)
+      try { return await this.copyModelSettings(stage, legacy, false) }
+      catch (error) {
+        if (error instanceof Error && /^(?:Cannot read|Desktop model settings import stopped)/.test(error.message)) {
+          throw new HomeMigrationError(error.message, { cause: error })
+        }
+        throw error
+      }
+    }, line => this.write(line))
+    const notice = join(this.home, pendingNotice)
+    if (showMigrationNotice && await stat(notice).catch(missing)) {
+      await showMigrationNotice(migrationNotice)
+      this.shutdown.signal.throwIfAborted()
+      await rm(notice, { force: true })
+    }
+    const pinned: string = createRequire(this.anchor)('@deepseek-ai/dsh/package.json').version
+    const cache = join(this.home, 'symphonai', 'harness-update.json')
+    this.updates ??= refreshHarnessUpdates(cache, pinned, this.shutdown.signal, line => this.write(line))
+      .catch(() => { if (!this.stopped) this.write('Harness update status could not be saved.') })
+    const run = (...args: string[]) => runAt(this.home, ...args)
     const manifest = join(this.home, 'profiles', profile, 'package.json')
     const loadManifest = async () => JSON.parse(await readFile(manifest, 'utf8')) as { dependencies?: Record<string, unknown> }
     let settings = await loadManifest().catch((error: NodeJS.ErrnoException) => {
@@ -200,10 +239,10 @@ export class Harness {
       return undefined
     })
     if (!settings) {
-      await run('--profile', profile, '--from-default-profile', 'web', '--dump-config')
+      await initialize(this.home)
       settings = await loadManifest()
     }
-    try { await this.copyModelSettings() }
+    try { await this.copyModelSettings(this.home, this.home) }
     catch (error) {
       const message = error instanceof Error && /^(?:Cannot read|Desktop model settings import stopped)/.test(error.message)
         ? error.message : 'Desktop model settings import failed.'
@@ -218,7 +257,7 @@ export class Harness {
       if (this.stopped) { await rm(directory, { recursive: true, force: true }); throw new Error('Shell is closing.') }
       this.overlay = directory
       await writeFile(join(directory, 'preview.json'), JSON.stringify([{ insert: [{
-        id: 'symphonai-native-preview', name: this.plugin, config: { launchEnvironment: this.login },
+        id: 'symphonai-native-preview', name: this.plugin, config: { launchEnvironment: this.login, harnessUpdate: { pinned, cache } },
       }] }]), { mode: 0o600 })
     }
     let ready!: (url: URL) => void
@@ -263,8 +302,10 @@ export class Harness {
 
   async dispose() {
     this.stopped = true
+    this.shutdown.abort()
     if (this.active) await this.terminate(this.active)
     if (this.overlay) await rm(this.overlay, { recursive: true, force: true })
+    await this.updates
     if (this.log) await new Promise<void>(resolve => this.log!.end(resolve))
   }
 }

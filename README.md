@@ -253,13 +253,22 @@ The local signature requires no Apple Developer account. Use
 
 The shell creates the `symphonai` profile from Harness's Web template and
 reinstalls the development bundle on startup using the repository's pinned
-Harness CLI. It uses the active `DSH_HOME` (default `~/.dsh`), so it shares
-that home's sessions and credentials. On first start, the shell imports model
-settings from Desktop when the app profile has no provider configuration.
-After import, change providers and defaults in the app's Settings and role
-models in **Settings → SymphonAI**. If Desktop has no model settings, set up
-the models in the app. External links open in your system browser. The host log is at
+Harness CLI. Both the installed app and the development shell keep profiles,
+conversations, credentials, and work data in `~/.symphonai`. An explicit
+`DSH_HOME` selects a different location. On first start, SymphonAI copies
+conversations and their attachments, the workspace list, SymphonAI work and
+usage data, launch approvals, and eligible Desktop model settings from `~/.dsh`
+when that directory exists. An earlier migration fills in missing attachments
+and the workspace list once. Enter your
+API keys again in Settings. Credentials and profile `.env` files stay in
+the original Harness data. If a copied conversation uses an unsupported log
+format, the copy stays on disk. External links open in your system browser. The host log is at
 `~/Library/Logs/SymphonAI/host.log`, with launch tokens masked.
+
+**Settings → SymphonAI** shows the pinned Harness version. The app checks npm
+at most once a day for a newer release or release candidate. When a notice
+appears, ask for a reviewed move-to-version spec, then rerun `pnpm run app:install`
+after that change lands.
 
 | Harness Desktop feature | In SymphonAI |
 |---|---|

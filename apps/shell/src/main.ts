@@ -1,7 +1,8 @@
-import { app, BrowserWindow, shell } from 'electron'
+import { app, BrowserWindow, dialog, shell } from 'electron'
 import { fileURLToPath } from 'node:url'
 import { installPreview, registerPreviewIpc } from './preview.js'
 import { Harness } from './harness.js'
+import { HomeMigrationError } from './home-data.js'
 
 app.setName('SymphonAI')
 const restart = 'symphonai-restart://now/'
@@ -72,12 +73,12 @@ function run() {
     starting = true
     show(statusPage('Starting Harness…', false))
     try {
-      const host = await harness.start()
+      const host = await harness.start(message => dialog.showMessageBox({ type: 'info', message, buttons: ['Continue'] }))
       if (quitting) return
       show(host.url.href, host.url.origin)
       void host.exited.then(() => { if (!quitting) show(statusPage('Harness stopped', true)) })
-    } catch {
-      if (!quitting) show(statusPage('Harness stopped', true))
+    } catch (error) {
+      if (!quitting) show(statusPage(error instanceof HomeMigrationError ? error.message : 'Harness stopped', true))
     } finally { starting = false }
   }
 
