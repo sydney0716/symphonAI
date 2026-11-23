@@ -237,11 +237,19 @@ successful report is saved under `$DSH_HOME/symphonai/billing/anthropic.json`.
 Opening the panel checks at most hourly. **Refresh** requests the latest
 analytics on demand.
 
-## SymphonAI development app on macOS
+## SymphonAI app on macOS
 
-Run `pnpm install` and then `pnpm run app` with Node 24.9 or newer and
-pnpm 10.28.2. The command packs the current bundle and starts the Electron
-shell. Electron is pinned in `apps/shell/package.json`.
+Run `pnpm install` and then `pnpm run app:install` with Node 24.9 or newer
+and pnpm 10.28.2. The install command builds and signs `SymphonAI.app`
+for this Mac and places it in `/Applications`. Open **SymphonAI** from Finder,
+Launchpad, or the Dock. The installed app carries its own Node, pnpm, and
+Harness. Preview launches use the login shell’s PATH to find project tools.
+
+To update a local installation, quit SymphonAI, run `git pull`, and rerun
+`pnpm run app:install`. The installer moves the previous app to the Trash.
+The local signature requires no Apple Developer account. Use
+`pnpm run app:install --dest <dir>` for an alternate install directory, or
+`pnpm run app` to start the development shell from the checkout.
 
 The shell creates the `symphonai` profile from Harness's Web template and
 reinstalls the development bundle on startup using the repository's pinned
@@ -253,12 +261,12 @@ models in **Settings → SymphonAI**. If Desktop has no model settings, set up
 the models in the app. External links open in your system browser. The host log is at
 `~/Library/Logs/SymphonAI/host.log`, with launch tokens masked.
 
-| Harness Desktop feature | In the SymphonAI development shell |
+| Harness Desktop feature | In SymphonAI |
 |---|---|
 | Native project and folder picker | Harness Web's workspace picker |
 | Native Browser tab | Harness Web's iframe Browser tab and system-browser links |
-| Signed installation and automatic updates | Update the checkout and rerun `pnpm install` and `pnpm run app` |
-| Desktop runtime and package manager | The repository's pinned Harness CLI and pnpm, with Node from your PATH |
+| Signed installation and automatic updates | Local signing and updates through `pnpm run app:install` |
+| Desktop runtime and package manager | Pinned Harness CLI, pnpm, and a bundled Node runtime |
 
 ### Native Preview
 

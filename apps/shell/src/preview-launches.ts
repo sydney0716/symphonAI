@@ -7,6 +7,7 @@ import { isAbsolute, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
+import { launchEnvironment } from './launch-environment.js'
 import { within } from './preview-static.js'
 
 export type Launch = { name: string; command: string; cwd?: string; port: number; path?: string }
@@ -95,12 +96,10 @@ async function responds(port: number, signal: AbortSignal) {
   return (await Promise.all([answer(port, '127.0.0.1', signal), answer(port, '::1', signal)])).some(Boolean)
 }
 
-function startCommand(launch: Launch, cwd: string) {
-  const env = Object.fromEntries(Object.keys(process.env)
-    .filter(name => /^(PATH|HOME|USER|LOGNAME|TMPDIR|TEMP|SHELL|LANG|LC_[A-Z_]+|TERM|NVM_DIR|PNPM_HOME)$/u.test(name))
-    .map(name => [name, process.env[name]]))
+function startCommand(launch: Launch, cwd: string, environment: NodeJS.ProcessEnv) {
+  const env = { ...environment, PORT: String(launch.port), ELECTRON_RUN_AS_NODE: process.env.ELECTRON_RUN_AS_NODE }
   const child = fork(fileURLToPath(new URL('./preview-launch-runner.js', import.meta.url)), [], {
-    detached: true, execArgv: [], cwd, env: { ...env, PORT: String(launch.port) }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+    detached: true, execArgv: [], cwd, env, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
   })
   const output: string[] = []
   const append = (line: string) => {
@@ -124,8 +123,9 @@ type Confirm = (launch: Launch, cwd: string, signal: AbortSignal) => Promise<boo
 const approved = (project: string, command: string) => join(process.env.DSH_HOME || join(homedir(), '.dsh'),
   'symphonai', 'preview-approvals', createHash('sha256').update(JSON.stringify([project, command])).digest('hex'))
 
-export function launchPreviews() {
+export function launchPreviews(environment?: NodeJS.ProcessEnv) {
   const lifetime = new AbortController()
+  const env = launchEnvironment(environment)
   const children = new Map<string, Runtime>()
   const pending = new Map<string, Promise<unknown>>()
   const ports = new Map<number, Promise<unknown>>()
@@ -169,7 +169,7 @@ export function launchPreviews() {
           const currentCwd = await prepare(project, found)
           if (currentCwd !== cwd) throw new Error('The launch directory changed. Start again.')
           activeSignal.throwIfAborted()
-          const runtime = startCommand(found, currentCwd)
+          const runtime = startCommand(found, currentCwd, env)
           children.set(id, runtime)
           let exited = false
           void runtime.closed.then(() => { exited = true; if (children.get(id) === runtime) children.delete(id) })

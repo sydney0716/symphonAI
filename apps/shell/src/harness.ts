@@ -5,22 +5,21 @@ import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/p
 import { createRequire } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
 import { delimiter, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createInterface } from 'node:readline'
+import { loginEnvironment } from './launch-environment.js'
 
 const repo = fileURLToPath(new URL('../../../', import.meta.url))
-const cli = join(repo, 'node_modules', '.bin', 'dsh')
-const workspaceBin = fileURLToPath(new URL('../node_modules/.bin/', import.meta.url))
-const archive = join(repo, 'dist', 'symphonai-bundle-0.1.0.tgz')
+const archiveName = 'symphonai-bundle-0.1.0.tgz'
 const profile = 'symphonai'
 const modelRows = new Set(['llm-pi-ai', 'agent-default-model', 'ui-settings-account', 'symphonai-board'])
 const missing = (error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error }
 
 type PatchRow = { id?: string; insert?: PatchRow[]; [key: string]: unknown }
 class YamlExpression { constructor(readonly text: string) {} }
-function patchCodec() {
+function patchCodec(anchor: string) {
   // Use the YAML parser already shipped with the pinned CLI.
-  const require = createRequire(import.meta.url)
+  const require = createRequire(anchor)
   const yaml = createRequire(require.resolve('@deepseek-ai/dsh/package.json'))('js-yaml') as {
     Type: new (tag: string, options: object) => object
     JSON_SCHEMA: { extend(types: object[]): object }
@@ -80,6 +79,23 @@ export class Harness {
   private stopped = false
   private readonly sensitive = new Set<string>()
   private readonly home = resolve(process.env.DSH_HOME || join(homedir(), '.dsh'))
+  private readonly bin: string
+  private readonly node: string
+  private readonly cli: string
+  private readonly archive: string
+  private readonly plugin: string
+  private readonly anchor: string
+  private login?: NodeJS.ProcessEnv
+
+  constructor(private readonly resources?: string) {
+    const runtime = resources ? join(resources, 'runtime') : undefined
+    this.bin = runtime ? join(runtime, 'bin') : fileURLToPath(new URL('../node_modules/.bin/', import.meta.url))
+    this.node = runtime ? join(this.bin, 'node') : 'node'
+    this.cli = runtime ? join(this.bin, 'dsh') : join(repo, 'node_modules', '.bin', 'dsh')
+    this.archive = resources ? join(resources, archiveName) : join(repo, 'dist', archiveName)
+    this.plugin = resources ? pathToFileURL(join(resources, 'host', 'preview-route.js')).href : new URL('./preview-route.js', import.meta.url).href
+    this.anchor = runtime ? join(runtime, 'package.json') : import.meta.url
+  }
 
   private write(line: string) {
     // A readiness URL may arrive before its token is known. Strip URL queries
@@ -92,7 +108,7 @@ export class Harness {
   private launch(command: string, args: string[], observe?: (line: string) => void): Running {
     if (this.stopped) throw new Error('Shell is closing.')
     const child = spawn(command, args, {
-      cwd: this.home, env: { ...process.env, DSH_HOME: this.home, PATH: workspaceBin + delimiter + (process.env.PATH ?? '') },
+      cwd: this.home, env: { ...process.env, DSH_HOME: this.home, PATH: this.bin + delimiter + (process.env.PATH ?? '') },
       stdio: ['ignore', 'pipe', 'pipe'], detached: true,
     })
     const running: Running = {
@@ -123,7 +139,7 @@ export class Harness {
     const read = (path: string) => readFile(path, 'utf8').catch(missing)
     const desktop = join(profiles, 'desktop', 'cordis.patch.yml')
     if (!await stat(desktop).catch(missing)) return
-    const codec = patchCodec()
+    const codec = patchCodec(this.anchor)
     const parse = (text: string | void, name: string) => {
       try { return text === undefined ? [] : codec.parse(text) }
       catch { throw new Error(`Cannot read the ${name} profile patch for model settings import.`) }
@@ -167,14 +183,15 @@ export class Harness {
       this.log = log
     }
     let version = ''
-    const check = this.launch('node', ['--version'], line => { version = line.trim() })
+    if (this.resources) this.login ??= await loginEnvironment(this.node, () => this.write('Login shell environment unavailable. Using the launch environment and standard local paths.'))
+    const check = this.launch(this.node, ['--version'], line => { version = line.trim() })
     const matchCode = await check.closed
     const match = /^v(\d+)\.(\d+)\.\d+$/.exec(version)
     if (matchCode !== 0 || !match || +match[1] < 24 || (+match[1] === 24 && +match[2] < 9)) {
       throw new Error('Node 24.9 or newer is required on PATH.')
     }
     const run = async (...args: string[]) => {
-      if (await this.launch(cli, args).closed !== 0) throw new Error('Harness profile setup failed.')
+      if (await this.launch(this.cli, args).closed !== 0) throw new Error('Harness profile setup failed.')
     }
     const manifest = join(this.home, 'profiles', profile, 'package.json')
     const loadManifest = async () => JSON.parse(await readFile(manifest, 'utf8')) as { dependencies?: Record<string, unknown> }
@@ -194,19 +211,19 @@ export class Harness {
       throw new Error(message)
     }
     if (settings.dependencies?.['@symphonai/bundle']) await run('plugin', '--profile', profile, 'remove', '@symphonai/bundle')
-    await run('plugin', '--profile', profile, 'add', archive)
+    await run('plugin', '--profile', profile, 'add', this.archive)
 
     if (!this.overlay) {
       const directory = await mkdtemp(join(tmpdir(), 'symphonai-shell-'))
       if (this.stopped) { await rm(directory, { recursive: true, force: true }); throw new Error('Shell is closing.') }
       this.overlay = directory
       await writeFile(join(directory, 'preview.json'), JSON.stringify([{ insert: [{
-        id: 'symphonai-native-preview', name: new URL('./preview-route.js', import.meta.url).href,
+        id: 'symphonai-native-preview', name: this.plugin, config: { launchEnvironment: this.login },
       }] }]), { mode: 0o600 })
     }
     let ready!: (url: URL) => void
     const url = new Promise<URL>(resolve => { ready = resolve })
-    const host = this.launch(cli, ['--profile', profile, '--patch', join(this.overlay, 'preview.json'), '--no-open', '--port', '0'], line => {
+    const host = this.launch(this.cli, ['--profile', profile, '--patch', join(this.overlay, 'preview.json'), '--no-open', '--port', '0'], line => {
       const announced = /dsh web: (https?:\/\/[^\s\x1b]+)/u.exec(line)?.[1]
       if (!announced) return
       try {

@@ -86,9 +86,9 @@ function imageUnsupported(error: unknown) {
   return value?.code === 'session/attachment-invalid' && value.details?.reason === 'MODEL_DOES_NOT_SUPPORT_IMAGES'
 }
 
-export function apply(ctx: Context) {
+export function apply(ctx: Context, config?: { launchEnvironment?: NodeJS.ProcessEnv }) {
   const files = staticPreviews()
-  const launches = launchPreviews()
+  const launches = launchPreviews(config?.launchEnvironment)
   const { store } = ctx.symphonaiBoard
   const disposers = new Map<Agent, (() => void)[]>()
   const lifetime = new AbortController()

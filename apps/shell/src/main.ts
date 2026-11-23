@@ -23,7 +23,7 @@ const external = (raw: string) => {
 }
 
 function run() {
-  const harness = new Harness()
+  const harness = new Harness(app.isPackaged ? process.resourcesPath : undefined)
   let window: BrowserWindow | undefined
   let preview: ReturnType<typeof installPreview> | undefined
   registerPreviewIpc(() => preview)

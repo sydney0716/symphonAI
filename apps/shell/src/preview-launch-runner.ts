@@ -1,6 +1,9 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
 
+// Electron's Node-mode flag belongs to the wrapper, not the project command.
+delete process.env.ELECTRON_RUN_AS_NODE
+
 let command: ChildProcess | undefined
 let stopping = false
 
