@@ -34,7 +34,8 @@ interface GuestView extends HTMLElement {
   reload(): void
 }
 
-type Draft = PreviewNote & { index?: number }
+type SavedNote = PreviewNote & { includeScreenshot: boolean }
+type Draft = SavedNote & { index?: number }
 type PreviewProps = PropsRuntime<'sidebar.right.pane.tab'>
 
 const styles = `
@@ -90,7 +91,7 @@ function NativePreview({ sessionId, useTabInfo, bridge }: PreviewProps & { bridg
   const [address, setAddress] = useState('')
   const [state, setState] = useState({ ready: false, back: false, forward: false })
   const [picking, setPicking] = useState(false)
-  const [notes, setNotes] = useState<PreviewNote[]>([])
+  const [notes, setNotes] = useState<SavedNote[]>([])
   const [draft, setDraft] = useState<Draft>()
   const submission = useRef<{ id: string; address: string }>()
   const sending = useRef(false)
@@ -164,7 +165,7 @@ function NativePreview({ sessionId, useTabInfo, bridge }: PreviewProps & { bridg
       if (event.id !== id.current) return
       setPicking(false)
       if (event.type === 'picked') {
-        setDraft({ element: event.element, text: '' })
+        setDraft({ element: event.element, text: '', includeScreenshot: false })
         setMessage('')
       } else if (event.type === 'failed') setMessage('The element could not be recorded.')
     })
@@ -238,7 +239,8 @@ function NativePreview({ sessionId, useTabInfo, bridge }: PreviewProps & { bridg
       const reply = await fetch(new URL('symphonai/preview-send', document.baseURI), {
         method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ session: sessionId, requestId, clientTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-          text: previewNoteText(previewAddress, notes), images: notes.flatMap(note => note.element.screenshot ? [note.element.screenshot] : []),
+          text: previewNoteText(previewAddress, notes),
+          images: notes.flatMap(({ includeScreenshot, element }) => includeScreenshot && element.screenshot ? [element.screenshot] : []),
         }),
       })
       const body = await reply.json() as { accepted?: boolean; error?: string }
@@ -278,7 +280,7 @@ function NativePreview({ sessionId, useTabInfo, bridge }: PreviewProps & { bridg
     {draft && <form className="symphonai-preview-editor" aria-label="Element note" onSubmit={event => {
       event.preventDefault()
       if (!draft.text.trim()) return
-      const next = { element: draft.element, text: draft.text }
+      const next = { element: draft.element, text: draft.text, includeScreenshot: draft.includeScreenshot }
       submission.current = undefined
       setNotes(current => draft.index === undefined ? [...current, next] : current.map((note, index) => index === draft.index ? next : note))
       setDraft(undefined)
@@ -286,6 +288,8 @@ function NativePreview({ sessionId, useTabInfo, bridge }: PreviewProps & { bridg
       <strong>{draft.element.tag} · {draft.element.selector}</strong>
       {draft.element.boundary && <span>Picked the {draft.element.boundary} host.</span>}
       {draft.element.screenshot && <img src={draft.element.screenshot} alt="Selected element"/>}
+      <label><input type="checkbox" checked={draft.includeScreenshot} disabled={!draft.element.screenshot}
+        onChange={event => setDraft({ ...draft, includeScreenshot: event.target.checked })}/> Include screenshot</label>
       <label>Note<textarea autoFocus value={draft.text} maxLength={4000}
         onChange={event => setDraft({ ...draft, text: event.target.value })}/></label>
       <div>
@@ -297,6 +301,7 @@ function NativePreview({ sessionId, useTabInfo, bridge }: PreviewProps & { bridg
       <h3>Notes</h3>
       <ol>{notes.map((note, index) => <li key={index}>
         <PreviewChip {...previewNote(address || target || note.element.page, note)}/>
+        {note.includeScreenshot && <> <small>Screenshot</small></>}
         <p>{note.text}</p>
         <button type="button" disabled={!!draft || submitting} onClick={() => setDraft({ ...note, index })}>Edit</button>{' '}
         <button type="button" disabled={!!draft || submitting} onClick={() => {

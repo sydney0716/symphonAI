@@ -267,8 +267,10 @@ remembers the most recent preview selection per conversation.
 Use **Pick** to select an element, write a note, and save it. **Send** submits
 the notes together as one message, queued behind a running turn. The chat
 shows each note beneath an element chip. Hover over or focus a chip to see
-its HTML and computed styles. The message includes captured element images
-when the conversation's model accepts them.
+its HTML and computed styles. The note editor shows the captured image.
+Check **Include screenshot** on each note whose image you want to send.
+You can change that choice in **Edit**. The message includes the selected
+images when the conversation's model accepts them.
 
 Preview pages use a separate Electron session. The shell blocks guest requests
 to the Harness host and injects no preload into a preview page. In the plain
