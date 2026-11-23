@@ -8,12 +8,34 @@ import { delimiter, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createInterface } from 'node:readline'
 import { loginEnvironment } from './launch-environment.js'
-import { HomeMigrationError, migrationNotice, pendingNotice, prepareHome } from './home-data.js'
+import { defaultHomeName, HomeMigrationError, inspectHome, migrationNotice, pendingNotice, prepareHome } from './home-data.js'
 import { refreshHarnessUpdates } from './harness-updates.js'
 
 const repo = fileURLToPath(new URL('../../../', import.meta.url))
 const archiveName = 'symphonai-bundle-0.1.0.tgz'
 const profile = 'symphonai'
+// This overlay plugin starts even when the Preview plugin's services are unavailable.
+const updateRoutePlugin = `
+import { readFile } from 'node:fs/promises'
+export const inject = ['webServer', 'connection']
+export function apply(ctx, { pinned, cache }) {
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact', path: '/symphonai/harness-update',
+    async handler(request, response) {
+      const reply = (status, body = {}) => {
+        response.writeHead(status, { 'Cache-Control': 'no-store', 'Content-Type': 'application/json' })
+        response.end(JSON.stringify(body))
+      }
+      const rejection = ctx.connection.requestRejection(request)
+      if (rejection !== undefined) return reply(rejection)
+      if (request.method !== 'GET') { response.setHeader('Allow', 'GET'); return reply(405) }
+      const cached = await readFile(cache, 'utf8').then(JSON.parse).catch(() => undefined)
+      const available = cached?.pinned === pinned && typeof cached.available === 'string' ? cached.available : undefined
+      return reply(200, { pinned, available })
+    },
+  }))
+}
+`
 const modelRows = new Set(['llm-pi-ai', 'agent-default-model', 'ui-settings-account', 'symphonai-board'])
 const missing = (error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error }
 
@@ -93,7 +115,7 @@ export class Harness {
   private login?: NodeJS.ProcessEnv
 
   constructor(private readonly resources?: string, private readonly userHome = homedir()) {
-    this.home = resolve(process.env.DSH_HOME || join(userHome, '.symphonai'))
+    this.home = resolve(process.env.DSH_HOME || join(userHome, defaultHomeName))
     this.legacy = process.env.DSH_HOME ? undefined : join(userHome, '.dsh')
     const runtime = resources ? join(resources, 'runtime') : undefined
     this.bin = runtime ? join(runtime, 'bin') : fileURLToPath(new URL('../node_modules/.bin/', import.meta.url))
@@ -199,6 +221,7 @@ export class Harness {
       log.on('error', () => { if (this.log === log) this.log = undefined })
       this.log = log
     }
+    await inspectHome(this.home, this.legacy, line => this.write(line))
     let version = ''
     if (this.resources) this.login ??= await loginEnvironment(this.node, () => this.write('Login shell environment unavailable. Using the launch environment and standard local paths.'))
     const check = this.launch(this.node, ['--version'], line => { version = line.trim() }, this.userHome)
@@ -256,9 +279,12 @@ export class Harness {
       const directory = await mkdtemp(join(tmpdir(), 'symphonai-shell-'))
       if (this.stopped) { await rm(directory, { recursive: true, force: true }); throw new Error('Shell is closing.') }
       this.overlay = directory
-      await writeFile(join(directory, 'preview.json'), JSON.stringify([{ insert: [{
-        id: 'symphonai-native-preview', name: this.plugin, config: { launchEnvironment: this.login, harnessUpdate: { pinned, cache } },
-      }] }]), { mode: 0o600 })
+      const updatePlugin = join(directory, 'harness-update.mjs')
+      await writeFile(updatePlugin, updateRoutePlugin, { mode: 0o600 })
+      await writeFile(join(directory, 'preview.json'), JSON.stringify([{ insert: [
+        { id: 'symphonai-native-preview', name: this.plugin, config: { launchEnvironment: this.login } },
+        { id: 'symphonai-harness-update', name: pathToFileURL(updatePlugin).href, config: { pinned, cache } },
+      ] }]), { mode: 0o600 })
     }
     let ready!: (url: URL) => void
     const url = new Promise<URL>(resolve => { ready = resolve })

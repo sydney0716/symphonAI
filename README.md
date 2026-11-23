@@ -254,8 +254,10 @@ The local signature requires no Apple Developer account. Use
 The shell creates the `symphonai` profile from Harness's Web template and
 reinstalls the development bundle on startup using the repository's pinned
 Harness CLI. Both the installed app and the development shell keep profiles,
-conversations, credentials, and work data in `~/.symphonai`. An explicit
-`DSH_HOME` selects a different location. On first start, SymphonAI copies
+conversations, credentials, and work data in `~/.symphonai-app`. The app creates
+the `.symphonai-home` marker there and refuses to start in an existing default folder
+without it. An explicit `DSH_HOME` selects a different location and bypasses
+the marker and migration checks. On first start, SymphonAI copies
 conversations and their attachments, the workspace list, SymphonAI work and
 usage data, launch approvals, and eligible Desktop model settings from `~/.dsh`
 when that directory exists. An earlier migration fills in missing attachments

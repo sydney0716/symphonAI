@@ -7,9 +7,21 @@ const absent = (error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') 
 const exists = (error: NodeJS.ErrnoException) => { if (error.code !== 'EEXIST') throw error }
 const migrated = '.migrated-from-dsh'
 const extrasMigrated = '.migrated-attachments-and-workspace'
-export const migrationNotice = 'Enter your API keys in Settings. SymphonAI keeps its own data in ~/.symphonai.'
+const owned = '.symphonai-home'
+export const defaultHomeName = '.symphonai-app'
+export const migrationNotice = `Enter your API keys in Settings. SymphonAI keeps its own data in ~/${defaultHomeName}.`
 export const pendingNotice = '.migration-notice-pending'
 export class HomeMigrationError extends Error {}
+
+export async function inspectHome(home: string, legacy: string | undefined, log: (line: string) => void) {
+  const destination = await lstat(home).catch(absent)
+  if (legacy && destination && (!destination.isDirectory() || !(await lstat(join(home, owned)).catch(absent))?.isFile())) {
+    const message = `~/${defaultHomeName} exists but was not made by SymphonAI. Move it away, or set DSH_HOME.`
+    log(message)
+    throw new HomeMigrationError(message)
+  }
+  return destination
+}
 
 async function copyRegularFile(from: string, to: string) {
   const file = await open(from, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
@@ -86,14 +98,22 @@ export async function prepareHome(home: string, legacy: string | undefined,
   copyModels: (staging: string, legacy: string) => Promise<number>, log: (line: string) => void) {
   let staging: string | undefined
   try {
-    const destination = await lstat(home).catch(absent)
-    if (destination && (!legacy || !destination.isDirectory() || !(await lstat(join(home, migrated)).catch(absent))?.isFile()
+    const destination = await inspectHome(home, legacy, log)
+    if (!legacy) { if (!destination) await mkdir(home, { mode: 0o700, recursive: true }); return }
+    if (destination && (!(await lstat(join(home, migrated)).catch(absent))?.isFile()
         || await lstat(join(home, extrasMigrated)).catch(absent))) return
-    const source = legacy && await lstat(legacy).catch(absent)
-    if (!legacy || !source) { if (!destination) await mkdir(home, { mode: 0o700, recursive: true }); return }
-    if (!source.isDirectory()) throw new Error('Expected the legacy home to be a directory.')
+    const source = await lstat(legacy).catch(absent)
+    if (destination && !source) return
+    if (source && !source.isDirectory()) throw new Error('Expected the legacy home to be a directory.')
     if (destination) { await backfill(home, legacy, log); return }
     staging = await mkdtemp(join(dirname(home), '.symphonai-migration-'))
+    await writeFile(join(staging, owned), '', { mode: 0o600, flag: 'wx' })
+    if (!source) {
+      if (await lstat(home).catch(absent)) throw new Error('The destination was created during setup.')
+      await rename(staging, home)
+      staging = undefined
+      return
+    }
     const sessions = await copyTree(join(legacy, 'sessions'), join(staging, 'sessions'))
     const work = await copyTree(join(legacy, 'symphonai'), join(staging, 'symphonai'))
     const extras = await stageExtras(legacy, staging, true, true)
