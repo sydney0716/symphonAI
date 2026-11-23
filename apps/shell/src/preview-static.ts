@@ -20,14 +20,15 @@ function visible(directory: string, path: string) {
   return within(directory, path) && relative(directory, path).split(sep).every(part => !part.startsWith('.'))
 }
 
-async function serve(folder: string) {
+async function serve(folder: string, acceptsPublic: (port: number, host: string) => boolean) {
   const live = { revision: 0, port: 0 }
   const server = createServer(async (request, response) => {
     const end = (status: number) => { response.writeHead(status); response.end() }
     const peer = request.socket.remoteAddress
-    const host = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::(\d{1,5}))?$/i.exec(request.headers.host ?? '')
+    const authority = request.headers.host ?? ''
+    const host = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::(\d{1,5}))?$/i.exec(authority)
     if (!peer || !(peer.startsWith('127.') || peer === '::1' || peer.startsWith('::ffff:127.')) ||
-        !host || (host[1] !== undefined && (+host[1] < 1 || +host[1] > 65535))) return end(403)
+        (!(host && (host[1] === undefined || (+host[1] >= 1 && +host[1] <= 65535))) && !acceptsPublic(live.port, authority))) return end(403)
     if (request.method !== 'GET' && request.method !== 'HEAD') return end(405)
     let path: string
     try {
@@ -70,7 +71,8 @@ async function serve(folder: string) {
   } catch (error) { close(); throw error }
 }
 
-export function staticPreviews() {
+export function staticPreviews(acceptsPublic: (port: number, host: string) => boolean = () => false) {
+  const active = new Map<string, { project: string; name: string; port: number }>()
   const folders = new Map<string, ReturnType<typeof serve>>()
   let closed = false
   return {
@@ -86,16 +88,21 @@ export function staticPreviews() {
       const folder = dirname(file)
       let pending = folders.get(folder)
       if (!pending) {
-        pending = serve(folder)
+        pending = serve(folder, acceptsPublic)
         folders.set(folder, pending)
         void pending.then(value => {
-          value.server.once('close', () => { if (folders.get(folder) === pending) folders.delete(folder) })
+          value.server.once('close', () => {
+            if (folders.get(folder) === pending) folders.delete(folder)
+            for (const [key, row] of active) if (row.port === value.live.port) active.delete(key)
+          })
         }, () => { if (folders.get(folder) === pending) folders.delete(folder) })
       }
       const { live } = await pending
       if (closed) throw new Error('Preview is stopping.')
+      active.set(JSON.stringify([project, file]), { project, name: relative(project, file), port: live.port })
       return { target: `http://127.0.0.1:${live.port}/${encodeURIComponent(relative(folder, file))}`, file: relative(project, file), revision: live.revision }
     },
+    ports() { return [...active.values()] },
     async dispose() {
       closed = true
       const settled = await Promise.allSettled(folders.values())

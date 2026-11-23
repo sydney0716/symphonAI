@@ -18,6 +18,6 @@ export type PreviewEvent =
 export interface ShellPreview {
   authorize(address: string): Promise<string>
   pick(id: number, enabled: boolean): Promise<void>
-  openExternal(id: number): Promise<void>
+  address(id: number): Promise<string>
   onPick(listener: (event: PreviewEvent) => void): () => void
 }

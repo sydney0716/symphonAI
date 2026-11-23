@@ -9,7 +9,7 @@ if (process.isMainFrame && origin && window.location.origin === origin) {
   const preview: ShellPreview = {
     authorize: address => ipcRenderer.invoke('symphonai:preview:authorize', address),
     pick: (id, enabled) => ipcRenderer.invoke('symphonai:preview:pick', id, enabled),
-    openExternal: id => ipcRenderer.invoke('symphonai:preview:open', id),
+    address: id => ipcRenderer.invoke('symphonai:preview:address', id),
     onPick(listener) {
       const forward = (_event: Electron.IpcRendererEvent, message: PreviewEvent) => listener(message)
       ipcRenderer.on('symphonai:preview:event', forward)
@@ -23,6 +23,7 @@ if (process.isMainFrame && origin && window.location.origin === origin) {
     platform: process.platform,
     computer,
     computers: () => ipcRenderer.invoke('symphonai:computers'),
+    phone: (action: string, data?: string) => ipcRenderer.invoke('symphonai:phone', action, data),
     preview,
   }))
 }

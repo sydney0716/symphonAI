@@ -159,8 +159,11 @@ export function installPreview(embedder: WebContents, hostOrigin: string, remote
         throw error
       }
     },
-    async openExternal() {
-      throw new Error('Open this page in Preview.')
+    address(id: number) {
+      const guest = guests.get(id)
+      const url = guest && !guest.isDestroyed() ? guest.getURL() : ''
+      if (!allowed(url)) throw new Error('Preview page unavailable.')
+      return remote?.remotePreviewAddress(url) ?? url
     },
   }
 }
@@ -186,8 +189,8 @@ export function registerPreviewIpc(current: () => ReturnType<typeof installPrevi
     if (typeof enabled !== 'boolean') throw new Error('Invalid preview request.')
     return request.preview.pick(request.id, enabled)
   })
-  ipcMain.handle('symphonai:preview:open', (event, id: unknown) => {
+  ipcMain.handle('symphonai:preview:address', (event, id: unknown) => {
     const request = admitted(event, id)
-    return request.preview.openExternal()
+    return request.preview.address(request.id)
   })
 }

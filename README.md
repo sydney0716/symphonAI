@@ -352,13 +352,68 @@ its selection, and saved launches start on request.
 Remote Preview opens managed HTML files and launches over SSH. The Mac gives each
 remote Preview port its own loopback SSH forward and closes unused forwards
 after five minutes. Requests from a preview to public addresses still go out
-from the Mac.
+from the Mac. The Preview tab shows the remote page address and uses it in
+notes. On remote computers, **Ports** lists saved launches and HTML previews
+opened in the conversation. Use **Open in Preview** to revisit a port, or
+**Stop** to stop a running launch.
+
+### Keeping Ubuntu awake
 
 The Ubuntu server holds a systemd sleep inhibitor while a Leader turn, agent
 or loop is active, and releases it two minutes after the work stops. The
 header shows **Awake** while the inhibitor is held. The connected server's
 Settings can disable the inhibitor.
 
-The Ubuntu installer checks and caches the pinned Caddy build when phone
-configuration exists. Phone enrollment and the public Caddy service still
-require the remaining 11d work.
+If Settings shows **Needs a one-time permission**, copy the command it displays
+into a terminal on Ubuntu. The rule applies only to the account running
+SymphonAI and only to the action that blocks sleep. SymphonAI retries when work
+next starts.
+
+To write the rule manually, replace `SERVER_USER` with the Ubuntu account that
+runs SymphonAI. On Ubuntu 24.04 with PolicyKit 121 or newer, run:
+
+```sh
+sudo tee /etc/polkit-1/rules.d/50-symphonai-keep-awake.rules >/dev/null <<'SYMPHONAI_KEEP_AWAKE'
+polkit.addRule(function(action, subject) {
+    if (action.id === "org.freedesktop.login1.inhibit-block-sleep" && subject.user === "SERVER_USER") {
+        return polkit.Result.YES;
+    }
+});
+SYMPHONAI_KEEP_AWAKE
+```
+
+On Ubuntu 22.04 with PolicyKit 0.105, run:
+
+```sh
+sudo tee /etc/polkit-1/localauthority/50-local.d/50-symphonai-keep-awake.pkla >/dev/null <<'SYMPHONAI_KEEP_AWAKE'
+[SymphonAI keep awake]
+Identity=unix-user:SERVER_USER
+Action=org.freedesktop.login1.inhibit-block-sleep
+ResultAny=yes
+ResultInactive=yes
+ResultActive=yes
+SYMPHONAI_KEEP_AWAKE
+```
+
+To undo the grant, remove the file for your Ubuntu version:
+
+- Ubuntu 24.04: `sudo rm /etc/polkit-1/rules.d/50-symphonai-keep-awake.rules`
+- Ubuntu 22.04: `sudo rm /etc/polkit-1/localauthority/50-local.d/50-symphonai-keep-awake.pkla`
+
+### Phone access
+
+In the Mac app, connect to Ubuntu and open **Settings → SymphonAI → Phone
+access**. Enter your DuckDNS name and token, then forward the external port
+shown in Settings to the same port on Ubuntu. Add a device, save its profile,
+and transfer it to the iPhone via AirDrop or Files. The passphrase unlocks the
+profile. Scan the sign-in code after installing it. Use Safari’s **Add to Home
+Screen** to keep the app accessible. **Remove device** revokes one profile.
+**Turn off phone access** stops the proxy and DuckDNS timer and keeps your CA
+and device list.
+
+While phone access is enabled, managed Preview ports get their own names, such
+as `5173.home.duckdns.org`. Requests preserve the public Host. For a Vite dev
+server, add that exact name to [`server.allowedHosts`](https://vite.dev/config/server-options#server-allowedhosts).
+For versions of Next.js that support it, add the exact name to
+[`allowedDevOrigins`](https://nextjs.org/docs/app/api-reference/config/next-config-js/allowedDevOrigins)
+in `next.config.js`. No Next.js version is pinned by this repository.

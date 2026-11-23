@@ -87,14 +87,32 @@ function imageUnsupported(error: unknown) {
 }
 
 export function apply(ctx: Context, config?: { launchEnvironment?: NodeJS.ProcessEnv }) {
-  const files = staticPreviews()
+  let phoneManager: typeof import('./server.js') | undefined
+  const files = staticPreviews((port, host) => phoneManager?.acceptsPublicPreview(port, host) ?? false)
   const launches = launchPreviews(config?.launchEnvironment)
   const { store } = ctx.symphonaiBoard
   const disposers = new Map<Agent, (() => void)[]>()
   const lifetime = new AbortController()
+  const ubuntu = process.env.SYMPHONAI_UBUNTU_SERVER === '1'
+  let syncing = false
+  const refreshPhonePreviews = async () => {
+    if (!ubuntu || syncing || lifetime.signal.aborted) return
+    syncing = true
+    try {
+      phoneManager ??= await import('./server.js')
+      await phoneManager.syncPhonePreviews([...files.ports().map(row => row.port), ...launches.ports()])
+    }
+    catch { /* Retry after Caddy is reachable again. */ }
+    finally { syncing = false }
+  }
+  if (ubuntu) ctx.effect(() => {
+    const timer = setInterval(() => { void refreshPhonePreviews() }, 2000)
+    return () => clearInterval(timer)
+  })
   ctx.effect(() => async () => {
     lifetime.abort()
     await Promise.allSettled([files.dispose(), launches.dispose()])
+    if (phoneManager) await phoneManager.syncPhonePreviews([]).catch(() => {})
     for (const entries of disposers.values()) for (const dispose of entries) dispose()
     disposers.clear()
   })
@@ -116,6 +134,7 @@ export function apply(ctx: Context, config?: { launchEnvironment?: NodeJS.Proces
     const project = await projectFor(session)
     const file = await files.show(project, path)
     signal.throwIfAborted()
+    void refreshPhonePreviews()
     return select(session, file.target, { kind: 'file', file: file.file })
   }
   const confirm = async (agent: Agent, command: string, cwd: string, signal: AbortSignal) => {
@@ -139,6 +158,7 @@ export function apply(ctx: Context, config?: { launchEnvironment?: NodeJS.Proces
       (row, cwd, callSignal) => agent ? confirm(agent, row.command, cwd, callSignal) : Promise.resolve(true), signal)
     if ('error' in result) return result
     signal.throwIfAborted()
+    void refreshPhonePreviews()
     const preview = await select(session, result.target, { kind: 'launch', name: input.name })
     return { target: preview.target }
   }
@@ -214,6 +234,30 @@ export function apply(ctx: Context, config?: { launchEnvironment?: NodeJS.Proces
     },
   }))
 
+  if (process.env.SYMPHONAI_UBUNTU_SERVER === '1') ctx.effect(() => ctx.webServer.register({
+    kind: 'exact', path: '/symphonai/phone',
+    async handler(request, response) {
+      const rejection = ctx.connection.requestRejection(request)
+      if (rejection !== undefined || !/^127\.0\.0\.1:\d+$/.test(request.headers.host ?? '')) {
+        return jsonResponse(response, rejection ?? 403, { error: 'Phone settings are available over the Mac SSH connection.' })
+      }
+      const method = request.method
+      if (method !== 'GET' && method !== 'POST') return jsonResponse(response, 405)
+      if (method === 'POST' && request.headers['content-type'] !== 'application/json') return jsonResponse(response, 415)
+      try {
+        const { phoneRequest, restartPhoneHost } = await import('./server.js')
+        const input = method === 'POST' ? await readJson(request, 8192) as Record<string, unknown> : undefined
+        const result = await phoneRequest(method, input)
+        jsonResponse(response, 200, result)
+        if ('restart' in result && result.restart) {
+          setTimeout(() => { void restartPhoneHost().catch(() => {}) }, 250)
+        }
+      } catch (error) {
+        jsonResponse(response, error instanceof BodyTooLarge ? 413 : 400, { error: failure(error) })
+      }
+    },
+  }))
+
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact', path: '/symphonai/preview-target',
     async handler(request, response) {
@@ -242,7 +286,9 @@ export function apply(ctx: Context, config?: { launchEnvironment?: NodeJS.Proces
           }
           const saved = await readLaunches(project).catch(reason => { error ??= failure(reason); return [] })
           const options = saved.map(({ name, port }) => ({ name, port, running: launches.running(project, name) }))
-          return reply(200, { preview, revision, launches: options, error })
+          void refreshPhonePreviews()
+          const staticFiles = files.ports().filter(row => row.project === project).map(({ name, port }) => ({ name, port }))
+          return reply(200, { preview, revision, launches: options, staticFiles, phone: phoneManager?.publicPreviewInfo(), error })
         } catch (error) { return reply(400, { error: failure(error) }) }
       }
       if (request.method !== 'POST') {
@@ -264,6 +310,7 @@ export function apply(ctx: Context, config?: { launchEnvironment?: NodeJS.Proces
         }
         if (value.action === 'stop' && typeof value.name === 'string') {
           await launches.stop(await projectFor(value.session), value.name)
+          void refreshPhonePreviews()
           return reply(200)
         }
         reply(400, { error: 'Invalid Preview action.' })

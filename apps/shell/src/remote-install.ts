@@ -162,38 +162,6 @@ done
 exit 1
 `
 
-const caddyVersion = 'v2.11.9'
-const duckDnsVersion = 'v0.5.0'
-const installCaddy = `
-set -eu
-umask 077
-root="$HOME/.symphonai-app/caddy"
-version="$1"
-duckdns="$2"
-arch="$3"
-mkdir -p "$root"
-cd "$root"
-exec 9>.install-lock
-flock 9
-if test -d "$version"; then
-  (cd "$version" && sha256sum --status -c caddy.sha256)
-  exit
-fi
-stage=$(mktemp -d .install-XXXXXXXX)
-trap 'rm -rf -- "$stage"' EXIT
-(
-  cd "$stage"
-  curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
-    --max-time 120 --output caddy \
-    "https://caddyserver.com/api/download?os=linux&arch=$arch&version=$version&p=github.com%2Fcaddy-dns%2Fduckdns%40$duckdns"
-  chmod 700 caddy
-  test "$(./caddy version | cut -d ' ' -f 1)" = "$version"
-  ./caddy list-modules --skip-standard --versions | grep -Fx "dns.providers.duckdns $duckdns" >/dev/null
-  sha256sum caddy >caddy.sha256
-)
-mv -T "$stage" "$version"
-`
-
 const prune = `
 set -eu
 cd "$HOME/.symphonai-app/server"
@@ -259,8 +227,8 @@ export async function ensureServer(sshHost: string, progress: Progress = () => {
   await sshRead(sshHost, scriptCommand(ready, [key]), 'Server did not start.', undefined, 140_000)
   if (archive) await sshRead(sshHost, scriptCommand(prune, [key]), 'Server install failed at cleanup.')
   if (states.includes('phone-configured')) {
-    const arch = platform === 'linux-arm64' ? 'arm64' : 'amd64'
-    try { await sshRead(sshHost, scriptCommand(installCaddy, [caddyVersion, duckDnsVersion, arch]), 'Caddy installation failed.', undefined, 130_000) }
+    const folder = '$HOME/.symphonai-app/server/current'
+    try { await sshRead(sshHost, `"${folder}/node" "${folder}/server.mjs" --prepare-caddy`, 'Caddy installation failed.', undefined, 140_000) }
     catch { progress('Phone access: Caddy installation or checksum verification failed.') }
   }
 }

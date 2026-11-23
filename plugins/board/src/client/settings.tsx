@@ -1,6 +1,6 @@
 import { AwakeSetting } from './awake.js'
 import { AdminKeyField, billingChanged } from './billing.js'
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import { builtInPrice, builtInPrices } from '../prices.js'
@@ -30,6 +30,141 @@ function ComputerSettings() {
     <p>Use the Computer menu to add a host or change the default.</p>
   </section>
 }
+type PhoneStatus = {
+  enabled: boolean
+  domain?: string
+  externalPort?: number
+  lan?: string
+  update?: boolean
+  certificate?: string
+  devices: { id: string; name: string; expires: string }[]
+}
+type PhoneBridge = {
+  computer?: { remote: boolean }
+  phone?(action: 'qr' | 'save' | 'check' | 'reconnect', data?: string): Promise<unknown>
+}
+
+async function phoneFetch<T>(body?: Record<string, unknown>): Promise<T> {
+  const response = await fetch(new URL('symphonai/phone', document.baseURI), body ? {
+    method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  } : { cache: 'no-store' })
+  const data = await response.json()
+  if (!response.ok) throw new Error(data.error ?? 'Phone access is unavailable.')
+  return data as T
+}
+
+function PhoneAccess() {
+  const bridge = window.symphonaiShell as PhoneBridge | undefined
+  const [status, setStatus] = useState<PhoneStatus>()
+  const [domain, setDomain] = useState('')
+  const [port, setPort] = useState('8443')
+  const [update, setUpdate] = useState(true)
+  const [name, setName] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [message, setMessage] = useState('')
+  const [outside, setOutside] = useState('')
+  const [invite, setInvite] = useState('')
+  const [profile, setProfile] = useState<{ profile: string; passphrase: string }>()
+  const token = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    if (!bridge?.computer?.remote || !bridge.phone) return
+    let active = true
+    let timer: ReturnType<typeof setTimeout>
+    let first = true
+    const load = async () => {
+      try {
+        const next = await phoneFetch<PhoneStatus>()
+        if (active) {
+          setStatus(next)
+          if (first) {
+            first = false
+            setDomain(next.domain ?? '')
+            setPort(String(next.externalPort ?? 8443))
+            setUpdate(next.update !== false)
+          }
+        }
+      } catch { /* Refresh after the SSH connection returns. */ }
+      if (active) timer = setTimeout(() => { void load() }, 3000)
+    }
+    void load()
+    return () => { active = false; clearTimeout(timer) }
+  }, [bridge])
+  if (!status || !bridge?.phone) return null
+  const phone = bridge.phone
+  const run = async (operation: () => Promise<void>) => {
+    setSaving(true)
+    setMessage('')
+    try { await operation() }
+    catch (error) { setMessage(error instanceof Error ? error.message : 'Phone access is unavailable.') }
+    finally { setSaving(false) }
+  }
+  const submitSetup = () => run(async () => {
+    const duckDnsToken = token.current?.value ?? ''
+    if (token.current) token.current.value = ''
+    const result = await phoneFetch<{ restart?: boolean }>({ action: 'setup', domain: domain.trim().toLowerCase(), externalPort: Number(port), update, token: duckDnsToken })
+    if (result.restart) { setMessage('Reconnecting to Ubuntu…'); window.setTimeout(() => { void phone('reconnect').catch(() => {}) }, 1500) }
+    else setStatus(await phoneFetch<PhoneStatus>())
+  })
+  return <section aria-label="Phone access">
+    <h3>Phone access</h3>
+    <form onSubmit={event => { event.preventDefault(); void submitSetup() }}>
+      <label>DuckDNS name <input required placeholder="name.duckdns.org" value={domain} onChange={event => setDomain(event.target.value)}/></label>
+      <label>DuckDNS token <input ref={token} type="password" required={!status.enabled} autoComplete="off"/></label>
+      <label>External port <input required type="number" min="1024" max="65535" value={port} onChange={event => setPort(event.target.value)}/></label>
+      <label><input type="checkbox" checked={update} onChange={event => setUpdate(event.target.checked)}/> Keep DuckDNS updated</label>
+      <button type="submit" disabled={saving}>{status.enabled ? 'Save phone access' : 'Turn on phone access'}</button>
+    </form>
+    <p>Forward router port {port} to {status.lan ?? 'the Ubuntu LAN address'} on port {port}.</p>
+    {status.enabled && <>
+      {status.certificate && <p>Certificate · {status.certificate}</p>}
+      <button type="button" disabled={saving} onClick={() => { void run(async () => {
+        const reachable = await phone('check', 'https://' + status.domain + ':' + status.externalPort + '/')
+        setOutside(reachable ? 'The public address answered from this Mac.' : 'The public address could not be reached from this Mac.')
+      }) }}>Check public address</button>
+      {outside && <p role="status">{outside}</p>}
+      <h4>Devices</h4>
+      <ul>{status.devices.map(device => <li key={device.id}>{device.name} · Expires {new Date(device.expires).toLocaleDateString()}{' '}
+        <button type="button" disabled={saving} onClick={() => { void run(async () => {
+          await phoneFetch({ action: 'remove', id: device.id })
+          setStatus(await phoneFetch<PhoneStatus>())
+        }) }}>Remove device</button></li>)}</ul>
+      <form onSubmit={event => { event.preventDefault(); void run(async () => {
+        setProfile(undefined)
+        const next = await phoneFetch<{ profile: string; passphrase: string }>({ action: 'add', name })
+        setProfile(next)
+        setName('')
+        setStatus(await phoneFetch<PhoneStatus>())
+      }) }}>
+        <label>Device name <input required maxLength={80} value={name} onChange={event => setName(event.target.value)}/></label>
+        <button type="submit" disabled={saving}>Add device</button>
+      </form>
+      {profile && <div>
+        <p>One-time passphrase <code>{profile.passphrase}</code></p>
+        <p>Save the profile and send it to your iPhone with AirDrop or Files.</p>
+        <button type="button" disabled={saving} onClick={() => { void run(async () => { await phone('save', profile.profile) }) }}>Save profile</button>{' '}
+        <button type="button" onClick={() => setProfile(undefined)}>Done</button>
+      </div>}
+      <button type="button" disabled={saving || !status.devices.length} onClick={() => { void run(async () => {
+        const result = await phoneFetch<{ invitation: string }>({ action: 'invite' })
+        setInvite(String(await phone('qr', result.invitation)))
+      }) }}>Show sign-in QR code</button>
+      {invite && <div>
+        <img src={invite} width={220} height={220} style={{ imageRendering: 'pixelated', padding: 12, background: 'white' }} alt="SymphonAI sign-in QR code"/>
+        <p>Install the device profile, then scan this code in Safari. In Safari’s Share menu, choose Add to Home Screen.</p>
+        <button type="button" onClick={() => setInvite('')}>Hide sign-in code</button>
+      </div>}
+      <button type="button" disabled={saving} onClick={() => { void run(async () => {
+        await phoneFetch({ action: 'disable' })
+        setProfile(undefined)
+        setInvite('')
+        setMessage('Reconnecting to Ubuntu…')
+        window.setTimeout(() => { void phone('reconnect').catch(() => {}) }, 1500)
+      }) }}>Turn off phone access</button>
+    </>}
+    {message && <p role="status">{message}</p>}
+  </section>
+}
+
 const priceLabels = { inputTokens: 'Input', outputTokens: 'Output', cacheReadTokens: 'Cache read', cacheWriteTokens: 'Cache write' }
 function SymphonAISettings({ form }: { form: RolesForm }) {
   const state = useSyncExternalStore(listener => form.subscribe(listener), () => form.getSnapshot(), () => form.getSnapshot())
@@ -116,6 +251,7 @@ function SymphonAISettings({ form }: { form: RolesForm }) {
     {harnessVersion && <p>Harness {harnessVersion}</p>}
     <ComputerSettings/>
     <AwakeSetting/>
+    <PhoneAccess/>
     {state.status !== 'ready' ? <p role="status">{state.status === 'loading' ? 'Loading settings…' : 'Settings are unavailable.'}</p> : null}
     <section aria-labelledby="symphonai-settings-roles">
       <h3 id="symphonai-settings-roles">Roles</h3>

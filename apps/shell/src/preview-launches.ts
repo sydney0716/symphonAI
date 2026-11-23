@@ -186,6 +186,7 @@ export function launchPreviews(environment?: NodeJS.ProcessEnv) {
         })
       })
     },
+    ports() { return [...children.values()].filter(runtime => runtime.ready).map(runtime => runtime.port) },
     running(project: string, name: string) { return children.get(key(project, name))?.ready === true },
     async stop(project: string, name: string) {
       const runtime = children.get(key(project, name))

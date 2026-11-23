@@ -1,3 +1,6 @@
+import { execFile } from 'node:child_process'
+import { writeFile } from 'node:fs/promises'
+import { connect as connectTLS } from 'node:tls'
 import { app, BrowserWindow, dialog, ipcMain, Menu, powerMonitor, shell } from 'electron'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -30,6 +33,42 @@ const external = (raw: string) => {
   } catch { /* An invalid URL is not an external destination. */ }
 }
 
+const qrScript = `
+ObjC.import('Foundation')
+ObjC.import('AppKit')
+ObjC.import('CoreImage')
+const input = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile
+const filter = $.CIFilter.filterWithName('CIQRCodeGenerator')
+filter.setValueForKey(input, 'inputMessage')
+filter.setValueForKey($('M'), 'inputCorrectionLevel')
+const code = filter.outputImage
+const rect = code.extent
+const image = $.NSImage.alloc.initWithSize(rect.size)
+image.lockFocus
+code.drawAtPointFromRectOperationFraction(rect.origin, rect, $.NSCompositingOperationCopy, 1)
+const bitmap = $.NSBitmapImageRep.alloc.initWithFocusedViewRect(rect)
+image.unlockFocus
+ObjC.unwrap(bitmap.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $.NSDictionary.dictionary).base64EncodedStringWithOptions(0))
+`
+function phoneURL(raw: unknown) {
+  const url = typeof raw === 'string' && raw.length < 1024 ? URL.parse(raw) : null
+  if (url?.protocol !== 'https:' || !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.duckdns\.org$/.test(url.hostname) ||
+      !url.port || Number(url.port) < 1024 || url.username || url.password || url.pathname !== '/') throw new Error('Invalid phone address.')
+  return url
+}
+
+function invitationQR(url: URL) {
+  return new Promise<string>((resolve, reject) => {
+    const child = execFile('/usr/bin/osascript', ['-l', 'JavaScript', '-e', qrScript], { timeout: 10_000 }, (error, stdout) => {
+      const data = stdout.trim()
+      if (error || !/^[A-Za-z0-9+/=]+$/.test(data)) reject(new Error('Could not draw the sign-in QR code.'))
+      else resolve('data:image/png;base64,' + data)
+    })
+    child.stdin?.on('error', () => {})
+    child.stdin?.end(url.href)
+  })
+}
+
 async function run() {
   const computerFile = join(app.getPath('userData'), 'computers.json')
   let computers = await readComputers(computerFile)
@@ -55,6 +94,36 @@ async function run() {
     if (!window || event.sender !== window.webContents || event.senderFrame !== event.sender.mainFrame ||
         !hostOrigin || originOf(event.senderFrame.url) !== hostOrigin) throw new Error('Computer settings access refused.')
     return { ...computers, selected: selected.id }
+  })
+
+  ipcMain.handle('symphonai:phone', async (event, action: unknown, data: unknown) => {
+    if (!window || !selected.remote || event.sender !== window.webContents || event.senderFrame !== event.sender.mainFrame ||
+        !hostOrigin || originOf(event.senderFrame.url) !== hostOrigin) throw new Error('Phone settings access refused.')
+    if (action === 'reconnect') { remote?.disconnect(); return }
+    if (action === 'save') {
+      if (typeof data !== 'string' || data.length > 65_536 || !data.startsWith('<?xml') || !data.includes('com.apple.security.pkcs12')) {
+        throw new Error('Invalid configuration profile.')
+      }
+      const result = await dialog.showSaveDialog(window, {
+        defaultPath: 'SymphonAI.mobileconfig', filters: [{ name: 'Configuration Profile', extensions: ['mobileconfig'] }],
+      })
+      if (result.filePath && !result.canceled) { await writeFile(result.filePath, data, { mode: 0o600 }); return true }
+      return false
+    }
+    const url = phoneURL(data)
+    if (action === 'qr' && /^[A-Za-z0-9_-]+$/.test(url.searchParams.get('token') ?? '') && [...url.searchParams].length === 1) {
+      return invitationQR(url)
+    }
+    if (action === 'check' && !url.search && !url.hash) {
+      return new Promise<boolean>(resolve => {
+        const socket = connectTLS({ host: url.hostname, port: Number(url.port), servername: url.hostname })
+        const finish = (result: boolean) => { socket.destroy(); resolve(result) }
+        socket.once('secureConnect', () => finish(true))
+        socket.once('error', error => finish(/certificate required|bad certificate/i.test(error.message)))
+        socket.setTimeout(5000, () => finish(false))
+      })
+    }
+    throw new Error('Invalid phone settings request.')
   })
 
   const known = () => [localComputer, ...computers.hosts]

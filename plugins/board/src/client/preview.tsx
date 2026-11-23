@@ -19,7 +19,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 
 declare global {
   interface Window {
-    symphonaiShell?: { version: string; platform: string; preview?: ShellPreview }
+    symphonaiShell?: { version: string; platform: string; computer?: { remote: boolean }; preview?: ShellPreview }
   }
 }
 
@@ -43,7 +43,7 @@ const styles = `
 .symphonai-preview form,.symphonai-preview nav{display:flex;flex-wrap:wrap;gap:6px}
 .symphonai-preview-address{margin:0;overflow-wrap:anywhere;font-size:12px}
 .symphonai-preview-frame{flex:1 0 14em;min-height:14em;background:Canvas}
-.symphonai-preview-frame webview{display:flex;width:100%;height:100%}
+.symphonai-preview-frame webview,.symphonai-preview-frame iframe{display:flex;width:100%;height:100%;border:0}
 .symphonai-preview-editor{display:grid;gap:8px;margin:0}
 .symphonai-preview-editor textarea{display:block;box-sizing:border-box;width:100%;min-height:5em;resize:vertical}
 .symphonai-preview-editor img{max-width:100%;max-height:10em;object-fit:contain;object-position:left}
@@ -65,6 +65,8 @@ type Status = {
   preview?: WorkResponse['preview']
   revision?: number
   launches?: { name: string; port: number; running: boolean }[]
+  staticFiles?: { name: string; port: number }[]
+  phone?: { domain: string; externalPort: number; ready: number[] }
   error?: string
 }
 type PreviewAction = { action: 'file'; file: string } | { action: 'start' | 'stop'; name: string }
@@ -79,7 +81,29 @@ async function updatePreview(session: string, action: PreviewAction, signal?: Ab
   refreshWork(session)
 }
 
-function NativePreview({ sessionId, useTabInfo, bridge }: PreviewProps & { bridge: ShellPreview }) {
+function usePreviewStatus(sessionId: string, visible: boolean, refresh = 0) {
+  const [status, setStatus] = useState<Status>()
+  useEffect(() => {
+    if (!visible) return
+    const controller = new AbortController()
+    let timer: ReturnType<typeof setTimeout>
+    const poll = async () => {
+      try {
+        const url = new URL(route, document.baseURI)
+        url.searchParams.set('session', sessionId)
+        const reply = await fetch(url, { cache: 'no-store', signal: controller.signal })
+        const next = await reply.json() as Status
+        if (!controller.signal.aborted) setStatus(next)
+      } catch { /* Retain the current preview while the host reconnects. */ }
+      finally { if (!controller.signal.aborted) timer = setTimeout(() => { void poll() }, 1000) }
+    }
+    void poll()
+    return () => { controller.abort(); clearTimeout(timer) }
+  }, [sessionId, visible, refresh])
+  return status
+}
+
+function NativePreview({ sessionId, useTabInfo, bridge, remote }: PreviewProps & { bridge: ShellPreview; remote: boolean }) {
   const visible = useTabInfo().tab.visible
   const previous = useRef<Status>()
   const frame = useRef<HTMLDivElement>(null)
@@ -98,26 +122,12 @@ function NativePreview({ sessionId, useTabInfo, bridge }: PreviewProps & { bridg
   const [submitting, setSubmitting] = useState(false)
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState<string>()
-  const [status, setStatus] = useState<Status>()
+  const [portsOpen, setPortsOpen] = useState(false)
   const [refresh, setRefresh] = useState(0)
+  const status = usePreviewStatus(sessionId, visible, refresh)
+  const staticFiles = status?.staticFiles ?? []
 
-  useEffect(() => {
-    if (!visible) return
-    const controller = new AbortController()
-    let timer: ReturnType<typeof setTimeout>
-    const poll = async () => {
-      try {
-        const url = new URL(route, document.baseURI)
-        url.searchParams.set('session', sessionId)
-        const reply = await fetch(url, { cache: 'no-store', signal: controller.signal })
-        const next = await reply.json() as Status
-        if (!controller.signal.aborted) setStatus(next)
-      } catch { /* Retain the current preview while the host reconnects. */ }
-      finally { if (!controller.signal.aborted) timer = setTimeout(() => { void poll() }, 1000) }
-    }
-    void poll()
-    return () => { controller.abort(); clearTimeout(timer) }
-  }, [sessionId, visible, refresh])
+
 
   useEffect(() => {
     if (!status) return
@@ -153,11 +163,19 @@ function NativePreview({ sessionId, useTabInfo, bridge }: PreviewProps & { bridg
     guest.setAttribute('partition', 'persist:symphonai-preview')
     guest.setAttribute('aria-label', 'Preview page')
     let mounted = true
+    let navigation = 0
     const synchronize = () => {
       try {
         id.current = guest.getWebContentsId()
-        const href = guest.getURL()
-        if (href) setAddress(href)
+        if (remote) {
+          const current = ++navigation
+          void bridge.address(id.current).then(href => {
+            if (mounted && current === navigation) setAddress(href)
+          }, () => {})
+        } else {
+          const href = guest.getURL()
+          if (href) setAddress(href)
+        }
         setState({ ready: true, back: guest.canGoBack(), forward: guest.canGoForward() })
       } catch { /* Electron may still be attaching the guest. */ }
     }
@@ -192,7 +210,7 @@ function NativePreview({ sessionId, useTabInfo, bridge }: PreviewProps & { bridg
     }
     // Create one guest when the conversation gets its first address. Later
     // navigation uses loadURL so Back and Forward retain that guest's history.
-  }, [launch, bridge])
+  }, [launch, bridge, remote])
 
   useEffect(() => () => { action.current?.abort() }, [])
   useEffect(() => {
@@ -201,13 +219,13 @@ function NativePreview({ sessionId, useTabInfo, bridge }: PreviewProps & { bridg
     setPicking(false)
   }, [visible, bridge])
 
-  const runLaunch = async (name: string, running: boolean) => {
+  const perform = async (request: PreviewAction, name: string) => {
     const controller = new AbortController()
     action.current = controller
     setBusy(name)
     setMessage('')
     try {
-      await updatePreview(sessionId, { action: running ? 'stop' : 'start', name }, controller.signal)
+      await updatePreview(sessionId, request, controller.signal)
       if (!controller.signal.aborted) setRefresh(value => value + 1)
     } catch (error) {
       if (!controller.signal.aborted) setMessage(error instanceof Error ? error.message : 'Preview is unavailable.')
@@ -233,9 +251,12 @@ function NativePreview({ sessionId, useTabInfo, bridge }: PreviewProps & { bridg
     sending.current = true
     setSubmitting(true)
     setMessage('')
-    submission.current ??= { id: crypto.randomUUID(), address: page.href }
-    const { id: requestId, address: previewAddress } = submission.current
     try {
+      if (!submission.current) {
+        const current = remote && id.current !== undefined ? await bridge.address(id.current).catch(() => page.href) : page.href
+        submission.current = { id: crypto.randomUUID(), address: current }
+      }
+      const { id: requestId, address: previewAddress } = submission.current
       const reply = await fetch(new URL('symphonai/preview-send', document.baseURI), {
         method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ session: sessionId, requestId, clientTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -252,6 +273,8 @@ function NativePreview({ sessionId, useTabInfo, bridge }: PreviewProps & { bridg
     finally { sending.current = false; setSubmitting(false) }
   }
 
+  const hasPorts = !!status?.launches?.length || staticFiles.length > 0
+
   return <section className="symphonai-preview" aria-label="Preview" onKeyDown={event => {
     if (event.key === 'Escape' && picking) { event.preventDefault(); void togglePick() }
   }}>
@@ -260,18 +283,28 @@ function NativePreview({ sessionId, useTabInfo, bridge }: PreviewProps & { bridg
       <button type="button" disabled={!state.back} onClick={() => view.current?.goBack()}>Back</button>
       <button type="button" disabled={!state.forward} onClick={() => view.current?.goForward()}>Forward</button>
       <button type="button" disabled={!state.ready} onClick={() => view.current?.reload()}>Reload</button>
-      <button type="button" disabled={!state.ready} onClick={() => {
-        if (id.current !== undefined) void bridge.openExternal(id.current).catch(() => setMessage('The system browser could not open this address.'))
-      }}>Open in system browser</button>
       <button type="button" aria-pressed={picking} disabled={!state.ready || !!draft || submitting} onClick={() => { void togglePick() }}>Pick</button>
     </nav>
     {(message || status?.error) && <p role="status">{message || status?.error}</p>}
     <div className="symphonai-preview-frame" ref={frame} hidden={!target}/>
-    {status?.launches?.length ? <section aria-label="Saved launches">
+    {remote ? <details
+      open={portsOpen && hasPorts} onToggle={event => { if (hasPorts) setPortsOpen(event.currentTarget.open) }}>
+      <summary onClick={event => { if (!hasPorts) event.preventDefault() }}>Ports</summary>
+      <ul>{staticFiles.map(({ name: file, port }) => <li key={file}>
+        {file} · Port {port} · Running{status?.phone && !status.phone.ready.includes(port) ? ' · Getting certificate…' : ''}{' '}
+        <button type="button" disabled={!!busy} onClick={() => { void perform({ action: 'file', file }, file) }}>Open in Preview</button>
+      </li>)}
+      {status?.launches?.map(row => <li key={row.name}>
+        {row.name} · Port {row.port} · {row.running ? 'Running' : 'Stopped'}
+        {row.running && status.phone && !status.phone.ready.includes(row.port) ? ' · Getting certificate…' : ''}{' '}
+        <button type="button" disabled={!!busy} onClick={() => { void perform({ action: 'start', name: row.name }, row.name) }}>Open in Preview</button>{' '}
+        {row.running && <button type="button" disabled={!!busy} onClick={() => { void perform({ action: 'stop', name: row.name }, row.name) }}>Stop</button>}
+      </li>)}</ul>
+    </details> : status?.launches?.length ? <section aria-label="Saved launches">
       <h3>Saved launches</h3>
       <ul>{status.launches.map(row => <li key={row.name}>
         {row.name} · Port {row.port}{' '}
-        <button type="button" disabled={!!busy} onClick={() => { void runLaunch(row.name, row.running) }}>
+        <button type="button" disabled={!!busy} onClick={() => { void perform({ action: row.running ? 'stop' : 'start', name: row.name }, row.name) }}>
           {busy === row.name ? row.running ? 'Stopping…' : 'Starting…' : row.running ? 'Stop' : 'Start'}
         </button>
       </li>)}</ul>
@@ -314,10 +347,45 @@ function NativePreview({ sessionId, useTabInfo, bridge }: PreviewProps & { bridg
   </section>
 }
 
+function PhonePreview({ sessionId, useTabInfo }: PreviewProps) {
+  const status = usePreviewStatus(sessionId, useTabInfo().tab.visible)
+  const phone = status?.phone
+  const primary = phone ? phone.domain + ':' + phone.externalPort : undefined
+  const current = status?.preview && parseAddress(status.preview.target)
+  const currentPort = current ? Number(current.port) : undefined
+  const [history, setHistory] = useState<{ urls: string[]; index: number }>({ urls: [], index: -1 })
+  const [revision, setRevision] = useState(0)
+  const address = current && phone && currentPort && phone.ready.includes(currentPort) ?
+    `https://${currentPort}.${primary}${current.pathname}${current.search}${current.hash}` : undefined
+
+  useEffect(() => {
+    if (!address) return
+    setHistory(state => state.urls.at(-1) === address ? state : {
+      urls: [...state.urls.slice(-31), address], index: Math.min(state.urls.length, 31),
+    })
+  }, [address])
+
+  if (location.protocol !== 'https:' || primary !== location.host) return <p>Preview works in the SymphonAI app.</p>
+  const previous = history.urls[history.index]
+  const frame = previous && phone?.ready.some(port => new URL(previous).hostname === port + '.' + phone.domain) ? previous : address
+  return <section className="symphonai-preview" aria-label="Preview">
+    <nav aria-label="Preview navigation">
+      <button type="button" disabled={history.index < 1} onClick={() => setHistory(state => ({ ...state, index: state.index - 1 }))}>Back</button>
+      <button type="button" disabled={!frame} onClick={() => setRevision(value => value + 1)}>Reload</button>
+      {frame && <a href={frame} target="_blank" rel="noopener noreferrer">Open</a>}
+    </nav>
+    {current && !address && <p role="status">Getting certificate…</p>}
+    {!current && <p>No project page is open in Preview.</p>}
+    {frame && <div className="symphonai-preview-frame">
+      <iframe key={revision} title="Preview page" src={frame} sandbox="allow-scripts allow-same-origin allow-forms"/>
+    </div>}
+  </section>
+}
+
 function Preview(props: PreviewProps) {
   const bridge = window.symphonaiShell?.preview
-  return bridge ? <><style>{styles}</style><NativePreview key={props.sessionId} {...props} bridge={bridge}/></>
-    : <p>Preview works in the SymphonAI app.</p>
+  return bridge ? <><style>{styles}</style><NativePreview key={props.sessionId} {...props} bridge={bridge} remote={window.symphonaiShell?.computer?.remote === true}/></>
+    : <><style>{styles}</style><PhonePreview key={props.sessionId} {...props}/></>
 }
 
 export function registerPreview(ctx: Context) {
