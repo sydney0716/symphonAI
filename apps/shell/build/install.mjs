@@ -41,6 +41,7 @@ async function buildRuntime(runtime, versions) {
   const require = createRequire(join(root, 'package.json'))
   const { load, dump } = createRequire(require.resolve('@deepseek-ai/dsh/package.json'))('js-yaml')
   const lock = load(await readFile(join(root, 'pnpm-lock.yaml'), 'utf8'))
+  const { overrides, onlyBuiltDependencies } = load(await readFile(join(root, 'pnpm-workspace.yaml'), 'utf8'))
   const pinned = {
     '@deepseek-ai/dsh': lock.importers['.'].devDependencies['@deepseek-ai/dsh'],
     pnpm: lock.importers['apps/shell'].devDependencies.pnpm,
@@ -51,7 +52,9 @@ async function buildRuntime(runtime, versions) {
   }
   lock.importers = { '.': { dependencies: pinned } }
   await mkdir(runtime)
-  await writeFile(join(runtime, 'package.json'), JSON.stringify({ name: 'symphonai-runtime', private: true, dependencies }))
+  await writeFile(join(runtime, 'package.json'), JSON.stringify({
+    name: 'symphonai-runtime', private: true, dependencies, pnpm: { overrides, onlyBuiltDependencies },
+  }))
   const lockPath = join(runtime, 'pnpm-lock.yaml')
   await writeFile(lockPath, dump(lock, { lineWidth: -1 }))
   const store = dirname(packageCommand(['store', 'path'], { capture: true }))
