@@ -283,6 +283,37 @@ change lands. Release downloads will come later.
 | Signed installation and automatic updates | Local signing and updates through `pnpm run app:install` |
 | Desktop runtime and package manager | Pinned Harness CLI, pnpm, and a bundled Node runtime |
 
+### Ubuntu server
+
+The Mac installer packages server archives for Ubuntu 22.04 or newer on
+arm64 and x64. A development checkout can build just the server archives with
+`pnpm run app:install --servers-only`. The SSH installer uses your OpenSSH
+configuration and key. It installs the server under `~/.symphonai-app/server/`
+and installs Linux dependencies on Ubuntu, where npm registry access is needed.
+Harness listens on Ubuntu's loopback address. The `symphonai.service` user unit
+logs to the journal and keeps the latest and previous server versions.
+
+If Ubuntu refuses to enable linger, run the `sudo loginctl enable-linger`
+command shown during setup. Enter API keys on the computer where Harness runs.
+
+In the Mac app, choose **Computer → Add computer…** and select an SSH alias or
+enter `user@host`. The first remote becomes the default. The app connects
+through a loopback-only SSH forward and reconnects if it loses the connection.
+Choose **This Mac** to work locally. Remote work continues when the Mac sleeps,
+switches computers, or quits the app.
+
+#### Where projects live
+
+| Project | Where it lives | Workflow |
+|---|---|---|
+| Web only | Ubuntu | Build there and view it in Preview or on the phone. |
+| Web and Android | Ubuntu | Build the APK with the Linux Android SDK. Test on a phone with adb over Wi-Fi or on the Mac’s emulator. |
+| Mostly macOS or iOS | This Mac | Build and sign with Xcode on macOS. |
+| Shared code with a macOS build | Ubuntu and a Git clone on This Mac | Develop on Ubuntu. Clone with `git clone <ubuntu-host>:~/path`, then pull and build on the Mac. Push fixes back. |
+
+Use Git to move project files between computers. Ubuntu desktop GUI apps
+require remote desktop, such as Ubuntu’s RDP sharing.
+
 ### Native Preview
 
 Open **Preview** from the conversation's right-sidebar tabs. The shell
@@ -317,3 +348,17 @@ and open a launch with `preview_start`. A new command requires approval once
 per project. The **Start** button also grants approval for that command.
 Approval records stay in `$DSH_HOME/symphonai/`. The conversation remembers
 its selection, and saved launches start on request.
+
+Remote Preview opens managed HTML files and launches over SSH. The Mac gives each
+remote Preview port its own loopback SSH forward and closes unused forwards
+after five minutes. Requests from a preview to public addresses still go out
+from the Mac.
+
+The Ubuntu server holds a systemd sleep inhibitor while a Leader turn, agent
+or loop is active, and releases it two minutes after the work stops. The
+header shows **Awake** while the inhibitor is held. The connected server's
+Settings can disable the inhibitor.
+
+The Ubuntu installer checks and caches the pinned Caddy build when phone
+configuration exists. Phone enrollment and the public Caddy service still
+require the remaining 11d work.

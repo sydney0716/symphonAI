@@ -1,3 +1,5 @@
+import { keepAwake } from './awake.js'
+import { createBusy } from './busy.js'
 import { roadmapHandler } from './roadmap.js'
 import { decisionHandler, pendingFor } from './decide.js'
 import { workDiff } from './diff.js'
@@ -18,11 +20,13 @@ import { roleService, type Config } from './settings.js'
 import { billingHandler, createBilling } from './billing.js'
 import { conversationUsage } from './usage.js'
 export { Config } from './settings.js'
+import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import { WORK_ROUTE } from './work.js'
 
 export const name = 'symphonai-board'
 export const inject = ['agents', 'agentPresets', 'subagents', 'llm', 'tools', 'sessionQuery']
 export interface BoardService {
+  busy: ReturnType<typeof createBusy>
   stops: ReturnType<typeof createStops>
   loops: ReturnType<typeof createLoops>
   queue: ReturnType<typeof createQueue>
@@ -39,13 +43,20 @@ export function apply(ctx: Context, config: Config): void {
   let loops: ReturnType<typeof createLoops> | undefined
   let queue: ReturnType<typeof createQueue> | undefined
   let reviews: ReturnType<typeof createReviewCoordinator> | undefined
-  const store = new WorkStore(root => { reviews?.schedule(root); queue?.schedule(root); loops?.schedule(root) })
+  const store = new WorkStore(root => {
+    reviews?.schedule(root)
+    queue?.schedule(root)
+    loops?.schedule(root)
+    void busy.changed(root).catch(() => ctx.logger('symphonai-board').warn('Could not update loop activity.'))
+  })
+  const busy = createBusy(ctx, store)
   const stops = createStops(ctx, store)
   loops = createLoops(ctx, store)
   queue = createQueue(ctx, store)
   reviews = createReviewCoordinator(ctx, store)
   const roleSettings = roleService(ctx, config)
   ctx.provide('symphonaiBoard', {
+    busy,
     stops,
     loops,
     queue,
@@ -82,6 +93,19 @@ export function apply(ctx: Context, config: Config): void {
     scope.effect(() => scope.webServer.register({ kind: 'exact', path: '/symphonai/billing/credential', handler: billingHandler(billing, reject, true) }))
   })
   ctx.inject(['webServer', 'connection'], scope => {
+    if (process.platform === 'linux' && process.env.SYMPHONAI_UBUNTU_SERVER === '1') {
+      const awake = keepAwake(dshHomePath('symphonai', 'keep-awake.json'), message => ctx.logger('symphonai-board').warn(message))
+      const unsubscribe = busy.subscribe(value => { void awake.setBusy(value) })
+      scope.effect(() => () => { unsubscribe(); awake.dispose() })
+      scope.effect(() => scope.webServer.register({
+        kind: 'exact', path: '/symphonai/keep-awake',
+        async handler(request, response) {
+          const rejected = scope.connection.requestRejection(request)
+          if (rejected !== undefined) { response.writeHead(rejected).end(); return }
+          await awake.request(request, response)
+        },
+      }))
+    }
     scope.effect(() => scope.webServer.register({ kind: 'exact', path: '/symphonai/roadmap', handler: roadmapHandler(ctx, request => scope.connection.requestRejection(request)) }))
     scope.effect(() => scope.webServer.register({ kind: 'exact', path: '/symphonai/decide', handler: decisionHandler(ctx, request => scope.connection.requestRejection(request)) }))
     scope.effect(() => scope.webServer.register({

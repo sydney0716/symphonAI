@@ -1,3 +1,4 @@
+import { AwakeIndicator } from './awake.js'
 import { registerPreview } from './preview.js'
 import { registerPreviewChips } from './preview-chips.js'
 import { BillingPanel } from './billing.js'
@@ -175,4 +176,7 @@ export function apply(ctx: Context): void {
     name: 'conversation.session.header.actions', id: 'subagent-catalog', priority: -10, order: 10,
     inject: () => actions,
   }, AgentsAction))
+  ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
+    name: 'conversation.session.header.actions', id: 'symphonai-awake', order: 20,
+  }, AwakeIndicator))
 }

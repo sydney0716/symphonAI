@@ -24,7 +24,10 @@ async function serve(folder: string) {
   const live = { revision: 0, port: 0 }
   const server = createServer(async (request, response) => {
     const end = (status: number) => { response.writeHead(status); response.end() }
-    if (request.headers.host !== `127.0.0.1:${live.port}`) return end(403)
+    const peer = request.socket.remoteAddress
+    const host = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::(\d{1,5}))?$/i.exec(request.headers.host ?? '')
+    if (!peer || !(peer.startsWith('127.') || peer === '::1' || peer.startsWith('::ffff:127.')) ||
+        !host || (host[1] !== undefined && (+host[1] < 1 || +host[1] > 65535))) return end(403)
     if (request.method !== 'GET' && request.method !== 'HEAD') return end(405)
     let path: string
     try {

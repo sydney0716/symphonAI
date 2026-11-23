@@ -29,6 +29,11 @@ function command(executable, args, { capture = false, cwd = root } = {}) {
 }
 
 const packageCommand = (args, options) => command(process.execPath, [pnpm, ...args], options)
+const linuxHashes = {
+  arm64: 'eb187837a2230d4047161ac0be008584e16b46f726e9c9490ee35dc6b17d9ba8',
+  x64: '48cc0e21e048790e54c0cf5749c2725005313d652651c40b7a21feb9697aaf75',
+}
+
 const absent = error => { if (error.code !== 'ENOENT') throw error }
 
 function requireStopped() {
@@ -37,7 +42,7 @@ function requireStopped() {
   if (check.error || check.status !== 1) throw new Error('Could not check whether SymphonAI is running.')
 }
 
-async function buildRuntime(runtime, versions) {
+async function writeRuntimeManifest(runtime, versions) {
   const require = createRequire(join(root, 'package.json'))
   const { load, dump } = createRequire(require.resolve('@deepseek-ai/dsh/package.json'))('js-yaml')
   const lock = load(await readFile(join(root, 'pnpm-lock.yaml'), 'utf8'))
@@ -57,6 +62,11 @@ async function buildRuntime(runtime, versions) {
   }))
   const lockPath = join(runtime, 'pnpm-lock.yaml')
   await writeFile(lockPath, dump(lock, { lineWidth: -1 }))
+  return lockPath
+}
+
+async function buildRuntime(runtime, versions) {
+  const lockPath = await writeRuntimeManifest(runtime, versions)
   const store = dirname(packageCommand(['store', 'path'], { capture: true }))
   packageCommand(['install', '--prod', '--frozen-lockfile', '--ignore-workspace', '--prefer-offline',
     '--config.package-import-method=copy', '--store-dir', store], { cwd: runtime })
@@ -117,17 +127,56 @@ async function chooseNode(runtime, work, arch) {
   { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
   if (probe.status === 0 && meetsNodeMinimum(probe.stdout.trim())) return 'electron'
 
-  const name = `node-v${officialNode}-darwin-${arch}`
+  await downloadNode('darwin', arch, nodeHashes[arch], work, node, join(runtime, 'NODE-LICENSE'))
+  return 'official'
+}
+
+async function downloadNode(platform, arch, expected, work, node, license) {
+  const name = `node-v${officialNode}-${platform}-${arch}`
   const archivePath = join(work, name + '.tar.xz')
   command('/usr/bin/curl', ['--fail', '--silent', '--show-error', '--location', '--proto', '=https', '--proto-redir', '=https',
     '--retry', '2', '--output', archivePath, `https://nodejs.org/dist/v${officialNode}/${name}.tar.xz`])
   const hash = createHash('sha256')
   for await (const bytes of createReadStream(archivePath)) hash.update(bytes)
-  if (hash.digest('hex') !== nodeHashes[arch]) throw new Error('The official Node archive did not match its pinned SHA-256.')
+  if (hash.digest('hex') !== expected) throw new Error('The official Node archive did not match its pinned SHA-256.')
   command('/usr/bin/tar', ['-xf', archivePath, '-C', work, `${name}/bin/node`, `${name}/LICENSE`])
   await cp(join(work, name, 'bin', 'node'), node)
-  await cp(join(work, name, 'LICENSE'), join(runtime, 'NODE-LICENSE'))
-  return 'official'
+  await cp(join(work, name, 'LICENSE'), license)
+}
+
+async function buildServerPackages(destination, work, versions, version) {
+  const commit = command('/usr/bin/git', ['rev-parse', '--short=12', 'HEAD'], { capture: true })
+  const pnpmRoot = await realpath(join(shell, 'node_modules', 'pnpm'))
+  await mkdir(destination, { recursive: true })
+  for (const arch of ['x64', 'arm64']) {
+    const platform = 'linux-' + arch
+    const application = join(work, platform)
+    await mkdir(application)
+    await downloadNode('linux', arch, linuxHashes[arch], work, join(application, 'node'), join(application, 'NODE-LICENSE'))
+    const runtime = join(application, 'runtime')
+    await writeRuntimeManifest(runtime, versions)
+    await mkdir(join(runtime, 'bin'))
+    await cp(pnpmRoot, join(application, 'pnpm'), { recursive: true })
+    const wrappers = {
+      dsh: `#!/bin/sh\nbin=\$(/usr/bin/dirname "$0")\nexec "$bin/../../node" "$bin/../node_modules/@deepseek-ai/dsh/lib/bin.js" "$@"\n`,
+      pnpm: `#!/bin/sh\nbin=\$(/usr/bin/dirname "$0")\nexec "$bin/../../node" "$bin/../../pnpm/bin/pnpm.cjs" "$@"\n`,
+      node: `#!/bin/sh\nbin=\$(/usr/bin/dirname "$0")\nexec "$bin/../../node" "$@"\n`,
+    }
+    for (const [file, body] of Object.entries(wrappers)) await writeFile(join(runtime, 'bin', file), body, { mode: 0o755 })
+    await writeFile(join(application, 'package.json'), '{"type":"module"}\n')
+    await writeFile(join(application, 'server.mjs'), "import './lib/server.js'\n")
+    await mkdir(join(application, 'lib'))
+    for (const file of ['server', 'host-runner', 'home-data', 'model-settings', 'launch-environment',
+      'preview-route', 'preview-launches', 'preview-launch-runner', 'preview-static']) {
+      await cp(join(shell, 'lib', file + '.js'), join(application, 'lib', file + '.js'))
+    }
+    await cp(join(root, 'dist', archive), join(application, archive))
+    await writeFile(join(application, 'versions.json'), JSON.stringify({ version, commit, ...versions }) + '\n')
+    const output = join(work, platform + '.tar.gz')
+    command('/usr/bin/tar', ['--disable-copyfile', '-czf', output, '-C', application, '.'])
+    await cp(output, join(destination, platform + '.tar.gz'))
+  }
+  await writeFile(join(destination, 'versions.json'), JSON.stringify({ version, commit, ...versions }) + '\n')
 }
 
 function trash(path) {
@@ -137,10 +186,11 @@ function trash(path) {
 
 async function install() {
   if (process.platform !== 'darwin') throw new Error('Build and install SymphonAI on a Mac.')
-  const { values } = parseArgs({ options: { dest: { type: 'string', default: '/Applications' } } })
-  if (!values.dest.trim()) throw new Error('Supply an installation directory with --dest.')
-  requireStopped()
-  const dest = resolve(values.dest)
+  const { values } = parseArgs({ options: { dest: { type: 'string' }, 'servers-only': { type: 'boolean' } } })
+  const destination = values.dest ?? (values['servers-only'] ? join(root, 'dist', 'servers') : '/Applications')
+  if (!destination.trim()) throw new Error('Supply an installation directory with --dest.')
+  if (!values['servers-only']) requireStopped()
+  const dest = resolve(destination)
   const target = join(dest, name + '.app')
   const shellPackage = JSON.parse(await readFile(join(shell, 'package.json'), 'utf8'))
   const rootPackage = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
@@ -153,6 +203,10 @@ async function install() {
   const work = await mkdtemp(join(tmpdir(), 'symphonai-app-'))
   let staging
   try {
+    if (values['servers-only']) {
+      await buildServerPackages(dest, work, versions, shellPackage.version)
+      return
+    }
     const source = join(work, 'app')
     const output = join(work, 'out')
     await mkdir(source)
@@ -172,6 +226,7 @@ async function install() {
     const app = join(output, `${name}-darwin-${arch}`, name + '.app')
     const resources = join(app, 'Contents', 'Resources')
     const runtime = join(resources, 'runtime')
+    await buildServerPackages(join(resources, 'servers'), work, versions, shellPackage.version)
     await buildRuntime(runtime, versions)
     const nodeSource = await chooseNode(runtime, work, arch)
     await cp(join(root, 'dist', archive), join(resources, archive))

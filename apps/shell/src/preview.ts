@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { ipcMain, session, shell, type IpcMainInvokeEvent, type WebContents } from 'electron'
+import { ipcMain, session, type IpcMainInvokeEvent, type WebContents } from 'electron'
 import { recordPick } from './picker.js'
+import { previewPort, type RemoteConnection } from './remote-connection.js'
 import type { PreviewEvent } from './preview-contract.js'
 
 const partition = 'persist:symphonai-preview'
@@ -12,9 +13,10 @@ const httpUrl = (raw: string) => {
   } catch { /* Invalid address. */ }
 }
 
-export function installPreview(embedder: WebContents, hostOrigin: string) {
+export function installPreview(embedder: WebContents, hostOrigin: string, remote?: RemoteConnection) {
   const permits = new Map<string, { target: string; until: number }>()
   const guests = new Map<number, WebContents>()
+  const sessions = new Set<string>()
   const picking = new Map<number, { recording: boolean }>()
   const host = new URL(hostOrigin)
   const hostPort = host.port || '80'
@@ -34,13 +36,27 @@ export function installPreview(embedder: WebContents, hostOrigin: string) {
     if (type) send({ id: guest.id, type })
   }
 
+  if (remote) embedder.session.webRequest.onBeforeRequest({ urls: [hostOrigin + '/symphonai/preview-target*'] }, (details, callback) => {
+    if (details.webContentsId === embedder.id) {
+      const id = new URL(details.url).searchParams.get('session')
+      if (id && /^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/.test(id)) {
+        sessions.delete(id)
+        sessions.add(id)
+        if (sessions.size > 16) sessions.delete(sessions.values().next().value!)
+      }
+    }
+    callback({})
+  })
   const isolated = session.fromPartition(partition)
   isolated.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
   isolated.setPermissionCheckHandler(() => false)
   isolated.webRequest.onBeforeRequest((details, callback) => {
-    let cancel = true
-    try { cancel = harnessAddress(new URL(details.url)) } catch { /* Refuse malformed requests. */ }
-    callback({ cancel })
+    const url = URL.parse(details.url)
+    if (!url || harnessAddress(url)) { callback({ cancel: true }); return }
+    const id = details.webContentsId
+    if (!remote || id === undefined || details.resourceType !== 'mainFrame' || !previewPort(url) ||
+        remote.ownsPreview(url)) { callback({}); return }
+    void remote.previewAddress(url, sessions).then(redirectURL => callback({ redirectURL }), () => callback({ cancel: true }))
   })
 
   embedder.on('will-attach-webview', (event, preferences, params) => {
@@ -67,6 +83,7 @@ export function installPreview(embedder: WebContents, hostOrigin: string) {
       if (event.isMainFrame && !allowed(event.url) || url && harnessAddress(url)) event.preventDefault()
     })
     guest.on('will-redirect', event => { if (event.isMainFrame && !allowed(event.url)) event.preventDefault() })
+    guest.on('did-navigate', (_event, url) => remote?.usePreview(id, new URL(url)))
     guest.on('did-start-navigation', event => { if (event.isMainFrame && !event.isSameDocument) stop(guest, 'stopped') })
     guest.on('before-input-event', (event, input) => {
       if (input.key === 'Escape' && picking.has(id)) { event.preventDefault(); stop(guest, 'stopped') }
@@ -85,27 +102,31 @@ export function installPreview(embedder: WebContents, hostOrigin: string) {
       void recordPick(guest, params.backendNodeId, point).then(element => {
         if (picking.get(id) !== activity) return
         stop(guest)
+        if (remote) element.page = remote.remotePreviewAddress(element.page)
         send({ id, type: 'picked', element })
       }, () => { if (picking.get(id) === activity) stop(guest, 'failed') })
     })
-    guest.once('destroyed', () => { picking.delete(id); guests.delete(id) })
+    guest.once('destroyed', () => { picking.delete(id); guests.delete(id); remote?.usePreview(id) })
   })
+  const embedderSession = embedder.session
   embedder.once('destroyed', () => {
     for (const guest of guests.values()) stop(guest)
     isolated.webRequest.onBeforeRequest(null)
+    if (remote) embedderSession.webRequest.onBeforeRequest(null)
   })
 
   return {
-    authorize(raw: string) {
+    async authorize(raw: string) {
       if (!allowed(raw)) throw new Error('Preview address refused.')
       const target = new URL(raw)
+      const destination = remote && previewPort(target) ? await remote.previewAddress(target, sessions) : target.href
       const now = Date.now()
       for (const [address, grant] of permits) if (grant.until <= now) permits.delete(address)
       // The attach event exposes the embedder WebContents, not the initiating
       // frame. A single-use marker from admitted IPC covers that gap.
       const launch = new URL(target)
       launch.hash = 'symphonai-attach-' + randomUUID()
-      permits.set(launch.href, { target: target.href, until: now + 30_000 })
+      permits.set(launch.href, { target: destination, until: now + 30_000 })
       return launch.href
     },
     authorized(event: IpcMainInvokeEvent) {
@@ -138,10 +159,8 @@ export function installPreview(embedder: WebContents, hostOrigin: string) {
         throw error
       }
     },
-    async openExternal(id: number) {
-      const guest = guests.get(id)
-      if (!guest || guest.isDestroyed() || !allowed(guest.getURL())) throw new Error('Preview page unavailable.')
-      await shell.openExternal(guest.getURL())
+    async openExternal() {
+      throw new Error('Open this page in Preview.')
     },
   }
 }
@@ -169,6 +188,6 @@ export function registerPreviewIpc(current: () => ReturnType<typeof installPrevi
   })
   ipcMain.handle('symphonai:preview:open', (event, id: unknown) => {
     const request = admitted(event, id)
-    return request.preview.openExternal(request.id)
+    return request.preview.openExternal()
   })
 }

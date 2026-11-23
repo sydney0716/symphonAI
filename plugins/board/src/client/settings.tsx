@@ -1,3 +1,4 @@
+import { AwakeSetting } from './awake.js'
 import { AdminKeyField, billingChanged } from './billing.js'
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
@@ -10,6 +11,25 @@ import { roles, roleDefaults, modelKey, type ModelChoice, type RoleSettings } fr
 type Settings = { roles: RoleSettings; prices: { overrides: PriceOverride[] }; billing: { apiKeyId: string } }
 type CatalogModel = ModelChoice & { prices?: Prices }
 type RolesForm = ConfigForm<Settings>
+type Computers = { hosts: { id: string; label: string }[]; defaultId: string; selected: string }
+
+function ComputerSettings() {
+  const [computers, setComputers] = useState<Computers>()
+  useEffect(() => {
+    const bridge = window.symphonaiShell as { computers?: () => Promise<Computers> } | undefined
+    let mounted = true
+    void bridge?.computers?.().then(value => { if (mounted) setComputers(value) }, () => {})
+    return () => { mounted = false }
+  }, [])
+  if (!computers) return null
+  return <section aria-labelledby="symphonai-settings-computers">
+    <h3 id="symphonai-settings-computers">Computers</h3>
+    <ul>{[{ id: 'local', label: 'This Mac' }, ...computers.hosts].map(computer => <li key={computer.id}>
+      {computer.label}{computers.defaultId === computer.id ? ' · Default' : ''}{computers.selected === computer.id ? ' · Connected' : ''}
+    </li>)}</ul>
+    <p>Use the Computer menu to add a host or change the default.</p>
+  </section>
+}
 const priceLabels = { inputTokens: 'Input', outputTokens: 'Output', cacheReadTokens: 'Cache read', cacheWriteTokens: 'Cache write' }
 function SymphonAISettings({ form }: { form: RolesForm }) {
   const state = useSyncExternalStore(listener => form.subscribe(listener), () => form.getSnapshot(), () => form.getSnapshot())
@@ -94,6 +114,8 @@ function SymphonAISettings({ form }: { form: RolesForm }) {
   return <div className="symphonai-settings" aria-label="SymphonAI settings">
     <h2>SymphonAI</h2>
     {harnessVersion && <p>Harness {harnessVersion}</p>}
+    <ComputerSettings/>
+    <AwakeSetting/>
     {state.status !== 'ready' ? <p role="status">{state.status === 'loading' ? 'Loading settings…' : 'Settings are unavailable.'}</p> : null}
     <section aria-labelledby="symphonai-settings-roles">
       <h3 id="symphonai-settings-roles">Roles</h3>

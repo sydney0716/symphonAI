@@ -16,9 +16,13 @@ if (process.isMainFrame && origin && window.location.origin === origin) {
       return () => { ipcRenderer.off('symphonai:preview:event', forward) }
     },
   }
+  const computerArg = process.argv.find(value => value.startsWith('--symphonai-computer='))
+  const computer = computerArg && JSON.parse(computerArg.slice('--symphonai-computer='.length))
   electron.contextBridge.exposeInMainWorld('symphonaiShell', Object.freeze({
     version: process.versions.electron,
     platform: process.platform,
+    computer,
+    computers: () => ipcRenderer.invoke('symphonai:computers'),
     preview,
   }))
 }
