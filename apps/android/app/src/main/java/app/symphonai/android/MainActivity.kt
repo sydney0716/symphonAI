@@ -14,6 +14,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -70,12 +71,12 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
-import com.mikepenz.markdown.m3.Markdown
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -107,7 +108,7 @@ class MainActivity : ComponentActivity() {
         state = MobileState(applicationContext, work)
         network = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         receivePairing(intent)
-        setContent { MaterialTheme { AppScreen(state, pairing, ::offerPairing) { pairing = null } } }
+        setContent { SymphonAITheme(window) { AppScreen(state, pairing, ::offerPairing) { pairing = null } } }
     }
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -329,27 +330,42 @@ class MainActivity : ComponentActivity() {
     val page = state.transcript
     val rows = page?.items.orEmpty()
     val scroll = rememberLazyListState()
-    var ready by remember { mutableStateOf(false) }
     var followLatest by remember { mutableStateOf(true) }
     if (!state.isOnline(current.computer) && state.connection == Connection.CONNECTED) StatusBar("Offline on ${state.computerInfo?.computers?.firstOrNull { it.id == current.computer }?.title ?: current.computer}")
     LaunchedEffect(scroll) {
-        snapshotFlow { scroll.isScrollInProgress }.collect { scrolling ->
-            if (!scrolling && ready) followLatest = !scroll.canScrollForward
+        scroll.interactionSource.interactions.collectLatest { interaction ->
+            when (interaction) {
+                is DragInteraction.Start -> followLatest = false
+                is DragInteraction.Stop, is DragInteraction.Cancel -> {
+                    snapshotFlow { scroll.isScrollInProgress }.first { !it }
+                    followLatest = !scroll.canScrollForward
+                }
+            }
         }
     }
-    LaunchedEffect(rows.lastOrNull()?.id) {
-        if (rows.isNotEmpty() && (!ready || followLatest)) {
-            scroll.scrollToItem(rows.lastIndex + if (page?.before != null) 1 else 0)
-            ready = true
-        }
+    LaunchedEffect(scroll, followLatest) {
+        if (!followLatest) return@LaunchedEffect
+        // Follow Markdown as it grows, keeping the start of a tall reply visible.
+        snapshotFlow {
+            val layout = scroll.layoutInfo
+            val index = layout.totalItemsCount - 1
+            val last = layout.visibleItemsInfo.lastOrNull()
+            val clipped = last?.index != index ||
+                last.offset > maxOf(layout.viewportStartOffset, layout.viewportEndOffset - last.size)
+            if (scroll.canScrollForward && index >= 0 && clipped) index to last?.size else null
+        }.collect { target -> target?.let { (index) -> scroll.scrollToItem(index) } }
     }
-    LaunchedEffect(scroll, ready) {
-        if (ready) snapshotFlow { scroll.isScrollInProgress && scroll.firstVisibleItemIndex < 2 }.distinctUntilChanged().collect { top -> if (top) state.older() }
+    LaunchedEffect(scroll, followLatest) {
+        if (!followLatest) snapshotFlow { scroll.isScrollInProgress && scroll.firstVisibleItemIndex < 2 }
+            .collect { top -> if (top) state.older() }
     }
     Column(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = scroll, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (page?.before != null) item(key = "older") {
-                TextButton(enabled = !state.loadingOlder && state.isOnline(current.computer), onClick = state::older) {
+                TextButton(enabled = !state.loadingOlder && state.isOnline(current.computer), onClick = {
+                    followLatest = false
+                    state.older()
+                }) {
                     Text(if (state.loadingOlder) "Loading…" else "Load earlier messages")
                 }
             }
@@ -368,7 +384,10 @@ class MainActivity : ComponentActivity() {
                 OutlinedTextField(state.draft, state::editDraft, label = { Text("Message") }, modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 5)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.align(Alignment.End)) {
                     if (page?.running == true) TextButton(enabled = online && !state.actionBusy, onClick = state::stop) { Text("Stop") }
-                    Button(enabled = online && !state.actionBusy && state.draft.isNotBlank(), onClick = state::send) { Text("Send") }
+                    Button(enabled = online && !state.actionBusy && state.draft.isNotBlank(), onClick = {
+                        followLatest = true
+                        state.send()
+                    }) { Text("Send") }
                 }
             }
         } else StatusBar("Agent conversation · Read only")
@@ -378,7 +397,8 @@ class MainActivity : ComponentActivity() {
 @Composable private fun TranscriptRow(item: TranscriptItem) {
     val modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
     when (item.kind) {
-        "assistant" -> SelectionContainer(modifier) { Markdown(item.text.orEmpty()) }
+        // Keep the row in the viewport while Markdown parses asynchronously.
+        "assistant" -> SelectionContainer(modifier.heightIn(min = 1.dp)) { ThemedMarkdown(item.text.orEmpty()) }
         "tool" -> {
             var expanded by remember(item.id) { mutableStateOf(false) }
             Card(modifier.clickable { expanded = !expanded }) {

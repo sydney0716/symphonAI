@@ -27,7 +27,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import com.mikepenz.markdown.m3.Markdown
 import kotlinx.serialization.Serializable
 
 @Serializable internal data class DecisionOption(val label: String, val description: String? = null)
@@ -76,7 +75,7 @@ internal data class AnswerState(val sending: Boolean = false, val error: String?
                     }
                 }
                 "plan" -> {
-                    decision.detail?.takeIf { it.isNotBlank() }?.let { Markdown(it) }
+                    decision.detail?.takeIf { it.isNotBlank() }?.let { ThemedMarkdown(it) }
                     decision.specs.forEachIndexed { index, spec -> Text("${index + 1}. $spec") }
                     decision.options.forEach { option ->
                         val revise = decision.custom && (option.label.equals("Keep planning", true) || option.label.equals("Revise", true))
@@ -87,7 +86,7 @@ internal data class AnswerState(val sending: Boolean = false, val error: String?
                     }
                 }
                 else -> {
-                    decision.detail?.takeIf { it.isNotBlank() }?.let { Markdown(it) }
+                    decision.detail?.takeIf { it.isNotBlank() }?.let { ThemedMarkdown(it) }
                     decision.options.forEach { option ->
                         if (decision.multi) Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(option.label in selected, enabled = enabled, onCheckedChange = { checked -> selected = if (checked) selected + option.label else selected - option.label })
