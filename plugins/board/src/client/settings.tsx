@@ -105,11 +105,12 @@ type PhoneStatus = {
   lan?: string
   update?: boolean
   certificate?: string
+  pairingId?: string
   devices: { id: string; name: string; expires: string }[]
 }
 type PhoneBridge = {
   computer?: { remote: boolean }
-  phone?(action: 'save' | 'check' | 'reconnect', data?: string): Promise<unknown>
+  phone?(action: 'pairing-qr' | 'check' | 'reconnect', data?: string): Promise<unknown>
 }
 
 async function phoneFetch<T>(body?: Record<string, unknown>): Promise<T> {
@@ -131,7 +132,8 @@ function PhoneAccess() {
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState('')
   const [outside, setOutside] = useState('')
-  const [deviceFile, setDeviceFile] = useState<{ name: string; p12: string; passphrase: string }>()
+  const [pairing, setPairing] = useState<{ id: string; expires: number; openedAt: number; png: string }>()
+  const [seconds, setSeconds] = useState(0)
   const token = useRef<HTMLInputElement>(null)
   useEffect(() => {
     if (!bridge?.computer?.remote || !bridge.phone) return
@@ -140,9 +142,11 @@ function PhoneAccess() {
     let first = true
     const load = async () => {
       try {
+        const requestedAt = Date.now()
         const next = await phoneFetch<PhoneStatus>()
         if (active) {
           setStatus(next)
+          setPairing(current => current && requestedAt >= current.openedAt && next.pairingId !== current.id ? undefined : current)
           if (first) {
             first = false
             setDomain(next.domain ?? '')
@@ -156,12 +160,16 @@ function PhoneAccess() {
     void load()
     return () => { active = false; clearTimeout(timer) }
   }, [bridge])
+  useEffect(() => {
+    if (!pairing) return
+    const updateCountdown = () => setSeconds(Math.max(0, Math.ceil((pairing.expires - Date.now()) / 1000)))
+    updateCountdown()
+    const timer = window.setInterval(updateCountdown, 250)
+    return () => window.clearInterval(timer)
+  }, [pairing])
   if (!status || !bridge?.phone) return null
   const phone = bridge.phone
   const publicAddress = `https://${status.domain}:${status.externalPort}/`
-  const saveDevice = async ({ name, p12 }: { name: string; p12: string }) => {
-    await phone('save', JSON.stringify({ name, p12 }))
-  }
   const run = async (operation: () => Promise<void>) => {
     setSaving(true)
     setMessage('')
@@ -201,26 +209,37 @@ function PhoneAccess() {
           setStatus(await phoneFetch<PhoneStatus>())
         }) }}>Remove device</button></li>)}</ul>
       <form onSubmit={event => { event.preventDefault(); void run(async () => {
-        setDeviceFile(undefined)
-        const next = await phoneFetch<{ p12: string; passphrase: string }>({ action: 'add', name })
-        const device = { ...next, name: name.trim() }
-        setDeviceFile(device)
-        setName('')
-        setStatus(await phoneFetch<PhoneStatus>())
-        await saveDevice(device)
+        const next = await phoneFetch<{ id: string; code: string; expires: number; address: string }>({ action: 'add', name })
+        try {
+          const png = await phone('pairing-qr', next.address + ' ' + next.code)
+          if (typeof png !== 'string') throw new Error('Could not draw the pairing code.')
+          setSeconds(Math.max(0, Math.ceil((next.expires - Date.now()) / 1000)))
+          setPairing({ id: next.id, expires: next.expires, openedAt: Date.now(), png })
+          setName('')
+        } catch (error) {
+          await phoneFetch({ action: 'cancel', id: next.id })
+          throw error
+        }
       }) }}>
-        <label>Device name <input required maxLength={80} value={name} onChange={event => setName(event.target.value)}/></label>
-        <button type="submit" disabled={saving}>Add device</button>
+        <label>Device name <input required maxLength={64} value={name} onChange={event => setName(event.target.value)}/></label>
+        <button type="submit" disabled={saving || !!pairing || !!status.pairingId}>Add device</button>
       </form>
-      {deviceFile && <div>
-        <p>One-time passphrase <code>{deviceFile.passphrase}</code></p>
-        <p>Copy this file to your phone (USB, Google Drive or Quick Share, never email). The SymphonAI Android app asks for it and the passphrase on first start. Delete the file from the phone afterwards.</p>
-        <button type="button" disabled={saving} onClick={() => { void run(() => saveDevice(deviceFile)) }}>Save PKCS #12 file</button>{' '}
-        <button type="button" onClick={() => setDeviceFile(undefined)}>Done</button>
+      {(pairing || status.pairingId) && <div>
+        {pairing && seconds > 0 && <>
+          <p>Scan with the SymphonAI Android app or your phone’s camera.</p>
+          <img alt="Phone pairing QR code" src={'data:image/png;base64,' + pairing.png}
+            style={{ width: 224, height: 224, padding: 32, background: 'white', imageRendering: 'pixelated' }}/>
+          <p>Expires in {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}</p>
+        </>}
+        <button type="button" disabled={saving} onClick={() => { void run(async () => {
+          await phoneFetch({ action: 'cancel', id: pairing?.id ?? status.pairingId })
+          setPairing(undefined)
+          setStatus(await phoneFetch<PhoneStatus>())
+        }) }}>Cancel pairing</button>
       </div>}
       <button type="button" disabled={saving} onClick={() => { void run(async () => {
         await phoneFetch({ action: 'disable' })
-        setDeviceFile(undefined)
+        setPairing(undefined)
         setMessage('Reconnecting to Ubuntu…')
         window.setTimeout(() => { void phone('reconnect').catch(() => {}) }, 1500)
       }) }}>Turn off phone access</button>

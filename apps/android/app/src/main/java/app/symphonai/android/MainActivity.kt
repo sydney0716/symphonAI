@@ -1,10 +1,10 @@
 package app.symphonai.android
 
 import android.content.Context
+import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
-import android.net.Uri
 import android.os.Bundle
 import android.text.format.DateUtils
 import androidx.activity.ComponentActivity
@@ -12,7 +12,6 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -68,8 +67,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import com.mikepenz.markdown.m3.Markdown
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -81,6 +81,7 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     private val work = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var state: MobileState
+    private var pairing by mutableStateOf<PairingLink?>(null)
     private lateinit var network: ConnectivityManager
     private val callback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(value: Network) = checkNetwork()
@@ -105,7 +106,22 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         state = MobileState(applicationContext, work)
         network = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        setContent { MaterialTheme { AppScreen(state) } }
+        receivePairing(intent)
+        setContent { MaterialTheme { AppScreen(state, pairing, ::offerPairing) { pairing = null } } }
+    }
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        receivePairing(intent)
+    }
+    private fun receivePairing(intent: Intent) {
+        if (intent.action != Intent.ACTION_VIEW) return
+        intent.dataString?.let(::offerPairing)
+        intent.data = null
+    }
+    private fun offerPairing(raw: String) {
+        if (state.setupBusy) return
+        pairing = PairingLink.parse(raw)
+        if (pairing == null) state.invalidPairingLink()
     }
     override fun onStart() {
         super.onStart()
@@ -122,13 +138,23 @@ class MainActivity : ComponentActivity() {
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable private fun AppScreen(state: MobileState) {
+@Composable private fun AppScreen(state: MobileState, pairing: PairingLink?, offerPairing: (String) -> Unit, dismissPairing: () -> Unit) {
     var settings by remember { mutableStateOf(false) }
     var create by remember { mutableStateOf<Pair<String, Workspace>?>(null) }
     var preview by remember { mutableStateOf<String?>(null) }
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val current = state.route
+    LaunchedEffect(state.alias) { if (state.alias != null) settings = false }
+    if (pairing != null) AlertDialog(onDismissRequest = dismissPairing,
+        title = { Text("Pair with ${pairing.address.host}?") },
+        text = { Text(pairing.address.toString().trimEnd('/')) },
+        confirmButton = { TextButton(onClick = {
+            settings = true
+            dismissPairing()
+            state.pair(pairing)
+        }) { Text("Pair") } },
+        dismissButton = { TextButton(onClick = dismissPairing) { Text("Cancel") } })
     val showSettings = settings || state.alias == null
     val previewComputer = preview
     if (!showSettings && previewComputer != null) {
@@ -164,7 +190,7 @@ class MainActivity : ComponentActivity() {
                 })
         }) { padding ->
             Column(Modifier.fillMaxSize().padding(padding).imePadding()) {
-                if (showSettings) Settings(state) else {
+                if (showSettings) Settings(state, offerPairing) else {
                     if (state.connection != Connection.CONNECTED) StatusBar(if (state.connection == Connection.OFFLINE) "Offline" else "Reconnecting…")
                     state.answerNotice?.let { StatusBar(it) }
                     if (current == null) Tree(state, { state.open(it) }, { id, workspace -> create = id to workspace }, { preview = it })
@@ -173,10 +199,6 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-    if (state.reminder) AlertDialog(onDismissRequest = state::dismissReminder,
-        title = { Text("Certificate imported") },
-        text = { Text("Delete the .p12 file from Downloads after you finish setting up this device.") },
-        confirmButton = { TextButton(onClick = state::dismissReminder) { Text("OK") } })
     create?.let { (computer, workspace) ->
         var text by remember(computer, workspace) { mutableStateOf("") }
         AlertDialog(onDismissRequest = { if (!state.actionBusy) create = null }, title = { Text("New conversation in ${workspace.title}") },
@@ -194,30 +216,21 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@Composable private fun Settings(state: MobileState) {
-    var address by remember(state.address) { mutableStateOf(state.address) }
-    var selection by remember { mutableStateOf<Uri?>(null) }
-    var password by remember { mutableStateOf("") }
+@Composable private fun Settings(state: MobileState, offerPairing: (String) -> Unit) {
     var remove by remember { mutableStateOf(false) }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> selection = uri }
+    val scanner = rememberLauncherForActivityResult(ScanContract()) { result -> result.contents?.let(offerPairing) }
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(if (state.alias == null) "Connect to SymphonAI" else "Server and device certificate", style = MaterialTheme.typography.headlineSmall)
-        OutlinedTextField(address, { address = it }, label = { Text("Server address") }, placeholder = { Text("https://name.duckdns.org:8443") },
-            modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = !state.setupBusy)
-        TextButton(enabled = !state.setupBusy, onClick = { picker.launch(arrayOf("*/*")) }) {
-            Text(if (selection != null) "Certificate file selected" else if (state.alias == null) "Choose .p12 file" else "Replace certificate")
-        }
-        if (selection != null) OutlinedTextField(password, { password = it }, label = { Text("Certificate passphrase") }, singleLine = true,
-            visualTransformation = PasswordVisualTransformation(), enabled = !state.setupBusy, modifier = Modifier.fillMaxWidth())
-        Button(enabled = address.isNotBlank() && !state.setupBusy && (selection != null || state.alias != null), onClick = {
-            val chars = password.toCharArray()
-            password = ""
-            state.setup(address, selection, chars)
-        }) { Text(if (state.setupBusy) "Checking…" else "Connect") }
+        if (state.alias != null) Text(state.address.trimEnd('/'))
+        Text("On your Mac, open Settings → Phone access and choose Add device.")
+        Button(enabled = !state.setupBusy, onClick = {
+            scanner.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                .setPrompt("Scan the pairing code shown on your Mac").setBeepEnabled(false))
+        }) { Text(if (state.setupBusy) "Pairing…" else if (state.alias == null) "Scan pairing code" else "Scan a new pairing code") }
         state.settingsError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         if (state.alias != null) TextButton(enabled = !state.setupBusy, onClick = { remove = true }) { Text("Remove certificate") }
         if (remove) AlertDialog(onDismissRequest = { remove = false }, title = { Text("Remove this certificate?") },
-            text = { Text("You’ll need a device certificate to reconnect.") },
+            text = { Text("Scan a new pairing code to reconnect.") },
             confirmButton = { TextButton(onClick = { remove = false; state.removeKey() }) { Text("Remove") } },
             dismissButton = { TextButton(onClick = { remove = false }) { Text("Cancel") } })
         Text("App ${BuildConfig.VERSION_NAME}")

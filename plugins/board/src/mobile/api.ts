@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { createRequire } from 'node:module'
 import { realpathSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
+import { isIP } from 'node:net'
 import type { Duplex } from 'node:stream'
 
 export type Computer = 'ubuntu' | 'mac'
@@ -81,8 +82,8 @@ function json(response: ServerResponse, status: number, value: unknown) {
   response.end(JSON.stringify(value))
 }
 
-async function readBody(request: IncomingMessage): Promise<Record<string, unknown>> {
-  if (Number(request.headers['content-length']) > bodyLimit) { request.resume(); throw new MobileError(413, 'Request is too large.') }
+async function readBody(request: IncomingMessage, limit = bodyLimit): Promise<Record<string, unknown>> {
+  if (Number(request.headers['content-length']) > limit) { request.resume(); throw new MobileError(413, 'Request is too large.') }
   if (request.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
     if (!request.headers['content-length'] && !request.headers['transfer-encoding']) return {}
     throw new MobileError(415, 'Use application/json.')
@@ -92,7 +93,7 @@ async function readBody(request: IncomingMessage): Promise<Record<string, unknow
   for await (const raw of request.iterator({ destroyOnReturn: false })) {
     const chunk = Buffer.from(raw)
     size += chunk.length
-    if (size > bodyLimit) { request.resume(); throw new MobileError(413, 'Request is too large.') }
+    if (size > limit) { request.resume(); throw new MobileError(413, 'Request is too large.') }
     chunks.push(chunk)
   }
   try {
@@ -204,6 +205,30 @@ export function startMobile(config: MobileConfig, data: MobileData) {
   }, 2000)
   poll.unref()
 
+  const pairAttempts = new Map<string, { count: number; until: number }>()
+  const pairingHandler = Symbol.for('symphonai.mobile.pair')
+  type Pair = (body: Record<string, unknown>) => Promise<{ certificate: string; chain: string[]; address: string } | undefined>
+  const pairingAllowed = (request: IncomingMessage) => {
+    const source = request.headers['x-symphonai-pair-source']
+    if (!matches(request.headers['x-symphonai-proxy'], config.secret) || typeof source !== 'string' || !isIP(source)) return false
+    const now = Date.now()
+    const prior = pairAttempts.get(source)
+    if (prior && prior.until > now) return ++prior.count <= 10
+    for (const [ip, attempt] of pairAttempts) if (attempt.until <= now) pairAttempts.delete(ip)
+    if (pairAttempts.size >= 4096) return false
+    pairAttempts.set(source, { count: 1, until: now + 60_000 })
+    return true
+  }
+  const computers = () => config.computer === 'mac'
+    ? [{ id: 'mac', title: 'This Mac', state: 'connected' }]
+    : [{ id: 'ubuntu', title: 'Ubuntu', state: 'connected' }, { id: 'mac', title: 'This Mac', state: macOnline ? 'connected' : 'offline' }]
+  const checkMac = async () => {
+    macOnline = await forward(new URL('http://localhost/v1/info')).then(async result => {
+      await result.body?.cancel()
+      return result.ok
+    }, () => false)
+  }
+
   const server = createServer({ requestTimeout: 20_000, headersTimeout: 10_000 }, (request, response) => {
     const abort = new AbortController()
     response.once('close', () => abort.abort())
@@ -223,15 +248,23 @@ export function startMobile(config: MobileConfig, data: MobileData) {
         syncRelay()
         return
       }
+      if (config.computer === 'ubuntu' && request.method === 'POST' && url.pathname === '/v1/pair') {
+        const pair = (globalThis as Record<symbol, Pair | undefined>)[pairingHandler]
+        if (pair && pairingAllowed(request)) {
+          const body = await readBody(request, 8192).catch(() => ({}))
+          const result = await pair(body).catch(() => undefined)
+          if (result) {
+            await checkMac()
+            return json(response, 200, { ...result, computers: computers() })
+          }
+        }
+        return json(response, 403, { error: 'Pairing refused.' })
+      }
       const name = await device(request)
       if (!name) return json(response, 401, { error: 'Unauthorized.' })
       if (request.method === 'GET' && url.pathname === '/v1/info') {
-        if (config.computer === 'ubuntu') {
-          macOnline = await forward(url).then(async result => { await result.body?.cancel(); return result.ok }, () => false)
-        }
-        return json(response, 200, { apiVersion: 1, serverVersion: config.version, computers: config.computer === 'mac'
-          ? [{ id: 'mac', title: 'This Mac', state: 'connected' }]
-          : [{ id: 'ubuntu', title: 'Ubuntu', state: 'connected' }, { id: 'mac', title: 'This Mac', state: macOnline ? 'connected' : 'offline' }] })
+        if (config.computer === 'ubuntu') await checkMac()
+        return json(response, 200, { apiVersion: 1, serverVersion: config.version, computers: computers() })
       }
       const route = /^\/v1\/computers\/(mac|ubuntu)\/(.+)$/.exec(url.pathname)
       if (!route) throw new MobileError(404, 'Route not found.')

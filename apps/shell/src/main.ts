@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -38,6 +39,37 @@ function phoneURL(raw: unknown) {
   if (url?.protocol !== 'https:' || !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.duckdns\.org$/.test(url.hostname) ||
       !url.port || Number(url.port) < 1024 || url.username || url.password || url.pathname !== '/') throw new Error('Invalid phone address.')
   return url
+}
+
+function pairingQR(address: URL, code: string) {
+  const link = `symphonai://pair?u=${address.origin}&c=${code}`
+  // Pass the link on stdin so the code is absent from process arguments.
+  const script = `
+ObjC.import('Foundation')
+ObjC.import('AppKit')
+ObjC.import('CoreImage')
+const input = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile
+const filter = $.CIFilter.filterWithName('CIQRCodeGenerator')
+filter.setValueForKey(input, 'inputMessage')
+filter.setValueForKey($('M'), 'inputCorrectionLevel')
+const code = filter.outputImage
+const rect = code.extent
+const image = $.NSImage.alloc.initWithSize(rect.size)
+image.lockFocus
+code.drawAtPointFromRectOperationFraction(rect.origin, rect, $.NSCompositingOperationCopy, 1)
+const bitmap = $.NSBitmapImageRep.alloc.initWithFocusedViewRect(rect)
+image.unlockFocus
+ObjC.unwrap(bitmap.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $.NSDictionary.dictionary).base64EncodedStringWithOptions(0))
+`
+  return new Promise<string>((resolve, reject) => {
+    const child = execFile('/usr/bin/osascript', ['-l', 'JavaScript', '-e', script], { timeout: 5000 }, (error, stdout) => {
+      const png = stdout.trim()
+      if (error || !/^iVBORw0KGgo[A-Za-z0-9+/]+={0,2}$/.test(png)) reject(new Error('Could not draw the pairing code.'))
+      else resolve(png)
+    })
+    child.stdin?.on('error', () => {})
+    child.stdin?.end(link)
+  })
 }
 
 type Machine = {
@@ -459,22 +491,13 @@ async function run() {
       return copyCredentials(host.id, plan, overwrite)
     }
     if (action === 'reconnect') { source.remote.disconnect(); return }
-    if (action === 'save') {
-      if (typeof data !== 'string' || data.length > 65_536) throw new Error('Invalid device certificate.')
-      let bundle: { name?: unknown; p12?: unknown }
-      try { bundle = JSON.parse(data) ?? {} }
-      catch { throw new Error('Invalid device certificate.') }
-      const { name, p12 } = bundle
-      if (typeof name !== 'string' || !name.trim() || name.length > 80 ||
-          typeof p12 !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(p12)) throw new Error('Invalid device certificate.')
-      const contents = Buffer.from(p12, 'base64')
-      if (contents[0] !== 0x30 || contents.toString('base64') !== p12) throw new Error('Invalid device certificate.')
-      const fileName = name.trim().replace(/[<>:"/\\|?*\p{Cc}]/gu, '-')
-      const result = await dialog.showSaveDialog(window, {
-        defaultPath: `SymphonAI-${fileName}.p12`, filters: [{ name: 'PKCS #12 (.p12)', extensions: ['p12'] }],
-      })
-      if (result.filePath && !result.canceled) { await writeFile(result.filePath, contents, { mode: 0o600 }); return true }
-      return false
+    if (action === 'pairing-qr') {
+      if (typeof data !== 'string' || data.length > 256) throw new Error('Invalid pairing request.')
+      const [address, code, ...extra] = data.split(' ')
+      if (!code || !/^[A-Za-z0-9_-]{22}$/.test(code) || extra.length) throw new Error('Invalid pairing request.')
+      const url = phoneURL(address)
+      if (url.search || url.hash) throw new Error('Invalid pairing address.')
+      return pairingQR(url, code)
     }
     const url = phoneURL(data)
     if (action === 'check' && !url.search && !url.hash) {

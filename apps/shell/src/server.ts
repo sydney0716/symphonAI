@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'node:child_process'
-import { randomBytes, randomUUID, X509Certificate } from 'node:crypto'
+import { createHash, createPublicKey, randomBytes, randomUUID, timingSafeEqual, X509Certificate } from 'node:crypto'
 import { chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { request as httpRequest } from 'node:http'
@@ -59,10 +59,10 @@ async function configured() {
   return saved === undefined ? undefined : phoneConfig(JSON.parse(saved))
 }
 
-async function tool(command: string, args: string[], input?: string, extraEnv?: NodeJS.ProcessEnv) {
+async function tool(command: string, args: string[], input?: string, extraEnv?: NodeJS.ProcessEnv, includeStderr = false) {
   return new Promise<string>((resolve, reject) => {
     const child = execFile(command, args, { env: { ...process.env, ...extraEnv }, timeout: 130_000 },
-      (error, stdout) => error ? reject(new Error(command.split('/').at(-1) + ' failed.')) : resolve(stdout))
+      (error, stdout, stderr) => error ? reject(new Error(command.split('/').at(-1) + ' failed.')) : resolve(includeStderr ? stdout + stderr : stdout))
     child.stdin?.on('error', () => {})
     child.stdin?.end(input)
   })
@@ -120,60 +120,99 @@ async function prepareCA() {
   } finally { await rm(staging, { recursive: true, force: true }) }
 }
 
-async function issueDevice(name: string) {
-  await prepareCA()
+async function issueDevice(name: string, csr: string, valid: () => boolean) {
+  const verification = await tool('/usr/bin/openssl', ['req', '-verify', '-pubkey', '-noout'], csr, { LC_ALL: 'C' }, true)
+  const pem = verification.match(/-----BEGIN PUBLIC KEY-----[\s\S]+?-----END PUBLIC KEY-----/)
+  if (!pem || !verification.split(/\r?\n/).includes('Certificate request self-signature verify OK')) return
+  const key = createPublicKey(pem[0])
+  if (key.asymmetricKeyType !== 'ec' || key.asymmetricKeyDetails?.namedCurve !== 'prime256v1' || !valid()) return
   const id = randomUUID()
-  const passphrase = randomBytes(18).toString('base64url')
   const directory = await mkdtemp(join(ca, '.issue-'))
-  const key = join(directory, 'key')
-  const csr = join(directory, 'request')
-  const cert = join(directory, 'leaf')
-  const p12 = join(directory, 'device.p12')
-  const extensions = join(directory, 'extensions')
+  const configuration = join(directory, 'openssl.cnf')
+  const subject = name.replace(/[\\/+]/g, character => '\\' + character)
   try {
-    await openssl(['req', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-subj', '/CN=' + id, '-keyout', key, '-out', csr])
-    await publish(extensions, 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=clientAuth\n')
-    await openssl(['x509', '-req', '-days', '365', '-in', csr, '-CA', join(ca, 'ca.pem'), '-CAkey', join(ca, 'ca.key'),
-      '-set_serial', '0x' + id.replaceAll('-', ''), '-extfile', extensions, '-out', cert])
-    await openssl(['pkcs12', '-export', '-inkey', key, '-in', cert, '-certfile', join(ca, 'ca.pem'), '-name', name,
-      '-keypbe', 'AES-256-CBC', '-certpbe', 'AES-256-CBC', '-macalg', 'sha256',
-      '-passout', 'stdin', '-out', p12], passphrase + '\n')
-    const payload = await readFile(p12)
-    const expires = new X509Certificate(await readFile(cert)).validToDate.toISOString()
-    await rename(cert, join(trustedLeaves, id + '.pem'))
-    await publish(join(leaves, id + '.json'), JSON.stringify({ id, name, expires }))
-    return { id, p12: payload.toString('base64'), passphrase }
+    await Promise.all([
+      publish(join(directory, 'request.pem'), csr),
+      publish(join(directory, 'index'), ''),
+      publish(join(directory, 'serial'), id.replaceAll('-', '').toUpperCase() + '\n'),
+      publish(configuration, `[ca]
+default_ca = device
+[device]
+database = $ENV::SYMPHONAI_CA_STAGE/index
+serial = $ENV::SYMPHONAI_CA_STAGE/serial
+new_certs_dir = $ENV::SYMPHONAI_CA_STAGE
+default_md = sha256
+default_days = 365
+policy = name
+copy_extensions = none
+x509_extensions = leaf
+[name]
+commonName = supplied
+[leaf]
+basicConstraints = critical, CA:FALSE
+keyUsage = critical, digitalSignature
+extendedKeyUsage = clientAuth
+`),
+    ])
+    const certificate = await tool('/usr/bin/openssl', ['ca', '-batch', '-notext', '-utf8', '-in', join(directory, 'request.pem'), '-subj', '/CN=' + subject,
+      '-cert', join(ca, 'ca.pem'), '-keyfile', join(ca, 'ca.key'), '-config', configuration], undefined, { SYMPHONAI_CA_STAGE: directory })
+    const expires = new X509Certificate(certificate).validToDate.toISOString()
+    const chain = [await readFile(join(ca, 'ca.pem'), 'utf8')]
+    try {
+      await publish(join(trustedLeaves, id + '.pem'), certificate)
+      await publish(join(leaves, id + '.json'), JSON.stringify({ id, name, expires }))
+    } catch (error) {
+      await forgetDevice(id)
+      throw error
+    }
+    return { id, certificate, chain }
   } finally { await rm(directory, { recursive: true, force: true }) }
 }
 
-function caddySite(authority: string, targetPort: number, origin: string, preview = false) {
+async function forgetDevice(id: string) {
+  await rm(join(trustedLeaves, id + '.pem'), { force: true })
+  await rm(join(leaves, id + '.json'), { force: true })
+}
+
+function caddySite(authority: string, targetPort: number, origin: string, preview = false, pairing = false) {
   const issuer = testIssuer ? 'issuer internal' : `issuer acme {
       dir https://acme-v02.api.letsencrypt.org/directory
       dns duckdns {env.DUCKDNS_API_TOKEN} {
         override_domain ${origin}
       }
     }`
+  const proxy = (matcher = '') => `reverse_proxy ${matcher}127.0.0.1:${targetPort} {
+    ${preview ? '' : `header_up X-SymphonAI-Proxy {$SYMPHONAI_PROXY_SECRET}
+    header_up X-SymphonAI-Device {http.request.tls.client.fingerprint}
+    header_up -X-SymphonAI-Relay-Control
+    header_up ${pairing ? 'X-SymphonAI-Pair-Source {remote_host}' : '-X-SymphonAI-Pair-Source'}`}
+  }`
   return `https://${authority} {
   ${testIssuer ? 'bind 127.0.0.1' : ''}
   tls {
     ${issuer}
     client_auth {
-      mode require_and_verify
+      mode ${pairing ? 'verify_if_given' : 'require_and_verify'}
       trust_pool file ${JSON.stringify(join(ca, 'ca.pem'))}
       verifier leaf {
         folder ${JSON.stringify(trustedLeaves)}
       }
     }
   }
-  reverse_proxy 127.0.0.1:${targetPort} {
-    ${preview ? '' : `header_up X-SymphonAI-Proxy {$SYMPHONAI_PROXY_SECRET}
-    header_up X-SymphonAI-Device {http.request.tls.client.fingerprint}
-    header_up -X-SymphonAI-Relay-Control`}
+  ${pairing ? `@pair {
+    method POST
+    expression {http.request.uri} == "/v1/pair"
   }
+  @authenticated expression {tls_client_certificate_der_base64} != ""
+  route {
+    ${proxy('@pair ')}
+    ${proxy('@authenticated ')}
+    abort
+  }` : proxy()}
 }`
 }
 
-function renderCaddy(phone: Phone, port: number, previews: number[]) {
+function renderCaddy(phone: Phone, port: number, previews: number[], pairing = false) {
   return `{
   admin ${JSON.stringify('unix/' + admin + '|0600')}
   auto_https disable_redirects
@@ -183,7 +222,7 @@ function renderCaddy(phone: Phone, port: number, previews: number[]) {
     strict_sni_host on
   }
 }
-${caddySite(phone.domain + ':' + phone.externalPort, port, phone.domain)}
+${caddySite(phone.domain + ':' + phone.externalPort, port, phone.domain, false, pairing)}
 ${previews.map(target => caddySite(target + '.' + phone.domain + ':' + phone.externalPort, target, phone.domain, true)).join('\n')}
 `
 }
@@ -243,8 +282,10 @@ export function syncPhonePreviews(ports: number[]) {
     }
     const sites = [...readyPorts]
     if (issuing !== undefined) sites.push(issuing)
-    const config = renderCaddy(next, apiPort, sites)
     const previous = await optional(caddyFile)
+    // A new Caddy process writes a closed configuration before it listens.
+    if (pairing && !previous?.includes('mode verify_if_given')) clearPairing()
+    const config = renderCaddy(next, apiPort, sites, !!pairing)
     if (config !== previous) {
       await publish(caddyFile, config)
       try { await systemctl('reload', 'symphonai-caddy.service') }
@@ -352,12 +393,82 @@ async function phoneStatus() {
       certificate ||= 'Waiting for Caddy to obtain a certificate.'
     }
   }
-  return { ...phone, lan, enabled: !!phone, certificate, devices: await devices() }
+  return { ...phone, lan, enabled: !!phone, certificate, pairingId: pairing?.id, devices: await devices() }
 }
 
+type Pairing = { id: string; name: string; digest: Buffer; expires: number; wrong: number; timer: NodeJS.Timeout }
+let pairing: Pairing | undefined
 let pendingPhone = Promise.resolve<unknown>(undefined)
+function serializePhone<T>(operation: () => Promise<T>) {
+  const action = pendingPhone.catch(() => {}).then(operation)
+  pendingPhone = action.then(() => {}, () => {})
+  return action
+}
+
+function clearPairing() {
+  if (pairing) clearTimeout(pairing.timer)
+  pairing = undefined
+}
+
+async function applyPairingMode(phone: Phone, open: boolean) {
+  await publish(caddyFile, renderCaddy(phone, await mobilePort(), [...publishedPorts], open))
+  try { await systemctl('reload', 'symphonai-caddy.service') }
+  catch (error) {
+    if (open) throw error
+    // A failed reload must not leave the public listener in pairing mode.
+    try { await systemctl('restart', 'symphonai-caddy.service') }
+    catch {
+      await systemctl('stop', 'symphonai-caddy.service')
+      throw error
+    }
+  }
+}
+
+async function closePairing(phone: Phone) {
+  clearPairing()
+  await applyPairingMode(phone, false)
+}
+
+const pairingHandler = Symbol.for('symphonai.mobile.pair')
+const pairingDigest = (code: string) => createHash('sha256').update(code).digest()
+type PairInput = { code?: unknown; csr?: unknown }
+
+function finishPairing({ code, csr }: PairInput) {
+  return serializePhone(async () => {
+    const active = pairing
+    if (!active) return
+    const phone = await configured()
+    if (!phone) { clearPairing(); return }
+    if (Date.now() >= active.expires) { await closePairing(phone); return }
+    if (typeof code !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(code) || !timingSafeEqual(pairingDigest(code), active.digest)) {
+      if (++active.wrong >= 5) await closePairing(phone)
+      return
+    }
+    if (typeof csr !== 'string' || Buffer.byteLength(csr) > 4096 ||
+        !/^-----BEGIN CERTIFICATE REQUEST-----\r?\n[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE REQUEST-----\s*$/.test(csr)) return
+    let consumed = false
+    try {
+      const device = await issueDevice(active.name, csr, () => {
+        if (Date.now() >= active.expires) return false
+        clearPairing()
+        consumed = true
+        return true
+      })
+      if (!device) return
+      try { await applyPairingMode(phone, false) }
+      catch (error) {
+        await forgetDevice(device.id)
+        throw error
+      }
+      return { certificate: device.certificate, chain: device.chain, address: `https://${phone.domain}:${phone.externalPort}` }
+    } catch {
+      if (consumed || Date.now() >= active.expires) await closePairing(phone)
+    }
+  })
+}
+
 export function phoneRequest(method: string, value?: Record<string, unknown>) {
-  const action = pendingPhone.catch(() => {}).then(async () => {
+  return serializePhone(async () => {
     if (method === 'GET') return phoneStatus()
     const port = Number(await readFile(join(state, 'server-port'), 'utf8'))
     if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('Invalid Harness port.')
@@ -368,6 +479,7 @@ export function phoneRequest(method: string, value?: Record<string, unknown>) {
       const token = value.token || previousToken
       if (typeof token !== 'string' || !/^[0-9a-fA-F-]{32,64}$/.test(token.trim())) throw new Error('Enter a valid DuckDNS token.')
       if (phone.externalPort === port || phone.externalPort === await mobilePort()) throw new Error('Choose a port different from the Harness port.')
+      if (pairing && previous) await closePairing(previous)
       await publish(tokenFile, token.trim())
       await publish(phoneFile, JSON.stringify(phone))
       try { await reconcilePhone(phone) }
@@ -386,6 +498,7 @@ export function phoneRequest(method: string, value?: Record<string, unknown>) {
     }
     if (!previous) throw new Error('Enable phone access first.')
     if (value?.action === 'disable') {
+      if (pairing) await closePairing(previous)
       await systemctl('disable', '--now', 'symphonai-caddy.service', 'symphonai-duckdns.timer')
       await systemctl('stop', 'symphonai-duckdns.service').catch(() => {})
       for (const file of [phoneFile, tokenFile, curlConfig]) await rm(file, { force: true })
@@ -393,27 +506,36 @@ export function phoneRequest(method: string, value?: Record<string, unknown>) {
     }
     if (value?.action === 'add') {
       const name = typeof value.name === 'string' ? value.name.trim() : ''
-      if (!name || name.length > 80 || /[\x00-\x1f]/.test(name)) throw new Error('Enter a device name.')
-      const device = await issueDevice(name)
-      try { await systemctl('reload', 'symphonai-caddy.service') }
-      catch (error) {
-        await rm(join(trustedLeaves, device.id + '.pem'), { force: true })
-        await rm(join(leaves, device.id + '.json'), { force: true })
-        throw error
-      }
-      return { p12: device.p12, passphrase: device.passphrase }
+      if (!name || [...name].length > 64 || /\p{Cc}/u.test(name)) throw new Error('Enter a device name.')
+      if (pairing) throw new Error('Cancel the current pairing code first.')
+      const id = randomUUID()
+      const code = randomBytes(16).toString('base64url')
+      const expires = Date.now() + 5 * 60_000
+      const timer = setTimeout(() => {
+        void serializePhone(async () => {
+          if (pairing?.id === id) await closePairing(previous)
+        }).catch(() => {})
+      }, expires - Date.now()).unref()
+      pairing = { id, name, digest: pairingDigest(code), expires, wrong: 0, timer }
+      // Both the Board plugin and this route run in the Ubuntu Harness process.
+      Object.assign(globalThis, { [pairingHandler]: finishPairing })
+      try { await applyPairingMode(previous, true) }
+      catch (error) { await closePairing(previous); throw error }
+      return { id, code, expires, address: `https://${previous.domain}:${previous.externalPort}` }
+    }
+    if (value?.action === 'cancel') {
+      if (pairing?.id === value.id) await closePairing(previous)
+      return {}
     }
     if (value?.action === 'remove' && typeof value.id === 'string' && /^[a-f0-9-]{36}$/.test(value.id)) {
-      await rm(join(trustedLeaves, value.id + '.pem'), { force: true })
-      await rm(join(leaves, value.id + '.json'), { force: true })
+      await forgetDevice(value.id)
+      clearPairing()
       // Restart drops existing connections and session tickets as well as the removed leaf.
       await systemctl('restart', 'symphonai-caddy.service')
       return {}
     }
     throw new Error('Invalid phone access action.')
   })
-  pendingPhone = action
-  return action
 }
 
 
@@ -564,6 +686,12 @@ async function publish(file: string, content: string) {
   } finally { await rm(temporary, { force: true }) }
 }
 
+async function closeAbandonedPairing() {
+  if (!(await optional(caddyFile))?.includes('mode verify_if_given')) return
+  const phone = await configured()
+  if (phone) await applyPairingMode(phone, false)
+}
+
 async function run() {
   process.env.SYMPHONAI_UBUNTU_SERVER = '1'
   await mkdir(state, { recursive: true, mode: 0o700 })
@@ -588,6 +716,7 @@ async function run() {
   if (await optional(mobileSecretFile) === undefined) await publish(mobileSecretFile, randomBytes(32).toString('hex') + '\n')
   const secret = await proxySecret()
   if (!/^[a-f0-9]{64}$/.test(secret)) throw new Error('The mobile proxy secret is invalid.')
+  await closeAbandonedPairing()
   process.env.SYMPHONAI_MOBILE = JSON.stringify({ computer: 'ubuntu', port: apiPort, version, secretFile: mobileSecretFile, deviceRoot: ca, phoneFile })
   const runner = new HostRunner({
     home, userHome: homedir(), bin, node: join(resources, 'node'), cli: join(bin, 'dsh'),
@@ -608,6 +737,7 @@ async function run() {
     if (!stopping) throw new Error('Harness stopped unexpectedly.')
   } finally {
     await runner.dispose()
+    await closeAbandonedPairing().catch(() => console.error('Could not close the phone pairing listener.'))
     await rm(metadata, { force: true })
   }
 }

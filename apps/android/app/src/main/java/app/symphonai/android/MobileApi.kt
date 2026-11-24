@@ -1,13 +1,7 @@
 package app.symphonai.android
 
-import android.content.Context
-import android.net.Uri
-import android.security.keystore.KeyProperties
-import android.security.keystore.KeyProtection
-import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.security.KeyStore
-import java.security.MessageDigest
 import java.security.Principal
 import java.security.PrivateKey
 import java.security.cert.X509Certificate
@@ -62,75 +56,13 @@ internal val wire = Json { ignoreUnknownKeys = true; explicitNulls = false }
 internal fun serverUrl(value: String): HttpUrl {
     val url = value.trim().toHttpUrlOrNull() ?: throw ApiError(400, "Enter the HTTPS server address.")
     if (!url.isHttps || url.username.isNotEmpty() || url.password.isNotEmpty() || url.encodedPath != "/" ||
-        url.query != null || url.fragment != null || !Regex("[a-z0-9][a-z0-9-]{0,62}\\.duckdns\\.org").matches(url.host)) {
+        url.query != null || url.fragment != null || url.port < 1024 || !Regex("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.duckdns\\.org").matches(url.host)) {
         throw ApiError(400, "Enter the HTTPS DuckDNS address shown on your Mac.")
     }
     return url
 }
 
 internal data class KeyMaterial(val key: PrivateKey, val chain: Array<X509Certificate>)
-
-internal class DeviceKeys(private val context: Context) {
-    private fun androidStore() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-
-    fun import(url: HttpUrl, uri: Uri, password: CharArray): String {
-        val source = context.contentResolver.openInputStream(uri) ?: throw CertificateError("The selected file could not be opened.")
-        var collected = ByteArray(0)
-        val staging = ByteArray(1024 * 1024 + 1)
-        try {
-            val count = source.use { stream ->
-                var offset = 0
-                while (offset < staging.size) {
-                    val read = stream.read(staging, offset, staging.size - offset)
-                    if (read < 0) break
-                    offset += read
-                }
-                offset
-            }
-            if (count == 0 || count == staging.size) throw CertificateError("Choose a valid PKCS #12 file under 1 MB.")
-            collected = staging.copyOf(count)
-            val archive = KeyStore.getInstance("PKCS12")
-            try { ByteArrayInputStream(collected).use { archive.load(it, password) } }
-            catch (_: IOException) { throw CertificateError("The passphrase is incorrect or the certificate file is damaged.") }
-            val entry = archive.aliases().toList().filter(archive::isKeyEntry).singleOrNull()
-                ?: throw CertificateError("The file must contain exactly one device key.")
-            val key = archive.getKey(entry, password) as? PrivateKey ?: throw CertificateError("The device key is missing.")
-            val chain = archive.getCertificateChain(entry) ?: throw CertificateError("The device certificate is missing.")
-            val store = androidStore()
-            // Conscrypt can pass a precomputed TLS handshake digest to the key provider.
-            val protection = KeyProtection.Builder(KeyProperties.PURPOSE_SIGN)
-                .setDigests(KeyProperties.DIGEST_NONE, KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_SHA384, KeyProperties.DIGEST_SHA512)
-            when (key.algorithm.uppercase()) {
-                "RSA" -> protection.setSignaturePaddings(KeyProperties.SIGNATURE_PADDING_RSA_PKCS1, KeyProperties.SIGNATURE_PADDING_RSA_PSS)
-                "EC" -> Unit
-                else -> throw CertificateError("This device key type is not supported.")
-            }
-            val origin = "${url.host}:${url.port}"
-            val alias = "symphonai.${MessageDigest.getInstance("SHA-256").digest(origin.toByteArray()).take(12).joinToString("") { "%02x".format(it) }}.${UUID.randomUUID()}"
-            try { store.setEntry(alias, KeyStore.PrivateKeyEntry(key, chain), protection.build()) }
-            catch (_: Exception) { throw CertificateError("Android could not import the device key into the Keystore.") }
-            if (material(alias).key.encoded != null) {
-                store.deleteEntry(alias)
-                throw CertificateError("Android did not return a protected device key.")
-            }
-            return alias
-        } finally {
-            staging.fill(0)
-            collected.fill(0)
-            password.fill('\u0000')
-        }
-    }
-
-    fun material(alias: String): KeyMaterial {
-        val store = androidStore()
-        val key = store.getKey(alias, null) as? PrivateKey ?: throw CertificateError("Choose your device certificate again.")
-        val chain = store.getCertificateChain(alias)?.map { it as X509Certificate }?.toTypedArray()
-            ?: throw CertificateError("Choose your device certificate again.")
-        return KeyMaterial(key, chain)
-    }
-
-    fun remove(alias: String?) { if (alias != null) androidStore().deleteEntry(alias) }
-}
 
 private fun keyManager(material: KeyMaterial) = object : X509KeyManager {
     private val alias = "device"
@@ -172,24 +104,12 @@ internal class MobileApi(private val base: HttpUrl, material: KeyMaterial) {
 
     private suspend fun exchange(path: List<String>, query: Map<String, String?> = emptyMap(), post: String? = null): String {
         val request = Request.Builder().url(url(path, query)).apply { if (post != null) post(post.toRequestBody(jsonType)) }.build()
-        return suspendCancellableCoroutine { continuation ->
-            val call = http.newCall(request)
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(object : Callback {
-                override fun onFailure(call: Call, e: IOException) { if (continuation.isActive) continuation.resumeWithException(e) }
-                override fun onResponse(call: Call, response: Response) {
-                    try {
-                        val result = response.use {
-                            if (it.code == 401) throw ApiError(401, "TLS refused this device. It may have been removed on the Mac.")
-                            if (path == listOf("info") && it.code in listOf(302, 404, 405)) throw ApiError(it.code, "Update SymphonAI on the server.")
-                            val content = it.body?.string().orEmpty()
-                            if (!it.isSuccessful) throw ApiError(it.code, wire.decodeFromStringOrNull<ErrorBody>(content)?.error ?: "Request failed (${it.code}).")
-                            content
-                        }
-                        if (continuation.isActive) continuation.resume(result)
-                    } catch (error: Exception) { if (continuation.isActive) continuation.resumeWithException(error) }
-                }
-            })
+        return http.newCall(request).readResponse {
+            if (it.code == 401) throw ApiError(401, "TLS refused this device. It may have been removed on the Mac.")
+            if (path == listOf("info") && it.code in listOf(302, 404, 405)) throw ApiError(it.code, "Update SymphonAI on the server.")
+            val content = it.body?.string().orEmpty()
+            if (!it.isSuccessful) throw ApiError(it.code, wire.decodeFromStringOrNull<ErrorBody>(content)?.error ?: "Request failed (${it.code}).")
+            content
         }
     }
 
@@ -220,3 +140,21 @@ internal class MobileApi(private val base: HttpUrl, material: KeyMaterial) {
 }
 
 internal inline fun <reified T> Json.decodeFromStringOrNull(value: String): T? = runCatching { decodeFromString<T>(value) }.getOrNull()
+
+
+internal suspend fun <T> Call.readResponse(read: (Response) -> T): T = suspendCancellableCoroutine { continuation ->
+    continuation.invokeOnCancellation { cancel() }
+    enqueue(object : Callback {
+        override fun onFailure(call: Call, e: IOException) {
+            if (continuation.isActive) continuation.resumeWithException(e)
+        }
+        override fun onResponse(call: Call, response: Response) {
+            try {
+                val result = response.use(read)
+                if (continuation.isActive) continuation.resume(result)
+            } catch (error: Exception) {
+                if (continuation.isActive) continuation.resumeWithException(error)
+            }
+        }
+    })
+}

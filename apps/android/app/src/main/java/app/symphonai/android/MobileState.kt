@@ -1,7 +1,6 @@
 package app.symphonai.android
 
 import android.content.Context
-import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -27,7 +26,7 @@ internal enum class Connection { CONNECTED, RECONNECTING, OFFLINE }
 
 internal class MobileState(context: Context, private val scope: CoroutineScope) {
     private val prefs = context.getSharedPreferences("symphonai", Context.MODE_PRIVATE)
-    internal val keys = DeviceKeys(context)
+    internal val keys = DeviceKeys()
     var address by mutableStateOf(prefs.getString("server", "").orEmpty()); private set
     var alias by mutableStateOf(prefs.getString("key", null)); private set
     var computerInfo by mutableStateOf<Info?>(null); private set
@@ -50,7 +49,6 @@ internal class MobileState(context: Context, private val scope: CoroutineScope) 
     var settingsError by mutableStateOf<String?>(null); private set
     var setupBusy by mutableStateOf(false); private set
     var actionBusy by mutableStateOf(false); private set
-    var reminder by mutableStateOf(false); private set
     var draft by mutableStateOf(route?.let { prefs.getString(draftKey(it), "") }.orEmpty()); private set
 
     private var client: MobileApi? = null
@@ -73,7 +71,6 @@ internal class MobileState(context: Context, private val scope: CoroutineScope) 
         collapsed[id] = next
         prefs.edit().putBoolean("collapsed:$id", next).apply()
     }
-    fun dismissReminder() { reminder = false }
     fun setForeground(next: Boolean) {
         active = next
         if (next) restart() else {
@@ -161,39 +158,47 @@ internal class MobileState(context: Context, private val scope: CoroutineScope) 
         }
     }
 
-    fun setup(newAddress: String, uri: Uri?, password: CharArray) {
-        if (setupBusy) { password.fill('\u0000'); return }
+    fun invalidPairingLink() { settingsError = "Scan a SymphonAI pairing code from your Mac." }
+
+    fun pair(link: PairingLink) {
+        if (setupBusy) return
         setupBusy = true
         settingsError = null
         val previousAlias = alias
         setupJob = scope.launch {
-            var imported: String? = null
+            val candidate = keys.newAlias()
+            var installed = false
+            var next: MobileApi? = null
             try {
-                val url = serverUrl(newAddress)
-                val storedAlias = if (uri == null) previousAlias?.takeIf { url == serverUrl(address) }
-                    ?: throw CertificateError("Choose the server’s device certificate.")
-                else withContext(Dispatchers.IO) { keys.import(url, uri, password).also { imported = it } }
-                val next = withContext(Dispatchers.IO) { MobileApi(url, keys.material(storedAlias)) }
-                val info = next.info()
-                val changing = address != url.toString()
+                val csr = withContext(Dispatchers.IO) { keys.createRequest(candidate) }
+                val issued = requestPairing(link, csr)
+                val replacement = withContext(Dispatchers.IO) {
+                    keys.install(candidate, issued)
+                    MobileApi(link.address, keys.material(candidate))
+                }.also { next = it }
+                val info = replacement.info()
+                val newAddress = link.address.toString()
                 disconnect()
-                if (changing) resetServerData()
-                client = next
-                address = url.toString()
-                alias = storedAlias
+                if (address != newAddress) resetServerData()
+                client = replacement
+                address = newAddress
+                alias = candidate
                 computerInfo = info
-                prefs.edit().putString("server", address).putString("key", storedAlias).apply()
-                imported = null
-                if (previousAlias != null && previousAlias != storedAlias) clearPreviewCredentials()
-                if (previousAlias != storedAlias) withContext(NonCancellable + Dispatchers.IO) { keys.remove(previousAlias) }
-                reminder = uri != null
+                prefs.edit().putString("server", address).putString("key", candidate).apply()
+                installed = true
+                if (previousAlias != null) {
+                    clearPreviewCredentials()
+                    withContext(NonCancellable + Dispatchers.IO) { keys.remove(previousAlias) }
+                }
             } catch (cancel: CancellationException) { throw cancel }
             catch (failure: Exception) { settingsError = failureText(failure) }
             finally {
-                password.fill('\u0000')
-                imported?.let { candidate -> withContext(NonCancellable + Dispatchers.IO) { keys.remove(candidate) } }
+                if (!installed) {
+                    next?.disconnect()
+                    withContext(NonCancellable + Dispatchers.IO) { keys.remove(candidate) }
+                }
                 setupBusy = false
-                if (settingsError == null) restart()
+                if (installed) restart()
             }
         }
     }

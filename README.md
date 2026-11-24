@@ -435,12 +435,14 @@ To undo the grant, remove the file for your Ubuntu version:
 
 In the Mac app, connect to Ubuntu and open **Settings → SymphonAI → Phone
 access**. Enter your DuckDNS name and token, then forward the external port
-shown in Settings to the same port on Ubuntu. Add a device and save its
-`SymphonAI-<device name>.p12` file. Copy this file to your phone (USB, Google
-Drive or Quick Share, never email). The SymphonAI Android app asks for it and
-the passphrase on first start. Delete the file from the phone afterwards. Use
-the public address shown in Settings. Caddy serves the versioned mobile API
-at that address. Your desktop connection stays on its private SSH tunnel.
+shown in Settings to the same port on Ubuntu. Enter a name under **Devices**
+and choose **Add device**. Open the Android app and tap **Scan pairing code**,
+or scan the QR with your phone’s camera. Confirm the DuckDNS address on the
+phone. The code works from anywhere the public address is reachable and
+expires after five minutes, five wrong attempts, or one successful pairing.
+Use **Cancel pairing** to close it early. While a code is open, Caddy accepts a
+connection without a client certificate only for the pairing request. Your
+desktop connection stays on its private SSH tunnel.
 Ubuntu relays requests for **This Mac** while the Mac app is connected. The
 phone shows **This Mac** as offline when that connection ends.
 
@@ -456,13 +458,12 @@ in `next.config.js`. No Next.js version is pinned by this repository.
 
 ### Android app
 
-The Kotlin and Material 3 app uses the versioned SymphonAI mobile API. Start
-with the phone address from the Mac’s phone settings, the device’s `.p12`
-file, and its passphrase. Android keeps the imported key in its Keystore.
-Delete the `.p12` from Downloads after setup. Use Settings in the Android app
-to check the app and server versions or replace the certificate. Existing
-phone-access settings and device certificates carry forward when the Mac
-app updates its Ubuntu server.
+The Kotlin and Material 3 app uses the versioned SymphonAI mobile API. When
+you pair, Android generates the private key in its Keystore and sends only
+a certificate request to Ubuntu. Use the Android app’s Settings to scan a
+new pairing code and replace its key or to check the app and server versions.
+Already enrolled phones continue to work with their existing certificate until
+it expires or you remove the device.
 
 Run `pnpm run android:setup` on an Apple Silicon or Intel Mac, or on x86-64
 Ubuntu. Setup downloads and verifies pinned Temurin 17 and Android
@@ -485,7 +486,8 @@ the APK to Downloads and open it, or use `adb install -r path/to/SymphonAI-0.1.0
 with a paired [wireless ADB connection](https://developer.android.com/tools/adb#wireless-android11-command-line).
 
 The app uses AndroidX Activity and Compose, OkHttp, Kotlin coroutines,
-kotlinx.serialization, and the Compose Multiplatform Markdown renderer.
+kotlinx.serialization, the Compose Multiplatform Markdown renderer, and
+ZXing Android Embedded for QR scanning.
 Each is distributed under Apache License 2.0. Versions and resolved
 transitive dependencies are pinned in `apps/android`.
 
