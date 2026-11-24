@@ -13,6 +13,7 @@
     "app": "(if node apps/shell/build/servers-fresh.mjs; then pnpm run pack:bundle && pnpm --filter @symphonai/shell run build; else pnpm run app:install --servers-only; fi) && pnpm --filter @symphonai/shell run start",
     "app:install": "node apps/shell/build/install.mjs",
     "harness:check": "node tools/harness-check.mjs",
+    "android:setup": "sh apps/android/setup-tools.sh",
     "android:build": "sh apps/android/build-release.sh"
   },
   "devDependencies": {

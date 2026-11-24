@@ -464,13 +464,18 @@ to check the app and server versions or replace the certificate. Existing
 phone-access settings and device certificates carry forward when the Mac
 app updates its Ubuntu server.
 
-To build on macOS or Ubuntu, install [Temurin JDK 17](https://adoptium.net/temurin/releases/?version=17)
-and the [Android SDK command-line tools](https://developer.android.com/studio#command-tools)
-in user-owned directories. Set `JAVA_HOME` and `ANDROID_HOME` to their install
-paths. Use `sdkmanager` to install `platforms;android-37.0`,
-`build-tools;36.0.0`, and `platform-tools`. Run `pnpm run android:build` for
-`dist/SymphonAI-<version>.apk`. Gradle 9.8.1 and AGP 9.2.0 build with Kotlin
-2.2.21. The app supports Android 10 and later and targets Android 17.
+Run `pnpm run android:setup` on an Apple Silicon or Intel Mac, or on x86-64
+Ubuntu. Setup downloads and verifies pinned Temurin 17 and Android
+command-line tools under `~/.symphonai-app/android-tools/`. It prints the
+Android SDK licence name before accepting it and installs platform-tools,
+Android platform 37.0, and build-tools 36.0.0.
+
+Run `pnpm run android:build` for `dist/SymphonAI-<version>.apk`. The build
+uses the managed tools automatically. An existing JDK 17 and SDK with those
+packages also work through `JAVA_HOME` and `ANDROID_HOME`. Gradle caches are
+stored in `~/.symphonai-app/android-tools/gradle`. Gradle 9.8.1 and AGP 9.2.0
+build with Kotlin 2.2.21. The app supports Android 10 and later and targets
+Android 17.
 
 The first build creates its release signing identity under
 `~/.symphonai-app/android-signing/`. Keep the keystore and its password file
