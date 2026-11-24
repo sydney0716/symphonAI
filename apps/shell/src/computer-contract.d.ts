@@ -41,6 +41,7 @@ export type ComputerAction =
 
 export interface ComputersBridge {
   snapshot(): Promise<ComputerSnapshot>
+  publishConversationIds(ids: string[]): Promise<void>
   subscribe(listener: () => void): () => void
   receive(listener: (action: ComputerAction) => void): () => void
   ready(): Promise<void>

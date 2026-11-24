@@ -2,6 +2,7 @@ import { useEffect, useState, useRef, type RefCallback } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type { PropsRuntime, SlotHookFactory } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { ComputerCatalog, ComputerSnapshot, ComputersBridge, ConversationRow } from '../../../../apps/shell/src/computer-contract.js'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 
@@ -143,7 +144,7 @@ function ComputerTree({ bridge, useSessions, useSessionStatus, useWorkspaces, us
   const group = new Set(workspaces.items.flatMap(workspace => [...workspace.sessionIds]))
   const row = (id: SessionId): ConversationRow[] => {
     const item = list.byId[id]
-    if (!item || archived.has(id)) return []
+    if (!item || item.origin === 'subagent' || archived.has(id)) return []
     const status = statuses.get(id)
     return [{ id, title: item.blank ? 'New conversation' : item.displayTitle, running: status?.running ?? item.running,
       waiting: Boolean(status?.pendingInteraction), updatedAt: item.updatedAt }]
@@ -203,6 +204,17 @@ function ComputerTree({ bridge, useSessions, useSessionStatus, useWorkspaces, us
 export function registerComputerTree(ctx: Context) {
   const bridge = computerBridge()
   if (!bridge) return
+  ctx.effect(() => {
+    const list = (ctx.sessions as unknown as ISessions).list
+    const publish = () => {
+      const { byId, ids, phase } = list.getSnapshot()
+      if (phase !== 'ready') return
+      void bridge.publishConversationIds(ids.filter(id => byId[id] && byId[id].origin !== 'subagent')).catch(() => {})
+    }
+    const stop = list.subscribe(publish)
+    publish()
+    return stop
+  })
   ctx.slots.inject('sidebar.workspaces', () => ctx.slots.register({
     name: 'sidebar.workspaces', priority: -10,
     inject: () => ({

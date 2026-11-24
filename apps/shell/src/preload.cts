@@ -22,6 +22,7 @@ if (process.isMainFrame && origin && window.location.origin === origin) {
   const command = (action: string, ...args: (string | boolean | undefined)[]) => ipcRenderer.invoke('symphonai:computers', action, ...args)
   const computerTree: ComputersBridge = {
     snapshot: () => command('snapshot'),
+    publishConversationIds: ids => ipcRenderer.invoke('symphonai:computers', 'conversation-ids', ids),
     subscribe(listener) {
       ipcRenderer.on('symphonai:computers-change', listener)
       return () => { ipcRenderer.off('symphonai:computers-change', listener) }

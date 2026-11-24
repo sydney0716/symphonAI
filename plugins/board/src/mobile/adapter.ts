@@ -4,7 +4,7 @@ import { Socket } from 'node:net'
 import { basename } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import type { SessionCreateRequest, SessionPromptRequest, SessionWireEvent } from '@deepseek-ai/dsh-api-session-controller'
+import type { SessionCreateRequest, SessionPromptRequest, SessionSummary, SessionWireEvent } from '@deepseek-ai/dsh-api-session-controller'
 import { decisionHandler, pendingFor } from '../decide.js'
 import type { PendingDecision } from '../work.js'
 import type { BoardService } from '../index.js'
@@ -20,6 +20,21 @@ const string = (value: unknown) => typeof value === 'string' ? value : undefined
 const clean = (text: string | undefined, limit = 600) => text?.slice(0, limit)
 const messageText = (value: unknown): string => typeof value === 'string' ? value : Array.isArray(value)
   ? value.map(part => dict(part)).filter(part => part.type === 'text' && typeof part.text === 'string').map(part => part.text).join('') : ''
+
+function conversationOwner(rows: readonly SessionSummary[], archived: ReadonlySet<SessionId>) {
+  const byId = new Map<string, SessionSummary>(rows.map(row => [row.sessionId, row]))
+  return (session: string): string => {
+    let row = byId.get(session)
+    const visited = new Set<string>()
+    while (row?.origin === 'subagent') {
+      const parent = row.parentSessionId
+      if (!parent || visited.has(parent)) return session
+      visited.add(parent)
+      row = byId.get(parent)
+    }
+    return row && !archived.has(row.sessionId) ? row.sessionId : session
+  }
+}
 
 function transcript(events: readonly { event: SessionWireEvent }[]) {
   const items = new Map<string, Item>()
@@ -86,8 +101,8 @@ export function mobileData(ctx: Context, previews: () => Promise<Preview[]>, dec
   let checking = false
   const emit = (event: MobileChange) => { for (const listener of listeners) listener(event) }
   const summaries = (signal: AbortSignal) => ctx.sessionController.list({}, signal).then(result => result.items)
-  const pending = async (signal: AbortSignal) => {
-    const rows = await summaries(signal)
+  const pending = async (signal: AbortSignal, listed?: readonly SessionSummary[]) => {
+    const rows = listed ?? await summaries(signal)
     const active = rows.flatMap(row => pendingFor(row.sessionId).map(item => ({ row, item })))
     for (const id of firstSeen.keys()) if (!active.some(({ item }) => item.key === id)) firstSeen.delete(id)
     return Promise.all(active.map(async ({ row, item }) => {
@@ -140,13 +155,22 @@ export function mobileData(ctx: Context, previews: () => Promise<Preview[]>, dec
         if (!workspace && target !== ungrouped) throw new MobileError(404, 'Workspace not found.')
         const assigned = new Set(workspace?.sessionIds ?? workspaces.flatMap(row => [...row.sessionIds]))
         const hidden = new Set(registry.archivedSessionIds)
-        const rows = (await summaries(signal)).filter(row => !hidden.has(row.sessionId) && (workspace ? assigned.has(row.sessionId) : !assigned.has(row.sessionId)))
-        const conversations = await Promise.all(rows.map(async row => {
+        const all = await summaries(signal)
+        const owner = conversationOwner(all, hidden)
+        const rows = all.filter(row => row.origin !== 'subagent' && !hidden.has(row.sessionId) &&
+          (workspace ? assigned.has(row.sessionId) : !assigned.has(row.sessionId)))
+        const visible = new Set<string>(rows.map(row => row.sessionId))
+        const related = all.map(row => ({ row, owner: owner(row.sessionId) })).filter(row => visible.has(row.owner))
+        const waiting = new Set(decisions.list().map(item => owner(item.session)))
+        const running = new Map(await Promise.all(related.map(async ({ row, owner }) => {
           const state = row.agentAvailable ? await ctx.sessionController.state({ sessionId: row.sessionId }, signal).catch(() => undefined) : undefined
-          return { id: row.sessionId, title: row.blank ? 'New conversation' : string(row.projections?.values.title) ?? (row.cwd ? basename(row.cwd) : 'Conversation'),
-            running: state?.running ?? row.running, waiting: Boolean(state?.pendingInput.length || pendingFor(row.sessionId).length || decisions.list().some(item => item.session === row.sessionId)), updatedAt: row.updatedAt }
-        }))
-        return { conversations }
+          if (state?.pendingInput.length || pendingFor(row.sessionId).length) waiting.add(owner)
+          return [row.sessionId, state?.running ?? row.running] as const
+        })))
+        return { conversations: rows.map(row => ({
+          id: row.sessionId, title: row.blank ? 'New conversation' : string(row.projections?.values.title) ?? (row.cwd ? basename(row.cwd) : 'Conversation'),
+          running: running.get(row.sessionId) ?? row.running, waiting: waiting.has(row.sessionId), updatedAt: row.updatedAt,
+        })) }
       }
       if (area === 'conversations' && path.length === 2) {
         const sessionId = conversation(target)
@@ -164,8 +188,13 @@ export function mobileData(ctx: Context, previews: () => Promise<Preview[]>, dec
       if (area === 'decisions' && path.length === 1) {
         const rows = await summaries(signal)
         const title = new Map<string, string>(rows.map(row => [row.sessionId, string(row.projections?.values.title) ?? 'Conversation']))
-        return { decisions: [...(await pending(signal)).map(row => row.data),
-          ...decisions.list().map(row => ({ ...row, conversation: title.get(row.session) ?? 'Conversation' }))] }
+        const owner = conversationOwner(rows, new Set(registry.archivedSessionIds))
+        const displayOwner = <T extends { session: string; conversation: string }>(row: T) => {
+          const session = owner(row.session)
+          return { ...row, session, conversation: session === row.session ? row.conversation : title.get(session) ?? 'Conversation' }
+        }
+        return { decisions: [...(await pending(signal, rows)).map(({ data }) => displayOwner(data)),
+          ...decisions.list().map(row => displayOwner({ ...row, conversation: title.get(row.session) ?? 'Conversation' }))] }
       }
       if (area === 'agents' && path.length === 1) {
         const root = query.get('conversation')

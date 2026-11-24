@@ -81,6 +81,7 @@ type Machine = {
   cookie?: string
   remote?: RemoteConnection
   catalog?: ComputerCatalog
+  conversationIds?: ReadonlySet<string>
   socketError?: string
   command?: string
   generation: number
@@ -137,10 +138,15 @@ async function run() {
   }
 
   function snapshot(): ComputerSnapshot {
-    return { selected, defaultId: computers.defaultId, computers: [...machines.values()].map(machine => ({
-      ...machine.computer, state: machine.state, catalog: machine.catalog,
-      error: machine.socketError, canCopy: !!machine.command, collapsed: computers.collapsed?.[machine.computer.id] === true,
-    })) }
+    return { selected, defaultId: computers.defaultId, computers: [...machines.values()].map(machine => {
+      const visible = (row: { id: string }) => machine.conversationIds?.has(row.id) === true
+      const catalog = machine.catalog && {
+        workspaces: machine.catalog.workspaces.map(workspace => ({ ...workspace, conversations: workspace.conversations.filter(visible) })),
+        ungrouped: machine.catalog.ungrouped.filter(visible),
+      }
+      return { ...machine.computer, state: machine.state, catalog,
+        error: machine.socketError, canCopy: !!machine.command, collapsed: computers.collapsed?.[machine.computer.id] === true }
+    }) }
   }
 
   function resize() {
@@ -414,6 +420,16 @@ async function run() {
     const source = checkSender(event)
     if (action === 'snapshot') return snapshot()
     if (action === 'ready') { source.ready = true; deliver(source); return }
+    if (action === 'conversation-ids') {
+      if (!Array.isArray(id) || id.some(item => typeof item !== 'string')) {
+        throw new Error('Invalid conversation list.')
+      }
+      const ids = new Set<string>(id)
+      if (source.conversationIds?.size === ids.size && [...ids].every(item => source.conversationIds?.has(item))) return
+      source.conversationIds = ids
+      publish()
+      return
+    }
     if (source.computer.id !== selected) throw new Error('Switch to this computer before making changes.')
     if (action === 'add') { await addComputer(); return }
     const machine = typeof id === 'string' ? machines.get(id) : undefined
