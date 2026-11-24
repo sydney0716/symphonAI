@@ -44,26 +44,8 @@ SYMPHONAI_ANDROID_KEYSTORE=$key
 SYMPHONAI_ANDROID_KEY_PASSWORD=$(cat "$password")
 export SYMPHONAI_ANDROID_KEYSTORE SYMPHONAI_ANDROID_KEY_PASSWORD
 
-assemble_release() (
-    wrapper=gradle/wrapper
-    properties="$wrapper/gradle-wrapper.properties"
-    gradle_981_sha=dce76f55f8e251a3a1f130eb120f30b3d271de2b76c9b0729d316b5a1b6dc01f
-    # Use the published digest for the known extra digit in the 14b wrapper.
-    if grep -Fxq 'distributionUrl=https\://services.gradle.org/distributions/gradle-9.8.1-bin.zip' "$properties" &&
-        grep -Fxq "distributionSha256Sum=${gradle_981_sha}1" "$properties"; then
-        bootstrap=$(mktemp -d "$android_tools/.gradle-wrapper.XXXXXX")
-        trap 'rm -rf "$bootstrap"' EXIT
-        mkdir -p "$bootstrap/$wrapper"
-        cp "$wrapper/gradle-wrapper.jar" "$bootstrap/$wrapper/"
-        sed "s/^distributionSha256Sum=.*/distributionSha256Sum=$gradle_981_sha/" "$properties" > "$bootstrap/$properties"
-        "$JAVA_HOME/bin/java" -cp "$bootstrap/$wrapper/gradle-wrapper.jar" org.gradle.wrapper.GradleWrapperMain \
-            --project-dir "$PWD" --no-daemon :app:assembleRelease "$@"
-    else
-        ./gradlew --no-daemon :app:assembleRelease "$@"
-    fi
-)
 mkdir -p "$android_tools"
-assemble_release "$@"
+./gradlew --no-daemon :app:assembleRelease "$@"
 version=$(sed -n 's/^val appVersion = "\([^"]*\)"$/\1/p' app/build.gradle.kts)
 test -n "$version"
 mkdir -p ../../dist
