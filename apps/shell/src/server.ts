@@ -2,6 +2,7 @@ import { execFile, spawn } from 'node:child_process'
 import { randomBytes, randomUUID, X509Certificate } from 'node:crypto'
 import { chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
+import { request as httpRequest } from 'node:http'
 import { createRequire } from 'node:module'
 import { homedir, networkInterfaces } from 'node:os'
 import { basename, join, resolve } from 'node:path'
@@ -17,6 +18,10 @@ const state = join(home, 'symphonai')
 const runtime = join(resources, 'runtime')
 const bin = join(runtime, 'bin')
 const metadata = join(state, 'server.json')
+const mobilePortFile = join(state, 'mobile-port')
+const mobileSecretFile = join(state, 'mobile-proxy')
+const mobilePort = async () => Number(await readFile(mobilePortFile, 'utf8'))
+const proxySecret = async () => (await readFile(mobileSecretFile, 'utf8')).trim()
 
 const phoneFile = join(state, 'phone.json')
 const tokenFile = join(state, 'duckdns.token')
@@ -161,7 +166,9 @@ function caddySite(authority: string, targetPort: number, origin: string, previe
     }
   }
   reverse_proxy 127.0.0.1:${targetPort} {
-    ${preview ? '' : 'header_down Set-Cookie ^(.+)$ "${1}; Secure"'}
+    ${preview ? '' : `header_up X-SymphonAI-Proxy {$SYMPHONAI_PROXY_SECRET}
+    header_up X-SymphonAI-Device {http.request.tls.client.fingerprint}
+    header_up -X-SymphonAI-Relay-Control`}
   }
 }`
 }
@@ -221,8 +228,9 @@ export function syncPhonePreviews(ports: number[]) {
     currentPhone = next
     if (!next) return
     const hostPort = Number(await readFile(join(state, 'server-port'), 'utf8'))
+    const apiPort = await mobilePort()
     const active = new Set(ports.filter(port => Number.isInteger(port) && port > 0 && port <= 65535 &&
-      port !== hostPort && port !== next.externalPort))
+      port !== hostPort && port !== apiPort && port !== next.externalPort))
     for (const port of readyPorts) if (!active.has(port)) readyPorts.delete(port)
     if (issuing !== undefined && !active.has(issuing)) issuing = undefined
     if (issuing !== undefined && await hasCertificate(issuing + '.' + next.domain, next.externalPort)) {
@@ -235,7 +243,7 @@ export function syncPhonePreviews(ports: number[]) {
     }
     const sites = [...readyPorts]
     if (issuing !== undefined) sites.push(issuing)
-    const config = renderCaddy(next, hostPort, sites)
+    const config = renderCaddy(next, apiPort, sites)
     const previous = await optional(caddyFile)
     if (config !== previous) {
       await publish(caddyFile, config)
@@ -258,12 +266,12 @@ export function syncPhonePreviews(ports: number[]) {
   return task
 }
 
-async function reconcilePhone(phone: Phone, port: number) {
+async function reconcilePhone(phone: Phone) {
   await prepareCaddy()
   await prepareCA()
   const service = join(homedir(), '.config', 'systemd', 'user')
   await mkdir(service, { recursive: true, mode: 0o700 })
-  await publish(caddyFile, renderCaddy(phone, port, []))
+  await publish(caddyFile, renderCaddy(phone, await mobilePort(), []))
   const executable = '%h/.symphonai-app/server/current/node %h/.symphonai-app/server/current/server.mjs'
   await publish(join(service, 'symphonai-caddy.service'), `[Unit]
 Description=SymphonAI phone access
@@ -305,18 +313,18 @@ async function runCaddy(reload: boolean) {
   if (!reload) {
     const phone = await configured()
     if (phone) {
-      const port = Number(await readFile(join(state, 'server-port'), 'utf8'))
-      await publish(caddyFile, renderCaddy(phone, port, []))
+      await publish(caddyFile, renderCaddy(phone, await mobilePort(), []))
     }
   }
+  const proxy = await proxySecret()
   const args = [reload ? 'reload' : 'run', '--config', caddyFile, '--adapter', 'caddyfile']
   if (reload) args.push('--address', 'unix/' + admin, '--force')
-  const child = spawn(binary, args, { env: { ...process.env, DUCKDNS_API_TOKEN: token }, stdio: ['ignore', 'pipe', 'pipe'] })
+  const child = spawn(binary, args, { env: { ...process.env, DUCKDNS_API_TOKEN: token, SYMPHONAI_PROXY_SECRET: proxy }, stdio: ['ignore', 'pipe', 'pipe'] })
   const stop = () => { child.kill('SIGTERM') }
   process.once('SIGTERM', stop)
   try {
     for (const stream of [child.stdout, child.stderr]) {
-      createInterface({ input: stream }).on('line', line => console.log(line.replaceAll(token, '[redacted]').replace(/([?&]token=)[^"&\s]+/gi, '$1[redacted]')))
+      createInterface({ input: stream }).on('line', line => console.log(line.replaceAll(token, '[redacted]').replaceAll(proxy, '[redacted]').replace(/([?&]token=)[^"&\s]+/gi, '$1[redacted]')))
     }
     await new Promise<void>((resolve, reject) => {
       child.once('error', reject)
@@ -359,29 +367,29 @@ export function phoneRequest(method: string, value?: Record<string, unknown>) {
       const previousToken = await optional(tokenFile)
       const token = value.token || previousToken
       if (typeof token !== 'string' || !/^[0-9a-fA-F-]{32,64}$/.test(token.trim())) throw new Error('Enter a valid DuckDNS token.')
-      if (phone.externalPort === port) throw new Error('Choose a port different from the Harness port.')
+      if (phone.externalPort === port || phone.externalPort === await mobilePort()) throw new Error('Choose a port different from the Harness port.')
       await publish(tokenFile, token.trim())
       await publish(phoneFile, JSON.stringify(phone))
-      try { await reconcilePhone(phone, port) }
+      try { await reconcilePhone(phone) }
       catch (error) {
         if (previous && previousToken) {
           await publish(tokenFile, previousToken)
           await publish(phoneFile, JSON.stringify(previous))
-          await reconcilePhone(previous, port).catch(() => {})
+          await reconcilePhone(previous).catch(() => {})
         } else {
           await systemctl('disable', '--now', 'symphonai-caddy.service', 'symphonai-duckdns.timer').catch(() => {})
           for (const file of [phoneFile, tokenFile, curlConfig]) await rm(file, { force: true })
         }
         throw error
       }
-      return { restart: !previous || previous.domain !== phone.domain || previous.externalPort !== phone.externalPort }
+      return {}
     }
     if (!previous) throw new Error('Enable phone access first.')
     if (value?.action === 'disable') {
       await systemctl('disable', '--now', 'symphonai-caddy.service', 'symphonai-duckdns.timer')
       await systemctl('stop', 'symphonai-duckdns.service').catch(() => {})
       for (const file of [phoneFile, tokenFile, curlConfig]) await rm(file, { force: true })
-      return { restart: true }
+      return {}
     }
     if (value?.action === 'add') {
       const name = typeof value.name === 'string' ? value.name.trim() : ''
@@ -406,10 +414,6 @@ export function phoneRequest(method: string, value?: Record<string, unknown>) {
   })
   pendingPhone = action
   return action
-}
-
-export function restartPhoneHost() {
-  return systemctl('--no-block', 'restart', 'symphonai.service')
 }
 
 
@@ -573,12 +577,22 @@ async function run() {
   if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('The saved server port is invalid.')
   if (saved === undefined) await publish(portFile, String(port) + '\n')
   const { version, commit, dsh: harness } = JSON.parse(await readFile(join(resources, 'versions.json'), 'utf8'))
+  const savedMobile = await optional(mobilePortFile)
+  let apiPort = savedMobile === undefined ? await freePort() : Number(savedMobile)
   const phone = await configured()
-  const publicUrl = phone && new URL(`https://${phone.domain}:${phone.externalPort}/`)
+  while (savedMobile === undefined && (apiPort === port || apiPort === phone?.externalPort)) apiPort = await freePort()
+  if (!Number.isInteger(apiPort) || apiPort < 1024 || apiPort > 65535 || apiPort === port || apiPort === phone?.externalPort) {
+    throw new Error('The saved mobile port is invalid.')
+  }
+  if (savedMobile === undefined) await publish(mobilePortFile, String(apiPort) + '\n')
+  if (await optional(mobileSecretFile) === undefined) await publish(mobileSecretFile, randomBytes(32).toString('hex') + '\n')
+  const secret = await proxySecret()
+  if (!/^[a-f0-9]{64}$/.test(secret)) throw new Error('The mobile proxy secret is invalid.')
+  process.env.SYMPHONAI_MOBILE = JSON.stringify({ computer: 'ubuntu', port: apiPort, version, secretFile: mobileSecretFile, deviceRoot: ca, phoneFile })
   const runner = new HostRunner({
     home, userHome: homedir(), bin, node: join(resources, 'node'), cli: join(bin, 'dsh'),
     anchor: join(runtime, 'package.json'), archive: join(resources, 'symphonai-bundle-0.1.0.tgz'),
-    plugin: pathToFileURL(join(resources, 'lib', 'preview-route.js')).href, port, publicUrl, log: line => console.log(line),
+    plugin: pathToFileURL(join(resources, 'lib', 'preview-route.js')).href, port, log: line => console.log(line),
   })
   let stopping = false
   const stop = () => { stopping = true; void runner.dispose() }
@@ -598,11 +612,51 @@ async function run() {
   }
 }
 
+// The SSH channel supplies one bounded registration and remains open for its lease.
+async function relayMac() {
+  try { await leaseMac() }
+  finally { process.stdin.destroy(); process.stdout.write('closed\n') }
+}
+
+async function leaseMac() {
+  let line = ''
+  const command = await new Promise<string>((resolve, reject) => {
+    const input = process.stdin.setEncoding('utf8')
+    function read(chunk: string) {
+      line += chunk
+      if (line.length > 512) reject(new Error('Invalid Mac relay.'))
+      if (line.includes('\n')) { input.off('data', read); resolve(line.split('\n')[0]) }
+    }
+    input.on('data', read)
+    input.once('end', () => reject(new Error('Mac relay closed.')))
+  })
+  const body = Buffer.from(command)
+  const targetPort = await mobilePort()
+  const secret = await proxySecret()
+  if (process.stdin.readableEnded) return
+  await new Promise<void>((resolve, reject) => {
+    const request = httpRequest({ hostname: '127.0.0.1', port: targetPort, path: '/relay', method: 'POST',
+      headers: { 'X-SymphonAI-Relay-Control': secret, 'Content-Type': 'application/json', 'Content-Length': body.length } }, response => {
+      if (response.statusCode !== 200) { response.resume(); reject(new Error('Mac relay refused.')); return }
+      response.on('data', () => { process.stdout.write('ready\n') })
+      response.once('end', resolve)
+      response.once('error', reject)
+      process.stdout.write('ready\n')
+    })
+    const end = () => { resolve(); request.destroy() }
+    process.stdin.once('end', end)
+    request.once('error', reject)
+    request.once('close', () => process.stdin.off('end', end))
+    request.end(body)
+  })
+}
+
 const entry = basename(process.argv[1] ?? '')
 if (entry === 'server.mjs' || entry === 'server.js') {
   const command = process.argv[2] ?? ''
   const credentialCommands = ['--credential-names', '--merge-credentials', '--import-install-state']
-  const task = credentialCommands.includes(command) ? credentialCommand(command)
+  const task = command === '--mobile-relay' ? relayMac()
+    : credentialCommands.includes(command) ? credentialCommand(command)
     : process.argv.includes('--run-caddy') ? runCaddy(false)
     : process.argv.includes('--reload-caddy') ? runCaddy(true)
     : process.argv.includes('--prepare-caddy') ? prepareCaddy() : run()

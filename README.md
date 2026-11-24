@@ -439,7 +439,10 @@ shown in Settings to the same port on Ubuntu. Add a device and save its
 `SymphonAI-<device name>.p12` file. Copy this file to your phone (USB, Google
 Drive or Quick Share, never email). The SymphonAI Android app asks for it and
 the passphrase on first start. Delete the file from the phone afterwards. Use
-the public address shown in Settings. The native Android app is phase 14.
+the public address shown in Settings. Caddy serves the versioned mobile API
+at that address. Your desktop connection stays on its private SSH tunnel.
+Ubuntu relays requests for **This Mac** while the Mac app is connected. The
+phone shows **This Mac** as offline when that connection ends.
 
 **Remove device** revokes its certificate. **Turn off phone access** stops the
 proxy and DuckDNS timer and keeps your CA and device list.
@@ -457,9 +460,9 @@ The Kotlin and Material 3 app uses the versioned SymphonAI mobile API. Start
 with the phone address from the Mac’s phone settings, the device’s `.p12`
 file, and its passphrase. Android keeps the imported key in its Keystore.
 Delete the `.p12` from Downloads after setup. Use Settings in the Android app
-to check the app and server versions or replace the certificate. The mobile
-listener is still pending deployment in the packaged host. See the phase 14a
-report for the packaging dependencies.
+to check the app and server versions or replace the certificate. Existing
+phone-access settings and device certificates carry forward when the Mac
+app updates its Ubuntu server.
 
 To build on macOS or Ubuntu, install [Temurin JDK 17](https://adoptium.net/temurin/releases/?version=17)
 and the [Android SDK command-line tools](https://developer.android.com/studio#command-tools)
@@ -482,7 +485,8 @@ Each is distributed under Apache License 2.0. Versions and resolved
 transitive dependencies are pinned in `apps/android`.
 
 The Android drawer shows pending decisions in **Waiting**. Open the
-conversation to answer a card. The **Agents** tab shows agent and loop
+conversation to answer a card. The first answer from either device applies.
+The **Agents** tab shows agent and loop
 progress and opens an agent’s transcript read-only. Agent messaging is
 available in the Mac app.
 

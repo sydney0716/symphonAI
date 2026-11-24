@@ -1,3 +1,4 @@
+import { registerMobile } from './mobile/index.js'
 import { registerComputerSessions } from './computer-sessions.js'
 import { keepAwake } from './awake.js'
 import { createBusy } from './busy.js'
@@ -38,7 +39,10 @@ export interface BoardService {
   root(agent: Agent): { id: string; leader: boolean }
   assertOwner(rootId: string, owner: string, signal: AbortSignal): Promise<void>
 }
-declare module '@deepseek-ai/cordis' { interface Context { symphonaiBoard: BoardService } }
+declare module '@deepseek-ai/cordis' {
+  interface Context { symphonaiBoard: BoardService }
+  interface Events { 'symphonai/board-changed'(session: string): void }
+}
 
 export function apply(ctx: Context, config: Config): void {
   registerComputerSessions(ctx)
@@ -46,6 +50,7 @@ export function apply(ctx: Context, config: Config): void {
   let queue: ReturnType<typeof createQueue> | undefined
   let reviews: ReturnType<typeof createReviewCoordinator> | undefined
   const store = new WorkStore(root => {
+    ctx.emit('symphonai/board-changed', root)
     reviews?.schedule(root)
     queue?.schedule(root)
     loops?.schedule(root)
@@ -85,6 +90,7 @@ export function apply(ctx: Context, config: Config): void {
       }
     },
   })
+  registerMobile(ctx)
   ctx.inject(['webServer', 'connection', 'credentials'], scope => {
     const billing = createBilling(scope, () => ({
       apiKeyId: config.billing.get().apiKeyId,

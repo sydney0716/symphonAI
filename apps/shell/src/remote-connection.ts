@@ -25,15 +25,44 @@ const accepts = (port: number) => new Promise<boolean>(resolve => {
   socket.once('connect', () => finish(true)).once('error', () => finish(false)).setTimeout(250, () => finish(false))
 })
 
+type MobileRelay = { port: number; secret: string }
+
 export interface Forward { port: number; closed: Promise<void>; close(): void }
-export async function openForward(host: string, peer: string, targetPort: number, port: number, signal: AbortSignal): Promise<Forward> {
+export async function openForward(host: string, peer: string, targetPort: number, port: number, signal: AbortSignal, mobile?: MobileRelay): Promise<Forward> {
   signal.throwIfAborted()
   const spec = `127.0.0.1:${port}:${peer}:${targetPort}`
-  const child: ChildProcess = spawn('/usr/bin/ssh', sshArguments(host, [
-    '-N', '-o', 'ExitOnForwardFailure=yes', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=2', '-L', spec,
-  ]), { stdio: ['ignore', 'ignore', 'pipe'] })
+  const options = ['-o', 'ExitOnForwardFailure=yes', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=2', '-L', spec]
+  if (mobile) options.push('-T', '-v', '-o', 'ControlMaster=no', '-o', 'ControlPath=none', '-R', `127.0.0.1:0:127.0.0.1:${mobile.port}`)
+  else options.push('-N')
+  const args = sshArguments(host, options)
+  if (mobile) args.push('exec "$HOME/.symphonai-app/server/current/node" "$HOME/.symphonai-app/server/current/server.mjs" --mobile-relay')
+  const child: ChildProcess = spawn('/usr/bin/ssh', args, { stdio: mobile ? ['pipe', 'pipe', 'pipe'] : ['ignore', 'ignore', 'pipe'] })
   let error = ''
-  child.stderr?.on('data', chunk => { error = (error + chunk).slice(-4000) })
+  let announced = false
+  let ready = !mobile
+  let lastBeat = Date.now()
+  child.stdin?.on('error', () => {})
+  let output = ''
+  child.stdout?.on('data', chunk => {
+    output += chunk
+    let boundary: number
+    while ((boundary = output.indexOf('\n')) !== -1) {
+      const line = output.slice(0, boundary)
+      output = output.slice(boundary + 1)
+      if (line === 'ready') { ready = true; lastBeat = Date.now() }
+      if (line === 'closed') child.kill('SIGTERM')
+    }
+    output = output.slice(-512)
+  })
+  child.stderr?.on('data', chunk => {
+    error = (error + chunk).slice(-4000)
+    if (!mobile || announced) return
+    const match = /Allocated port (\d+) for remote forward to 127\.0\.0\.1:\d+/.exec(error)
+    if (match && Number(match[1]) > 0 && Number(match[1]) <= 65535) {
+      announced = true
+      child.stdin?.write(JSON.stringify({ port: Number(match[1]), secret: mobile.secret }) + '\n')
+    }
+  })
   let ended = false
   const closed = new Promise<void>(resolve => {
     const end = () => { ended = true; resolve() }
@@ -41,17 +70,22 @@ export async function openForward(host: string, peer: string, targetPort: number
     child.once('close', end)
   })
   const close = () => { if (!ended) child.kill('SIGTERM') }
+  if (mobile) {
+    const watchdog = setInterval(() => { if (ready && Date.now() - lastBeat > 12_000) close() }, 3000)
+    watchdog.unref()
+    void closed.then(() => clearInterval(watchdog))
+  }
   signal.addEventListener('abort', close, { once: true })
   void closed.then(() => signal.removeEventListener('abort', close))
   try {
     const expires = Date.now() + 15_000
     while (!ended && Date.now() < expires) {
       signal.throwIfAborted()
-      if (await accepts(port)) return { port, closed, close }
+      if (ready && await accepts(port)) return { port, closed, close }
       await wait(150, undefined, { signal })
     }
     throw remoteError('SSH port forward could not start.', error)
-  } catch (failure) { close(); throw failure }
+  } catch (failure) { close(); await closed; throw failure }
 }
 
 type PreviewForward = {
@@ -75,7 +109,7 @@ export class RemoteConnection {
   private readonly previews = new Map<number, Promise<PreviewForward>>()
   private readonly activePreviews = new Map<number, PreviewForward>()
   private readonly guestPreviews = new Map<number, PreviewForward>()
-  constructor(readonly computer: Computer) {}
+  constructor(readonly computer: Computer, private readonly mobile?: MobileRelay) {}
 
   async log(message: string) {
     const directory = join(homedir(), 'Library', 'Logs', 'SymphonAI')
@@ -95,7 +129,13 @@ export class RemoteConnection {
       const info = await readRemoteServer(this.computer.id)
       this.port ??= await freeLocalPort()
       this.forward?.close()
-      const forward = await openForward(this.computer.id, '127.0.0.1', info.port, this.port, this.lifetime.signal)
+      let forward: Forward
+      try { forward = await openForward(this.computer.id, '127.0.0.1', info.port, this.port, this.lifetime.signal, this.mobile) }
+      catch (reason) {
+        if (!this.mobile || this.lifetime.signal.aborted || (reason instanceof RemoteError && reason.kind === 'auth')) throw reason
+        void this.log('Mobile relay unavailable. Connecting the desktop without it.').catch(() => {})
+        forward = await openForward(this.computer.id, '127.0.0.1', info.port, this.port, this.lifetime.signal)
+      }
       this.forward = forward
       this.serverPort = info.port
       const url = new URL('http://127.0.0.1:' + this.port)

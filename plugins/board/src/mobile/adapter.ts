@@ -8,10 +8,11 @@ import type { SessionCreateRequest, SessionPromptRequest, SessionWireEvent } fro
 import { decisionHandler, pendingFor } from '../decide.js'
 import type { PendingDecision } from '../work.js'
 import type { BoardService } from '../index.js'
+import type { handleDecisions } from './decisions.js'
 import { MobileError, type MobileData, type MobileChange, type MobileRequest } from './api.js'
 
 type Registry = { archivedSessionIds: readonly SessionId[]; list(): { id: string; title: string; sessionIds: readonly SessionId[] }[] }
-type Preview = { id: string; name: string; port: number; state: 'running' | 'stopped'; address?: string }
+export type Preview = { id: string; name: string; port: number; state: 'running' | 'stopped'; address?: string }
 type Item = { id: string; time: number; kind: string; text?: string; name?: string; summary?: string; state?: string; excerpt?: string }
 const ungrouped = 'ungrouped'
 const dict = (value: unknown): Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
@@ -74,7 +75,7 @@ async function applyBoardAnswer(ctx: Context, item: PendingDecision, body: Recor
   } finally { request.destroy(); socket.destroy() }
 }
 
-export function mobileData(ctx: Context, previews: () => Promise<Preview[]> = async () => []): MobileData {
+export function mobileData(ctx: Context, previews: () => Promise<Preview[]>, decisions: ReturnType<typeof handleDecisions>): MobileData {
   const registry = ctx.get('workspaceRegistry') as Registry
   const board: BoardService = ctx.symphonaiBoard
   const firstSeen = new Map<string, number>()
@@ -143,7 +144,7 @@ export function mobileData(ctx: Context, previews: () => Promise<Preview[]> = as
         const conversations = await Promise.all(rows.map(async row => {
           const state = row.agentAvailable ? await ctx.sessionController.state({ sessionId: row.sessionId }, signal).catch(() => undefined) : undefined
           return { id: row.sessionId, title: row.blank ? 'New conversation' : string(row.projections?.values.title) ?? (row.cwd ? basename(row.cwd) : 'Conversation'),
-            running: state?.running ?? row.running, waiting: Boolean(state?.pendingInput.length || pendingFor(row.sessionId).length), updatedAt: row.updatedAt }
+            running: state?.running ?? row.running, waiting: Boolean(state?.pendingInput.length || pendingFor(row.sessionId).length || decisions.list().some(item => item.session === row.sessionId)), updatedAt: row.updatedAt }
         }))
         return { conversations }
       }
@@ -160,7 +161,12 @@ export function mobileData(ctx: Context, previews: () => Promise<Preview[]> = as
         const state = parent === null ? await ctx.sessionController.state({ sessionId }, signal).catch(() => undefined) : undefined
         return { items: transcript(page.records), before: page.hasMore ? String(page.records[0]?.event.seq ?? '') : undefined, running: state?.running ?? false }
       }
-      if (area === 'decisions' && path.length === 1) return { decisions: (await pending(signal)).map(row => row.data) }
+      if (area === 'decisions' && path.length === 1) {
+        const rows = await summaries(signal)
+        const title = new Map<string, string>(rows.map(row => [row.sessionId, string(row.projections?.values.title) ?? 'Conversation']))
+        return { decisions: [...(await pending(signal)).map(row => row.data),
+          ...decisions.list().map(row => ({ ...row, conversation: title.get(row.session) ?? 'Conversation' }))] }
+      }
       if (area === 'agents' && path.length === 1) {
         const root = query.get('conversation')
         if (!root || !/^[a-zA-Z0-9_-]{1,200}$/.test(root)) throw new MobileError(400, 'Choose a conversation.')
@@ -194,6 +200,7 @@ export function mobileData(ctx: Context, previews: () => Promise<Preview[]> = as
       if (area === 'conversations' && path.length === 3 && action === 'messages') return prompt(conversation(target), body, signal)
       if (area === 'conversations' && path.length === 3 && action === 'stop') return ctx.sessionController.cancel({ sessionId: conversation(target) })
       if (area === 'decisions' && path.length === 2) {
+        if (await decisions.answer(target, body.answer)) return { ok: true }
         const found = (await pending(signal)).find(row => row.item.key === target)
         if (!found) throw new MobileError(409, 'Decision is no longer pending.')
         await applyBoardAnswer(ctx, found.item, body)
@@ -205,7 +212,8 @@ export function mobileData(ctx: Context, previews: () => Promise<Preview[]> = as
   }
   return { request, subscribe(listener) {
     listeners.add(listener)
-    const dispose = [ctx.on('session/event', (session, event) => {
+    const dispose = [decisions.subscribe(() => { emit({ type: 'decision.changed' }) }),
+      ctx.on('symphonai/board-changed', session => { emit({ type: 'decision.changed', session }); emit({ type: 'agents.changed', session }) }), ctx.on('session/event', (session, event) => {
       if (['user/message', 'assistant/message', 'tool/call', 'tool/result', 'turn/end'].includes(event.type)) {
         emit({ type: 'conversation.changed', session: session.id })
       }

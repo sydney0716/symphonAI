@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { realpath } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { launchPreviews, readLaunches } from './preview-launches.js'
@@ -41,6 +41,7 @@ interface Context {
   agents: { get(session: string): Agent | undefined }
   agentPresets: { composedPreset(ctx: Agent['ctx']): string | undefined }
   get(name: string): unknown
+  provide(name: string, value: unknown): void
   on(event: 'agent/created', callback: (event: { agent: Agent }) => void): void
   on(event: 'agent/disposed', callback: (event: { agent: Agent }) => void): void
   effect(callback: () => () => void | Promise<void>): void
@@ -94,6 +95,29 @@ export function apply(ctx: Context, config?: { launchEnvironment?: NodeJS.Proces
   const disposers = new Map<Agent, (() => void)[]>()
   const lifetime = new AbortController()
   const ubuntu = process.env.SYMPHONAI_UBUNTU_SERVER === '1'
+  const started = new Map<string, { project: string; name: string; target: URL }>()
+  const previewId = (...parts: string[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 24)
+  if (ubuntu) ctx.provide('symphonaiMobilePreviews', () => {
+    const phone = phoneManager?.publicPreviewInfo()
+    const address = (port: number, target: Pick<URL, 'pathname' | 'search' | 'hash'>) => {
+      if (!phone?.ready.includes(port)) return
+      const url = new URL(`https://${port}.${phone.domain}:${phone.externalPort}`)
+      url.pathname = target.pathname
+      url.search = target.search
+      url.hash = target.hash
+      return url.href
+    }
+    return [
+      ...files.ports().map(({ project, name, port }) => ({ id: previewId('file', project, name), name, port, state: 'running',
+        address: address(port, { pathname: '/' + encodeURIComponent(name.split('/').at(-1)!), search: '', hash: '' }) })),
+      ...[...started.values()].map(({ project, name, target }) => {
+        const port = Number(target.port)
+        const running = launches.running(project, name)
+        return { id: previewId('launch', project, name), name, port, state: running ? 'running' : 'stopped',
+          address: running ? address(port, target) : undefined }
+      }),
+    ]
+  })
   let syncing = false
   const refreshPhonePreviews = async () => {
     if (!ubuntu || syncing || lifetime.signal.aborted) return
@@ -157,6 +181,9 @@ export function apply(ctx: Context, config?: { launchEnvironment?: NodeJS.Proces
     const result = await launches.start(project, { ...input, name: input.name }, !agent,
       (row, cwd, callSignal) => agent ? confirm(agent, row.command, cwd, callSignal) : Promise.resolve(true), signal)
     if ('error' in result) return result
+    if (ubuntu && launches.running(project, input.name)) {
+      started.set(previewId('launch', project, input.name), { project, name: input.name, target: new URL(result.target) })
+    }
     signal.throwIfAborted()
     void refreshPhonePreviews()
     const preview = await select(session, result.target, { kind: 'launch', name: input.name })
@@ -245,13 +272,10 @@ export function apply(ctx: Context, config?: { launchEnvironment?: NodeJS.Proces
       if (method !== 'GET' && method !== 'POST') return jsonResponse(response, 405)
       if (method === 'POST' && request.headers['content-type'] !== 'application/json') return jsonResponse(response, 415)
       try {
-        const { phoneRequest, restartPhoneHost } = await import('./server.js')
+        const { phoneRequest } = await import('./server.js')
         const input = method === 'POST' ? await readJson(request, 8192) as Record<string, unknown> : undefined
         const result = await phoneRequest(method, input)
         jsonResponse(response, 200, result)
-        if ('restart' in result && result.restart) {
-          setTimeout(() => { void restartPhoneHost().catch(() => {}) }, 250)
-        }
       } catch (error) {
         jsonResponse(response, error instanceof BodyTooLarge ? 413 : 400, { error: failure(error) })
       }

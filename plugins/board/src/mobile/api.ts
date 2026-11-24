@@ -1,6 +1,8 @@
 import { timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { createRequire } from 'node:module'
+import { realpathSync } from 'node:fs'
+import { isAbsolute } from 'node:path'
 import type { Duplex } from 'node:stream'
 
 export type Computer = 'ubuntu' | 'mac'
@@ -26,8 +28,11 @@ export type MobileConfig = {
   secret: string
   version: string
   device?(fingerprint: string): Promise<string | undefined>
-  mac?(): { port: number; secret: string } | undefined
+  mac?(): Relay | undefined
+  enrolled?(): Promise<boolean>
 }
+
+type Relay = { port: number; secret: string }
 
 export class MobileError extends Error {
   constructor(readonly status: number, message: string) { super(message) }
@@ -41,15 +46,27 @@ interface Peer {
   readonly bufferedAmount: number
 }
 
-function websocketServer() {
+interface RelayPeer {
+  terminate(): void
+  on(event: 'close' | 'error', callback: () => void): void
+  on(event: 'message', callback: (bytes: Buffer) => void): void
+}
+
+function websockets() {
+  const anchor = process.argv[1]
   const require = createRequire(import.meta.url)
-  const session = createRequire(require.resolve('@deepseek-ai/dsh-api-session-controller/package.json'))
+  // The actual CLI owns the pinned gateway in an installed application.
+  const cli = anchor && isAbsolute(anchor) ? createRequire(realpathSync(anchor)) : require
+  const web = createRequire(cli.resolve('@deepseek-ai/dsh-web-app/package.json'))
+  const session = createRequire(web.resolve('@deepseek-ai/dsh-api-session-controller/package.json'))
   const gateway = createRequire(session.resolve('@deepseek-ai/dsh-api-gateway/package.json'))
-  const { WebSocketServer } = gateway('ws') as { WebSocketServer: new (config: object) => {
-    handleUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer, accept: (peer: Peer) => void): void
-    close(): void
-  } }
-  return new WebSocketServer({ noServer: true, maxPayload: 1024, perMessageDeflate: false })
+  return gateway('ws') as {
+    WebSocketServer: new (config: object) => {
+      handleUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer, accept: (peer: Peer) => void): void
+      close(): void
+    }
+    WebSocket: new (url: string, config: object) => RelayPeer
+  }
 }
 
 const bodyLimit = 64 * 1024
@@ -89,7 +106,15 @@ export function startMobile(config: MobileConfig, data: MobileData) {
   if (!/^[a-f0-9]{64}$/.test(config.secret) || !Number.isInteger(config.port) || config.port < 0 || config.port > 65535) {
     throw new Error('Invalid mobile listener configuration.')
   }
-  const wss = websocketServer()
+  const { WebSocketServer, WebSocket } = websockets()
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 1024, perMessageDeflate: false })
+  const registrations = new Map<ServerResponse, Relay>()
+  const phonePeers = new Set<Peer>()
+  let relayPeer: RelayPeer | undefined
+  let relayActive: Relay | undefined
+  let relaySequence: number | undefined
+  let refreshing = false
+  const currentRelay = () => [...registrations.values()].at(-1) ?? config.mac?.()
   let sequence = Date.now() * 1000
   const history: { event: MobileChange; seq: number }[] = []
   const peers = new Map<Peer, string | undefined>()
@@ -114,7 +139,7 @@ export function startMobile(config: MobileConfig, data: MobileData) {
   }
   const unsubscribe = data.subscribe(emit)
   const forward = async (url: URL, method = 'GET', body?: Record<string, unknown>, signal?: AbortSignal) => {
-    const relay = config.mac?.()
+    const relay = currentRelay()
     if (!relay || !Number.isInteger(relay.port) || relay.port < 1 || relay.port > 65535) throw new MobileError(503, 'Mac is offline.')
     try {
       return await fetch(`http://127.0.0.1:${relay.port}${url.pathname}${url.search}`, {
@@ -124,6 +149,49 @@ export function startMobile(config: MobileConfig, data: MobileData) {
       })
     } catch { throw new MobileError(503, 'Mac is offline.') }
   }
+  function syncRelay() {
+    if (config.computer !== 'ubuntu' || refreshing) return
+    refreshing = true
+    void (async () => {
+      const relay = currentRelay()
+      if (relayActive !== relay) {
+        relayPeer?.terminate()
+        relayPeer = undefined
+        relayActive = relay
+        relaySequence = undefined
+        emit({ type: 'computer.changed', computer: 'mac' })
+      }
+      if (!relay || !await config.enrolled?.() || relay !== currentRelay()) {
+        relayPeer?.terminate()
+        relayPeer = undefined
+        return
+      }
+      if (relayPeer) return
+      const url = new URL(`ws://127.0.0.1:${relay.port}/v1/events`)
+      if (relaySequence !== undefined) url.searchParams.set('after', String(relaySequence))
+      const link = new WebSocket(url.href, { headers: { 'X-SymphonAI-Proxy': relay.secret, 'X-SymphonAI-Phone': 'enrolled' },
+        handshakeTimeout: 3000, maxPayload: 2048, followRedirects: false })
+      relayPeer = link
+      link.on('error', () => link.terminate())
+      link.on('close', () => {
+        if (relayPeer !== link) return
+        relayPeer = undefined
+        emit({ type: 'computer.changed', computer: 'mac' })
+      })
+      link.on('message', bytes => {
+        if (relayPeer !== link || relay !== currentRelay()) return
+        try {
+          const { seq, event } = JSON.parse(bytes.toString()) as { seq: number; event: MobileChange | { type: 'resync' } }
+          if (!Number.isSafeInteger(seq)) return
+          if (event.type === 'resync') emit({ type: 'computer.changed', computer: 'mac' })
+          else if (['conversation.changed', 'list.changed', 'decision.changed', 'agents.changed'].includes(event.type)) {
+            emit({ type: event.type, computer: 'mac', session: typeof event.session === 'string' ? event.session : undefined })
+          }
+          relaySequence = seq
+        } catch { /* Discard malformed relay frames. */ }
+      })
+    })().catch(() => {}).finally(() => { refreshing = false })
+  }
   const poll = setInterval(() => {
     void (async () => {
       for (const [peer, fingerprint] of peers) {
@@ -131,26 +199,32 @@ export function startMobile(config: MobileConfig, data: MobileData) {
       }
       const now = Date.now()
       for (const [name, time] of known) if (time < now - 60_000) { sends.delete(name); known.delete(name) }
-      if (config.computer !== 'ubuntu' || !peers.size) return
-      let current = false
-      try {
-        const response = await forward(new URL('/v1/info', 'http://localhost'))
-        current = response.ok
-        await response.body?.cancel()
-      } catch { /* Remote availability is reflected in the computer state. */ }
-      if (current !== macOnline) { macOnline = current; emit({ type: 'computer.changed', computer: 'mac' }) }
-      if (current) emit({ type: 'list.changed', computer: 'mac' })
+      syncRelay()
     })().catch(() => {})
-  }, 5000)
+  }, 2000)
   poll.unref()
 
   const server = createServer({ requestTimeout: 20_000, headersTimeout: 10_000 }, (request, response) => {
     const abort = new AbortController()
     response.once('close', () => abort.abort())
     void (async () => {
+      const url = new URL(request.url ?? '/', 'http://localhost')
+      if (request.method === 'POST' && url.pathname === '/relay' && config.computer === 'ubuntu' &&
+          matches(request.headers['x-symphonai-relay-control'], config.secret)) {
+        const { port, secret } = await readBody(request)
+        if (typeof port !== 'number' || !Number.isInteger(port) || port < 1024 || port > 65535 ||
+            typeof secret !== 'string' || !/^[a-f0-9]{64}$/.test(secret)) throw new MobileError(400, 'Invalid Mac relay.')
+        if (response.destroyed) return
+        registrations.set(response, { port, secret })
+        response.writeHead(200, { 'Cache-Control': 'no-store' }).flushHeaders()
+        const heartbeat = setInterval(() => { response.write('\n') }, 3000)
+        heartbeat.unref()
+        response.once('close', () => { clearInterval(heartbeat); registrations.delete(response); syncRelay() })
+        syncRelay()
+        return
+      }
       const name = await device(request)
       if (!name) return json(response, 401, { error: 'Unauthorized.' })
-      const url = new URL(request.url ?? '/', 'http://localhost')
       if (request.method === 'GET' && url.pathname === '/v1/info') {
         if (config.computer === 'ubuntu') {
           macOnline = await forward(url).then(async result => { await result.body?.cancel(); return result.ok }, () => false)
@@ -166,7 +240,7 @@ export function startMobile(config: MobileConfig, data: MobileData) {
       const method = request.method
       if (method !== 'GET' && method !== 'POST') throw new MobileError(405, 'Method not allowed.')
       const body = method === 'POST' ? await readBody(request) : undefined
-      if (method === 'POST' && path[0] === 'conversations' && (path.length === 1 || path[2] === 'messages')) {
+      if (config.computer === 'ubuntu' && method === 'POST' && path[0] === 'conversations' && (path.length === 1 || path[2] === 'messages')) {
         const now = Date.now()
         const rateKey = request.headers['x-symphonai-device']?.toString().toLowerCase() ?? name
         const recent = (sends.get(rateKey) ?? []).filter(time => time > now - 60_000)
@@ -194,7 +268,8 @@ export function startMobile(config: MobileConfig, data: MobileData) {
       const after = number(url.searchParams.get('after'))
       wss.handleUpgrade(request, socket, head, peer => {
         peers.set(peer, config.computer === 'ubuntu' ? request.headers['x-symphonai-device']?.toString().toLowerCase() : undefined)
-        peer.on('close', () => { peers.delete(peer) })
+        if (config.computer === 'mac' && request.headers['x-symphonai-phone'] === 'enrolled') phonePeers.add(peer)
+        peer.on('close', () => { peers.delete(peer); phonePeers.delete(peer) })
         peer.on('error', () => peer.terminate())
         if (after === undefined || after < (history[0]?.seq ?? sequence + 1) - 1 || after > sequence) {
           send(peer, { seq: sequence, event: { type: 'resync' } })
@@ -212,11 +287,13 @@ export function startMobile(config: MobileConfig, data: MobileData) {
       else reject(new Error('Mobile listener failed.'))
     })
   })
-  return { ready, close() {
+  return { ready, phoneAvailable: () => phonePeers.size > 0, close() {
     unsubscribe()
     clearInterval(poll)
     for (const peer of peers.keys()) peer.terminate()
+    relayPeer?.terminate()
     wss.close()
     server.close()
+    server.closeAllConnections()
   } }
 }

@@ -1,4 +1,4 @@
-import { copyFile, mkdir, readdir, rm } from 'node:fs/promises'
+import { copyFile, cp, mkdir, readdir, rm } from 'node:fs/promises'
 
 // Ship the plugin inside the bundle so neither profile links executable code
 // to the checkout or to the other profile's node_modules.
@@ -46,3 +46,5 @@ for (const file of await readdir(new URL('../plugins/board/lib/', import.meta.ur
   await copyFile(new URL(`../plugins/board/lib/${file}`, import.meta.url), new URL(`./lib/board/${file}`, import.meta.url))
 }
 await copyFile(new URL('../plugins/board/lib/client/index.d.ts', import.meta.url), new URL('./lib/board.client.d.ts', import.meta.url))
+
+await cp(new URL('../plugins/board/lib/mobile/', import.meta.url), new URL('./lib/board/mobile/', import.meta.url), { recursive: true })

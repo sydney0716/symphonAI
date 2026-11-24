@@ -315,7 +315,7 @@
             config:
               role: reviewer
 
-# A row from the archive's own package makes its dsh.client entry discoverable.
+# Board discovers its client entry here and starts its mobile listener only with shell configuration.
 - insert:
     - id: symphonai-board
       name: '@symphonai/bundle'

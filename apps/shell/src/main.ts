@@ -1,5 +1,6 @@
-import { createHash } from 'node:crypto'
-import { writeFile } from 'node:fs/promises'
+import { createHash, randomBytes } from 'node:crypto'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { connect as connectTLS } from 'node:tls'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, powerMonitor, shell, WebContentsView, type IpcMainInvokeEvent, type WebContents } from 'electron'
 import { join } from 'node:path'
@@ -9,7 +10,7 @@ import { installPreview, registerPreviewIpc } from './preview.js'
 import { Harness } from './harness.js'
 import { HomeMigrationError } from './home-data.js'
 import { localComputer, readComputers, saveComputers, sshAliases, type Computers } from './computers.js'
-import { RemoteConnection, type Computer } from './remote-connection.js'
+import { freeLocalPort, RemoteConnection, type Computer } from './remote-connection.js'
 import { copyCredentials, planCredentialCopy, RemoteError, sshArguments } from './remote-install.js'
 
 app.setName('SymphonAI')
@@ -66,6 +67,11 @@ async function run() {
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } })
   const machines = new Map<string, Machine>()
   const senderMachine = new Map<WebContents, Machine>()
+  const mobile = { port: await freeLocalPort(), secret: randomBytes(32).toString('hex') }
+  const mobileDirectory = await mkdtemp(join(tmpdir(), 'symphonai-mobile-'))
+  const secretFile = join(mobileDirectory, 'secret')
+  await writeFile(secretFile, mobile.secret, { mode: 0o600, flag: 'wx' })
+  process.env.SYMPHONAI_MOBILE = JSON.stringify({ port: mobile.port, secretFile, computer: 'mac', version: app.getVersion() })
   const local = new Harness(app.isPackaged ? process.resourcesPath : undefined)
   let addWindow: BrowserWindow | undefined
   let selected = 'local'
@@ -294,7 +300,7 @@ async function run() {
   }
 
   function addRemote(computer: Computer) {
-    const machine: Machine = { computer, remote: new RemoteConnection(computer), generation: 0,
+    const machine: Machine = { computer, remote: new RemoteConnection(computer, mobile), generation: 0,
       retries: 0, ready: false, state: 'reconnecting' }
     machines.set(computer.id, machine)
     void connect(machine, true)
@@ -506,7 +512,8 @@ async function run() {
       machine.remote?.dispose()
       detach(machine)
     }
-    void local.dispose().finally(() => { quitAllowed = true; app.quit() })
+    void local.dispose().finally(() => rm(mobileDirectory, { recursive: true, force: true }))
+      .finally(() => { quitAllowed = true; app.quit() })
   })
   process.on('SIGTERM', () => app.quit())
   process.on('SIGINT', () => app.quit())
