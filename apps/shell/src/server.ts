@@ -396,7 +396,7 @@ async function phoneStatus() {
   return { ...phone, lan, enabled: !!phone, certificate, pairingId: pairing?.id, devices: await devices() }
 }
 
-type Pairing = { id: string; name: string; digest: Buffer; expires: number; wrong: number; timer: NodeJS.Timeout }
+type Pairing = { id: string; name: string; phone: Phone; digest: Buffer; expires: number; wrong: number; timer: NodeJS.Timeout }
 let pairing: Pairing | undefined
 let pendingPhone = Promise.resolve<unknown>(undefined)
 function serializePhone<T>(operation: () => Promise<T>) {
@@ -410,8 +410,12 @@ function clearPairing() {
   pairing = undefined
 }
 
-async function applyPairingMode(phone: Phone, open: boolean) {
+async function writePairingMode(phone: Phone, open: boolean) {
   await publish(caddyFile, renderCaddy(phone, await mobilePort(), [...publishedPorts], open))
+}
+
+async function applyPairingMode(phone: Phone, open: boolean) {
+  await writePairingMode(phone, open)
   try { await systemctl('reload', 'symphonai-caddy.service') }
   catch (error) {
     if (open) throw error
@@ -438,7 +442,7 @@ function finishPairing({ code, csr }: PairInput) {
     const active = pairing
     if (!active) return
     const phone = await configured()
-    if (!phone) { clearPairing(); return }
+    if (!phone) { await closePairing(active.phone); return }
     if (Date.now() >= active.expires) { await closePairing(phone); return }
     if (typeof code !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(code) || !timingSafeEqual(pairingDigest(code), active.digest)) {
       if (++active.wrong >= 5) await closePairing(phone)
@@ -516,7 +520,7 @@ export function phoneRequest(method: string, value?: Record<string, unknown>) {
           if (pairing?.id === id) await closePairing(previous)
         }).catch(() => {})
       }, expires - Date.now()).unref()
-      pairing = { id, name, digest: pairingDigest(code), expires, wrong: 0, timer }
+      pairing = { id, name, phone: previous, digest: pairingDigest(code), expires, wrong: 0, timer }
       // Both the Board plugin and this route run in the Ubuntu Harness process.
       Object.assign(globalThis, { [pairingHandler]: finishPairing })
       try { await applyPairingMode(previous, true) }
@@ -529,7 +533,10 @@ export function phoneRequest(method: string, value?: Record<string, unknown>) {
     }
     if (value?.action === 'remove' && typeof value.id === 'string' && /^[a-f0-9-]{36}$/.test(value.id)) {
       await forgetDevice(value.id)
-      clearPairing()
+      if (pairing) {
+        await writePairingMode(previous, false)
+        clearPairing()
+      }
       // Restart drops existing connections and session tickets as well as the removed leaf.
       await systemctl('restart', 'symphonai-caddy.service')
       return {}
