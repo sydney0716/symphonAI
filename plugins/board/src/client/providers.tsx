@@ -5,12 +5,21 @@ import { billingChanged } from './billing.js'
 import { computerBridge, useComputerSnapshot } from './computers.js'
 import type { ComputerEstimate } from '../../../../apps/shell/src/computer-contract.js'
 import { PricePopup } from './price-popup.js'
-import type { KeyProvider, ProviderKeys } from './provider-keys.js'
+import { providerGroup, providerName, type KeyProvider, type ProviderKeys } from './provider-keys.js'
 import { SettingsActions } from './settings-controls.js'
 
 type Change = 'balance' | 'top-up' | 'set-key' | 'api-key'
-type TableRow = Omit<ProviderRow, 'id'> & { id: string; name: string; billingId?: Provider; authentication?: KeyProvider }
-type Editor = { row: TableRow; action: Change }
+type TableRow = Omit<ProviderRow, 'id'> & { id: string; name: string; billingId?: Provider; routes: KeyProvider[] }
+type Editor = { row: TableRow; action: Change; authentication?: KeyProvider }
+function apiKeys(row: TableRow): KeyProvider[] {
+  const unique = new Map<string, KeyProvider>()
+  for (const route of row.routes) {
+    if (route.ref && route.credential?.configured && !unique.has(route.ref)) unique.set(route.ref, route)
+  }
+  return [...unique.values()]
+}
+
+const addableRoute = (row: TableRow) => row.routes.find(route => route.ref && route.credential?.writable)
 const labels: Record<Change, string> = { balance: 'Set balance', 'top-up': 'Add top-up', 'set-key': 'Billing key', 'api-key': 'API key' }
 const url = () => new URL('symphonai/providers', document.baseURI)
 const money = (value: Money) => new Intl.NumberFormat(undefined, {
@@ -38,6 +47,8 @@ export function ProvidersSettings({ keys, children }: { keys: ProviderKeys; chil
   const [directory, setDirectory] = useState<KeyProvider[]>()
   const [keyError, setKeyError] = useState(false)
   const [showPrices, setShowPrices] = useState(false)
+  const [showPicker, setShowPicker] = useState(false)
+  const [search, setSearch] = useState('')
   const keyRevision = useRef(0)
   const loadKeys = async () => {
     const revision = ++keyRevision.current
@@ -99,9 +110,25 @@ export function ProvidersSettings({ keys, children }: { keys: ProviderKeys; chil
     return () => { active = false; clearTimeout(timer) }
   }, [bridge, connectionKey])
 
+  const dialogOpen = showPicker || !!editor
   useEffect(() => {
-    if (editor && !dialog.current?.open) dialog.current?.showModal()
-  }, [editor])
+    if (!dialogOpen) return
+    if (!dialog.current?.open) dialog.current?.showModal()
+    const dismiss = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || !dialog.current?.open) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (!busy) { setEditor(undefined); setShowPicker(false) }
+    }
+    window.addEventListener('keydown', dismiss, true)
+    return () => window.removeEventListener('keydown', dismiss, true)
+  }, [dialogOpen, busy])
+
+  const editApiKey = (row: TableRow, authentication: KeyProvider) => {
+    setRowMessage(undefined)
+    setEditor({ row, action: 'api-key', authentication })
+    setShowPicker(false)
+  }
 
   const operate = async (row: TableRow, action: Exclude<Change, 'api-key'> | 'refresh' | 'remove-key', values: Record<string, unknown> = {}) => {
     if (!row.billingId) return
@@ -122,12 +149,11 @@ export function ProvidersSettings({ keys, children }: { keys: ProviderKeys; chil
     }
   }
 
-  const changeApiKey = async (row: TableRow, value?: string) => {
-    if (!row.authentication) return
+  const changeApiKey = async (row: TableRow, authentication: KeyProvider, value?: string) => {
     setBusy(true)
     setRowMessage(undefined)
     try {
-      await keys.write(row.authentication, value)
+      await keys.write(authentication, value)
       setEditor(undefined)
       void loadKeys()
       const attempt = ++revision.current
@@ -155,31 +181,33 @@ export function ProvidersSettings({ keys, children }: { keys: ProviderKeys; chil
       ? money({ amount: part.amount, currency: 'USD' }) + (part.partial ? ' (partial)' : '') : 'Unavailable'}`).join(' · ')
     return { amount, title }
   }
-  const missingBilling = (id: Provider): ProviderRow => ({ id, copyable: false, billingKey: false, estimate: null })
-  const table: TableRow[] = (directory ?? []).map(authentication => ({
-    id: authentication.id,
-    name: authentication.id === 'google' && authentication.name === 'google' ? 'Google Gemini' : authentication.name,
-    authentication, copyable: false, billingKey: false, estimate: null,
-  }))
-  for (const id of providerIds) {
-    const data = rows?.find(row => row.id === id) ?? missingBilling(id)
-    const exact = table.findIndex(row => row.id === id)
-    const alias = id === 'deepseek' ? 'deepseek-official' : id === 'moonshot' ? 'moonshotai' : undefined
-    const index = exact >= 0 ? exact : table.findIndex(row => row.id === alias)
-    if (index >= 0) {
-      const { id: route, name, authentication } = table[index]
-      table[index] = { ...data, id: route, name: name === route ? providers[id].name : name, authentication, billingId: id }
-    } else if (rows?.some(row => row.id === id) || connected.some(computer => {
-      const estimate = byComputer.get(computer.id)
-      const amount = estimate?.amounts[id]
-      return typeof amount === 'number' ? amount !== 0 : amount === null && !estimate?.partial
-    })) {
-      table.push({ ...data, name: providers[id].name, billingId: id })
-    }
+  const grouped = new Map<string, TableRow>()
+  for (const route of directory ?? []) {
+    const id = providerGroup(route.id)
+    const group = grouped.get(id)
+    if (group) {
+      group.routes.push(route)
+      if (route.id === id) group.name = providerName(id, route.name)
+    } else grouped.set(id, {
+      id, name: providerName(id, route.id === id ? route.name : undefined), routes: [route],
+      copyable: false, billingKey: false, estimate: null,
+    })
   }
-  table.sort((a, b) => a.name.localeCompare(b.name))
-  const nameCounts = new Map<string, number>()
-  for (const { name } of table) nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1)
+  for (const billingId of providerIds) {
+    const group = grouped.get(billingId)
+    const data = rows?.find(row => row.id === billingId)
+    if (!group && !data?.billingKey) continue
+    grouped.set(billingId, { copyable: false, billingKey: false, estimate: null, ...data,
+      id: billingId, billingId, routes: group?.routes ?? [], name: providers[billingId].name })
+  }
+  const table = [...grouped.values()].sort((a, b) => a.name.localeCompare(b.name))
+  for (const row of table) {
+    const preferred = row.id === 'deepseek' ? 'deepseek-official' : row.id === 'moonshot' ? 'moonshotai' : row.id
+    row.routes.sort((a, b) => Number(b.id === preferred) - Number(a.id === preferred) || a.id.localeCompare(b.id))
+  }
+  const keyed = (row: TableRow) => row.billingKey || apiKeys(row).length > 0
+  const query = search.trim().toLocaleLowerCase()
+  const choices = table.filter(row => !keyed(row) && row.name.toLocaleLowerCase().includes(query))
   const warning = [
     keyError && 'Provider directory unavailable.', error,
     offline.length > 0 && `Estimates exclude offline computers: ${offline.map(computer => computer.label).join(', ')}.`,
@@ -189,9 +217,14 @@ export function ProvidersSettings({ keys, children }: { keys: ProviderKeys; chil
   return <section aria-labelledby="symphonai-providers">
     <style>{estimateStyles}</style>
     <header className="settings-heading"><h2 id="symphonai-providers">Providers<InlineWarning message={warning}/></h2>
-      <button type="button" onClick={() => setShowPrices(true)}>Prices</button></header>
+      <div className="settings-provider-actions">
+        <button type="button" onClick={() => setShowPrices(true)}>Prices</button>
+        <button type="button" aria-label="Add provider" title="Add provider" disabled={busy || !directory || (!rows && !error)}
+          onClick={() => { setSearch(''); setShowPicker(true) }}>+</button>
+      </div>
+    </header>
     {children}
-    {showPrices && <PricePopup providerIds={(directory ?? []).filter(row => row.credential?.configured).map(row => row.id)} close={() => setShowPrices(false)}/>}
+    {showPrices && <PricePopup providerIds={(directory ?? []).filter(row => row.priceConfigured).map(row => row.id)} close={() => setShowPrices(false)}/>}
     {!rows && !error && <p role="status">Loading providers…</p>}
     <div>
       <table role="table" className="settings-table settings-finance-table settings-adaptive-table">
@@ -199,11 +232,11 @@ export function ProvidersSettings({ keys, children }: { keys: ProviderKeys; chil
         {['Provider', 'Balance', 'Spent this month', 'Source', 'Estimated', 'API key', 'Billing key'].map(label => <th scope="col" key={label}>{label}</th>)}
         <th aria-label="Actions"/>
       </tr></thead><tbody>
-        {table.map(row => {
-          const { authentication } = row
-          const name = (nameCounts.get(row.name) ?? 0) > 1 ? `${row.name} (${row.id})` : row.name
+        {table.filter(keyed).map(row => {
+          const { name } = row
           const key = row.billingId && billingRef(row.billingId)
-          const hasApiKey = authentication?.credential?.configured === true
+          const configured = apiKeys(row)
+          const addable = addableRoute(row)
           const estimate = estimated(row)
           const balanceSource = row.balance?.source === 'provider' ? row.name
             : row.balance ? `Your entry · ${date(row.balance.at)}` : ''
@@ -224,9 +257,9 @@ export function ProvidersSettings({ keys, children }: { keys: ProviderKeys; chil
             <td data-label="Spent this month">{row.spent ? money(row.spent) : '—'}</td>
             <td data-label="Source"><span title={row.refreshedAt ? `${source} · ${date(Date.parse(row.refreshedAt))}` : source}>{source || '—'}</span></td>
             <td data-label="Estimated"><EstimateValue amount={estimate.amount} breakdown={estimate.title}/></td>
-            <td data-label="API key">{hasApiKey ? <span aria-label="API key added">✅</span>
-              : authentication?.ref ? <button type="button" disabled={busy || !authentication.credential?.writable}
-                aria-label={`Add ${name} API key`} onClick={() => setEditor({ row, action: 'api-key' })}>+ Add</button> : '—'}</td>
+            <td data-label="API key">{configured.length ? <span aria-label="API key added">✅</span>
+              : addable ? <button type="button" disabled={busy}
+                aria-label={`Add ${name} API key`} onClick={() => editApiKey(row, addable)}>+ Add</button> : '—'}</td>
             <td data-label="Billing key">{key ? row.billingKey ? <span aria-label="Billing key added">✅</span>
               : <button type="button" disabled={busy} onClick={() => setEditor({ row, action: 'set-key' })}>+ Add</button> : '–'}</td>
             <td className="settings-action-cell"><SettingsActions label={`Actions for ${name}`}>
@@ -235,12 +268,15 @@ export function ProvidersSettings({ keys, children }: { keys: ProviderKeys; chil
                 <button type="button" disabled={busy} onClick={() => setEditor({ row, action: 'top-up' })}>Add top-up</button>
               </>}
               {row.billingId && <button type="button" disabled={busy} onClick={() => { void operate(row, 'refresh') }}>Refresh now</button>}
-              {hasApiKey && authentication?.credential?.writable && <>
-                <button type="button" disabled={busy} onClick={() => setEditor({ row, action: 'api-key' })}>Change API key</button>
-                {authentication.credential.source === 'file' && <button type="button" disabled={busy} onClick={() => {
-                  if (window.confirm(`Remove the ${name} API key?`)) void changeApiKey(row)
-                }}>Remove API key</button>}
-              </>}
+              {configured.filter(route => route.credential?.writable).map(route => {
+                const suffix = configured.length > 1 ? ` · ${providerName(route.id)}` : ''
+                return <div key={route.ref}>
+                  <button type="button" disabled={busy} onClick={() => editApiKey(row, route)}>Change API key{suffix}</button>
+                  {route.credential?.source === 'file' && <button type="button" disabled={busy} onClick={() => {
+                    if (window.confirm(`Remove the ${name} API key${suffix}?`)) void changeApiKey(row, route)
+                  }}>Remove API key{suffix}</button>}
+                </div>
+              })}
               {key && row.billingKey && <>
                 <button type="button" disabled={busy} onClick={() => setEditor({ row, action: 'set-key' })}>Change billing key</button>
                 <button type="button" disabled={busy} onClick={() => {
@@ -258,43 +294,57 @@ export function ProvidersSettings({ keys, children }: { keys: ProviderKeys; chil
         })}
       </tbody></table>
     </div>
-    {editor && <dialog ref={dialog} aria-label={labels[editor.action]} onCancel={event => {
+    {dialogOpen && <dialog ref={dialog} className={showPicker ? 'settings-provider-dialog' : undefined}
+      aria-label={editor ? labels[editor.action] : 'Add provider'} onCancel={event => {
       event.preventDefault()
-      if (!busy) setEditor(undefined)
+      if (!busy) { setEditor(undefined); setShowPicker(false) }
     }}>
-      <h4>{labels[editor.action]} · {editor.row.name}
-        <InlineWarning message={rowMessage?.id === editor.row.id && !rowMessage.success ? rowMessage.text : undefined}/>
-      </h4>
-      <form onSubmit={event => {
-        event.preventDefault()
-        const form = event.currentTarget
-        const data = new FormData(form)
-        if (editor.action === 'api-key') {
-          const value = String(data.get('api-key') ?? '').trim()
-          form.reset()
-          if (value) void changeApiKey(editor.row, value)
-        } else if (editor.action === 'set-key') {
-          const key = String(data.get('billing-key') ?? '').trim()
-          const team = data.get('team')
-          form.reset()
-          void operate(editor.row, editor.action, { key, ...(team ? { team } : {}) })
-        } else {
-          void operate(editor.row, editor.action, { amount: Number(data.get('amount')), currency: data.get('currency') })
-        }
-      }}>
-        {editor.action === 'api-key' ? <label>API key <input name="api-key" type="password" required maxLength={4096} autoComplete="off"/></label>
-          : editor.action === 'set-key' ? <>
-          <label>Billing key <input name="billing-key" type="password" required maxLength={1024} autoComplete="off"/></label>
-          {editor.row.billingId === 'xai' && <label>Team ID <input name="team" required defaultValue={editor.row.team} maxLength={36}/></label>}
-        </> : <>
-          <label>Amount <input name="amount" required type="number" step="any" min={0} max={1e9}/></label>
-          <label>Currency <select name="currency" defaultValue={editor.row.balance?.currency ?? 'USD'}>
-            <option>USD</option>{(editor.row.billingId === 'moonshot' || editor.row.billingId === 'deepseek') && <option>CNY</option>}
-          </select></label>
-        </>}
-        <button type="submit" disabled={busy}>Save</button>
-        <button type="button" disabled={busy} onClick={() => setEditor(undefined)}>Cancel</button>
-      </form>
+      {showPicker && <div className="settings-provider-picker">
+        <header className="settings-heading"><h3>Add provider</h3>
+          <button type="button" aria-label="Close provider picker" onClick={() => setShowPicker(false)}>×</button></header>
+        <input type="search" autoFocus aria-label="Search providers" placeholder="Search providers" value={search}
+          onChange={event => setSearch(event.target.value)}/>
+        {choices.length ? <ul>{choices.map(row => {
+          const route = addableRoute(row)
+          return <li key={row.id}><button type="button" disabled={!route} title={route ? undefined : 'API key setup is unavailable for this provider'}
+            onClick={() => { if (route) editApiKey(row, route) }}>{row.name}</button></li>
+        })}</ul> : <p role="status">No matching providers.</p>}
+      </div>}
+      {editor && <div>
+        <h4>{labels[editor.action]} · {editor.row.name}
+          <InlineWarning message={rowMessage?.id === editor.row.id && !rowMessage.success ? rowMessage.text : undefined}/>
+        </h4>
+        <form onSubmit={event => {
+          event.preventDefault()
+          const form = event.currentTarget
+          const data = new FormData(form)
+          if (editor.action === 'api-key') {
+            const value = String(data.get('api-key') ?? '').trim()
+            form.reset()
+            if (value && editor.authentication) void changeApiKey(editor.row, editor.authentication, value)
+          } else if (editor.action === 'set-key') {
+            const key = String(data.get('billing-key') ?? '').trim()
+            const team = data.get('team')
+            form.reset()
+            void operate(editor.row, editor.action, { key, ...(team ? { team } : {}) })
+          } else {
+            void operate(editor.row, editor.action, { amount: Number(data.get('amount')), currency: data.get('currency') })
+          }
+        }}>
+          {editor.action === 'api-key' ? <label>API key <input name="api-key" type="password" autoFocus required maxLength={4096} autoComplete="off"/></label>
+            : editor.action === 'set-key' ? <>
+            <label>Billing key <input name="billing-key" type="password" required maxLength={1024} autoComplete="off"/></label>
+            {editor.row.billingId === 'xai' && <label>Team ID <input name="team" required defaultValue={editor.row.team} maxLength={36}/></label>}
+          </> : <>
+            <label>Amount <input name="amount" required type="number" step="any" min={0} max={1e9}/></label>
+            <label>Currency <select name="currency" defaultValue={editor.row.balance?.currency ?? 'USD'}>
+              <option>USD</option>{(editor.row.billingId === 'moonshot' || editor.row.billingId === 'deepseek') && <option>CNY</option>}
+            </select></label>
+          </>}
+          <button type="submit" disabled={busy}>Save</button>
+          <button type="button" disabled={busy} onClick={() => setEditor(undefined)}>Cancel</button>
+        </form>
+      </div>}
     </dialog>}
   </section>
 }

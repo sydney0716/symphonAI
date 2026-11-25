@@ -50,6 +50,15 @@ export const settingsTableStyles = `
 .symphonai-settings .settings-finance-table col:last-child{width:5%}
 .symphonai-settings .provider-name-row{display:flex;align-items:baseline;gap:4px}
 .symphonai-settings .provider-name-row:has([role=status]) .provider-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.settings-provider-actions{display:flex;gap:8px}
+.settings-provider-dialog{padding:16px;border:1px solid color-mix(in srgb,currentColor 25%,transparent);border-radius:12px;background:Canvas;color:CanvasText}
+.settings-provider-dialog::backdrop{background:#0005}
+.settings-provider-picker{width:min(23em,75vw)}
+.settings-provider-picker input{width:100%;margin-top:12px}
+.settings-provider-picker ul{list-style:none;margin:8px 0 0;padding:0;max-height:min(45vh,22em);overflow:auto}
+.settings-provider-picker li button{display:block;width:100%;text-align:left;padding:7px 9px;border:0;border-radius:5px;background:transparent;color:inherit;font:inherit}
+.settings-provider-picker li button:enabled:hover{background:color-mix(in srgb,currentColor 8%,transparent);cursor:pointer}
+.settings-provider-picker li button:disabled{opacity:.55}
 .symphonai-price-popup{padding:0;border:1px solid color-mix(in srgb,currentColor 25%,transparent);border-radius:12px;width:min(780px,calc(100vw - 32px));max-height:85vh;background:Canvas;color:CanvasText}
 .symphonai-price-popup::backdrop{background:#0005}
 .symphonai-price-content{padding:16px;min-width:0}
