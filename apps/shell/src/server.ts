@@ -37,7 +37,7 @@ const admin = join(caddyRoot, 'admin.sock')
 const curlConfig = join(state, 'duckdns.curl')
 const testIssuer = process.env.SYMPHONAI_PHONE_FIXTURE === '1'
 type Phone = { domain: string; externalPort: number; update: boolean }
-type Device = { id: string; name: string; expires: string }
+type Device = { id: string; name: string; expires: string; addedAt?: string }
 
 async function optional(file: string) {
   return readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => {
@@ -103,7 +103,15 @@ async function devices() {
     return []
   })
   return Promise.all(entries.filter(name => /^[0-9a-f-]{36}\.json$/.test(name))
-    .map(async name => JSON.parse(await readFile(join(leaves, name), 'utf8')) as Device))
+    .map(async name => {
+      const device = JSON.parse(await readFile(join(leaves, name), 'utf8')) as Device
+      if (device.addedAt) return device
+      try {
+        const certificate = await optional(join(trustedLeaves, name.replace(/\.json$/, '.pem')))
+        if (certificate) return { ...device, addedAt: new X509Certificate(certificate).validFromDate.toISOString() }
+      } catch { /* Older metadata remains usable without its certificate date. */ }
+      return device
+    }))
 }
 
 async function prepareCA() {
@@ -156,11 +164,13 @@ extendedKeyUsage = clientAuth
     ])
     const certificate = await tool('/usr/bin/openssl', ['ca', '-batch', '-notext', '-utf8', '-in', join(directory, 'request.pem'), '-subj', '/CN=' + subject,
       '-cert', join(ca, 'ca.pem'), '-keyfile', join(ca, 'ca.key'), '-config', configuration], undefined, { SYMPHONAI_CA_STAGE: directory })
-    const expires = new X509Certificate(certificate).validToDate.toISOString()
+    const leaf = new X509Certificate(certificate)
+    const expires = leaf.validToDate.toISOString()
+    const addedAt = leaf.validFromDate.toISOString()
     const chain = [await readFile(join(ca, 'ca.pem'), 'utf8')]
     try {
       await publish(join(trustedLeaves, id + '.pem'), certificate)
-      await publish(join(leaves, id + '.json'), JSON.stringify({ id, name, expires }))
+      await publish(join(leaves, id + '.json'), JSON.stringify({ id, name, expires, addedAt }))
     } catch (error) {
       await forgetDevice(id)
       throw error

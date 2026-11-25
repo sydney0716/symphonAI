@@ -53,7 +53,7 @@ export function cardsFor(snapshot: BoardSnapshot | undefined, running: Set<strin
       cards.push({
         id: entryId(entry), title: entryTitle(entry), entry, owner: agent.id, date: entry.created_at,
         lane: pending ? 'Needs you' : active ? 'Running' : 'Done',
-        status: [status, agent.role === 'leader' ? 'Leader' : agentName(agent, index), agent.role === 'leader' ? agent.model?.name : undefined, entry.loop_id, phaseLabel(roadmap, entry.phase), usage?.items[entryId(entry)] && costLabel(usage.items[entryId(entry)])].filter(Boolean).join(' · '),
+        status: [status, agent.role === 'leader' ? 'Orchestration' : agentName(agent, index), agent.role === 'leader' ? agent.model?.name : undefined, entry.loop_id, phaseLabel(roadmap, entry.phase), usage?.items[entryId(entry)] && costLabel(usage.items[entryId(entry)])].filter(Boolean).join(' · '),
       })
     }
   }

@@ -1,3 +1,4 @@
+import { registerBrand } from './brand.js'
 import { registerComputerTree } from './computers.js'
 import { AwakeIndicator } from './awake.js'
 import { registerPreview } from './preview.js'
@@ -94,6 +95,11 @@ function AgentsPanel(props: ScopeStandardProps<'session'> & Actions) {
 }
 
 const styles = `
+.symphonai-more{position:relative;font:inherit}
+.symphonai-more summary{cursor:pointer;list-style:none;border-radius:6px;padding:6px 8px}
+.symphonai-more button{position:absolute;bottom:100%;left:0;z-index:1;min-width:110px;text-align:left;border:1px solid var(--dsw-alias-border-default,currentColor);border-radius:6px;padding:8px 12px;color:inherit;background:var(--dsw-alias-interactive-bg-default,Canvas);font:inherit;cursor:pointer}
+.symphonai-more summary:hover,.symphonai-more button:hover{background:color-mix(in srgb,CanvasText 9%,Canvas)}
+
 .symphonai-agents-action{font:inherit;color:inherit;background:transparent;border:1px solid color-mix(in srgb,currentColor 18%,transparent);border-radius:7px;padding:5px 9px;cursor:pointer;white-space:normal}
 .symphonai-agents-panel{box-sizing:border-box;padding:16px;color:inherit;font:inherit;overflow:auto;min-width:0;height:100%}
 .symphonai-settings section{margin-block:20px}
@@ -140,6 +146,7 @@ export function apply(ctx: Context): void {
     document.head.append(style)
     return () => style.remove()
   })
+  registerBrand(ctx)
   registerSettings(ctx)
   registerComputerTree(ctx)
   registerPreviewChips(ctx)
@@ -155,7 +162,7 @@ export function apply(ctx: Context): void {
   registerChat(ctx, actions)
   ctx.effect(() => ctx.sidebarRightTabs.register({
     id: ID, kind: KIND, title: () => 'Agents',
-    guide: [{ id: 'agents', order: 10, title: () => 'Agents', description: () => 'Leader and agents in this conversation' }],
+    guide: [{ id: 'agents', order: 10, title: () => 'Agents', description: () => 'Orchestration and agents in this conversation' }],
   }))
   ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
     name: 'sidebar.right.pane.tab', key: ID, inject: () => actions,

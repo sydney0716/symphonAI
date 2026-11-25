@@ -6,7 +6,8 @@ import type { Context } from '@deepseek-ai/cordis'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import { z } from 'zod'
-import { addUsage, emptyUsage, loadPrices, modelSteps, routeFor, stepUsage, type PriceOverride, type UsageTotal } from './usage.js'
+import { registerProviderBilling } from './provider-billing.js'
+import { addUsage, emptyUsage, loadPrices, modelSteps, promptTokens, routeFor, stepUsage, type PriceOverride, type UsageTotal } from './usage.js'
 
 const admin = credentialRef('SYMPHONAI_ANTHROPIC_ADMIN_KEY')
 const hour = 3_600_000
@@ -153,7 +154,7 @@ async function estimateDays(ctx: Context, range: ReturnType<typeof dateRange>, o
         const price = await prices
         const date = dayOf(event.time), key = rowKey(date, route.model)
         if (!estimates.has(key)) estimates.set(key, { date, model: route.model, total: emptyUsage() })
-        addUsage(estimates.get(key)!.total, stepUsage(event, price(route)))
+        addUsage(estimates.get(key)!.total, stepUsage(event, price(route, promptTokens(event))))
       }
     }))
   }
@@ -161,6 +162,7 @@ async function estimateDays(ctx: Context, range: ReturnType<typeof dateRange>, o
 }
 
 export function createBilling(ctx: Context, settings: () => { apiKeyId: string; overrides: readonly PriceOverride[] }, origin = 'https://api.anthropic.com') {
+  registerProviderBilling(ctx, () => settings().overrides)
   const file = dshHomePath('symphonai', 'billing', 'anthropic.json')
   const saved = readFile(file, 'utf8').then(text => cacheSchema.parse(JSON.parse(text))).catch(() => undefined)
   let latest: Cache | undefined
@@ -193,8 +195,9 @@ export function createBilling(ctx: Context, settings: () => { apiKeyId: string; 
   }
   const view = async (force = false): Promise<BillingView> => {
     const now = Date.now()
-    const { apiKeyId, overrides } = settings()
-    const scope = apiKeyId ? "Harness's API key" as const : 'Whole organization' as const
+    const { overrides } = settings()
+    const apiKeyId = ''
+    const scope = 'Whole organization' as const
     const stored = await saved
     if (!(await describe()).configured) return { scope, rows: [], data_refreshed_at: null, message: 'Set an Anthropic admin key to load billing.' }
     if (!inFlight && (force || now - Math.max(lastAttempt, latest?.checkedAt ?? stored?.checkedAt ?? 0) >= hour)) {

@@ -21,6 +21,7 @@ export interface ComputerRow {
   id: string
   label: string
   remote: boolean
+  addedAt?: string
   state: 'connected' | 'reconnecting' | 'offline'
   catalog?: ComputerCatalog
   error?: string
@@ -56,4 +57,5 @@ export interface ComputersBridge {
   rename(computerId: string, label: string): Promise<void>
   remove(computerId: string): Promise<void>
   makeDefault(computerId: string): Promise<void>
+  copyProviderKey(computerId: string, provider: string): Promise<'copied' | 'canceled' | 'missing'>
 }

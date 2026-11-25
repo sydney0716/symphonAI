@@ -1,8 +1,5 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { userInfo } from 'node:os'
-import { dirname } from 'node:path'
 import { promisify } from 'node:util'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
@@ -35,8 +32,7 @@ ResultActive=yes`
   return { rule, command: `sudo tee ${path} >/dev/null <<'SYMPHONAI_KEEP_AWAKE'\n${rule}\nSYMPHONAI_KEEP_AWAKE` }
 }
 
-export function keepAwake(file: string, log: (message: string) => void, releaseAfter = 120_000) {
-  let enabled = true
+export function keepAwake(_file: string, log: (message: string) => void, releaseAfter = 120_000) {
   let busy = false
   let held = false
   let warned = false
@@ -46,17 +42,6 @@ export function keepAwake(file: string, log: (message: string) => void, releaseA
   let disposed = false
   let child: ChildProcess | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
-  const initialized = readFile(file, 'utf8').then(raw => {
-    const saved: unknown = JSON.parse(raw)
-    if (typeof saved !== 'boolean') throw new Error()
-    enabled = saved
-  }).catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== 'ENOENT') {
-      enabled = false
-      log('Could not read the keep-awake setting.')
-    }
-  })
-  let updates = initialized
   const release = () => {
     clearTimeout(timer)
     const pid = child?.pid
@@ -68,7 +53,7 @@ export function keepAwake(file: string, log: (message: string) => void, releaseA
   }
   const update = () => {
     clearTimeout(timer)
-    if (disposed || !enabled) { release(); return }
+    if (disposed) { release(); return }
     if (!busy) {
       if (child) timer = setTimeout(release, releaseAfter)
       return
@@ -106,7 +91,7 @@ export function keepAwake(file: string, log: (message: string) => void, releaseA
     inhibitor.once('error', ended)
     inhibitor.once('close', ended)
   }
-  const snapshot = () => ({ enabled, held })
+  const snapshot = () => ({ enabled: true, held })
   const status = async () => {
     const permission = needsPermission ? await instructions : undefined
     return { ...snapshot(), working, needsPermission, permission: needsPermission ? permission : undefined }
@@ -114,7 +99,6 @@ export function keepAwake(file: string, log: (message: string) => void, releaseA
   return {
     snapshot,
     async setBusy(value: boolean) {
-      await initialized
       if (busy === value) return
       busy = value
       update()
@@ -124,33 +108,9 @@ export function keepAwake(file: string, log: (message: string) => void, releaseA
         response.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
         response.end(JSON.stringify(payload))
       }
-      if (request.method === 'GET') { await updates; return reply(200, await status()) }
-      if (request.method !== 'POST') { response.setHeader('Allow', 'GET, POST'); return reply(405) }
-      try {
-        let body = ''
-        request.setEncoding('utf8')
-        for await (const chunk of request.iterator({ destroyOnReturn: false })) {
-          body += chunk
-          if (body.length > 128) { request.resume(); return reply(413) }
-        }
-        const value: unknown = JSON.parse(body)
-        if (typeof value !== 'boolean') return reply(400)
-        const save = updates.then(async () => {
-          const temporary = file + '.' + randomUUID()
-          await mkdir(dirname(file), { recursive: true, mode: 0o700 })
-          try {
-            await writeFile(temporary, JSON.stringify(value), { mode: 0o600, flag: 'wx' })
-            await rename(temporary, file)
-          } finally { await rm(temporary, { force: true }) }
-          if (enabled !== value) {
-            enabled = value
-            update()
-          }
-        })
-        updates = save.catch(() => {})
-        await save
-      } catch (error) { return reply(error instanceof SyntaxError ? 400 : 503) }
-      return reply(200, await status())
+      if (request.method === 'GET') return reply(200, await status())
+      response.setHeader('Allow', 'GET')
+      return reply(405)
     },
     dispose() { disposed = true; release() },
   }

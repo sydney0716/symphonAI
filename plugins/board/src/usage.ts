@@ -2,10 +2,11 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionLogSnapshot } from '@deepseek-ai/dsh-session-query'
 import { modelKey, type ModelRoute } from './roles.js'
-import { builtInPrice } from './prices.js'
+import { builtInPrice, officialPrice, providerPricingPage, tokenFields } from './prices.js'
+import { currentLivePrices, startLivePrices } from './live-prices.js'
 import type { BoardSnapshot, Entry } from './work.js'
 
-export const tokenFields = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens'] as const
+export { tokenFields } from './prices.js'
 export type Prices = Partial<Record<typeof tokenFields[number], number>>
 export type PriceOverride = ModelRoute & { prices: Prices }
 export type PriceSource = { kind: 'override' | 'catalog' } | { kind: 'built-in'; source: string; as_of: string }
@@ -51,36 +52,99 @@ export function catalogPrices(model: unknown): Prices | undefined {
   return Object.keys(prices).length ? prices : undefined
 }
 
-export async function loadPrices(ctx: Context, routes: readonly ModelRoute[], overrides: readonly PriceOverride[]) {
-  const catalog = new Map((await Promise.all([...new Set(routes.map(route => route.provider))].map(async provider => {
-    try { return (await ctx.llm.listModels(provider)).map(model => [modelKey({ provider, model: model.id }), catalogPrices(model)] as const) }
-    catch { return [] }
-  }))).flat())
+export type DisplayPriceSource = { kind: 'override' | 'official' | 'OpenRouter' | 'built-in'; source?: string; as_of?: string }
+export type DisplayPrices = { prices: Prices; sources: Partial<Record<typeof tokenFields[number], DisplayPriceSource>> }
+export type PriceTableRow = ModelRoute & DisplayPrices & { page?: string; tier?: string }
+type LiveLookup = Awaited<ReturnType<ReturnType<typeof currentLivePrices>['lookup']>>
+
+export function priceResolver(live: LiveLookup, overrides: readonly PriceOverride[]) {
   const saved = new Map(overrides.map(row => [modelKey(row), row.prices]))
-  const resolved = new Map<string, ModelPrices>()
-  return (route: ModelRoute): ModelPrices => {
-    const key = modelKey(route)
-    const existing = resolved.get(key)
-    if (existing) return existing
-    const override = saved.get(key)
-    const listing = catalog.get(key)
-    const builtIn = builtInPrice(route)
-    const result: ModelPrices = { prices: {}, sources: {} }
+  return (route: ModelRoute, prompt = 0): DisplayPrices & { tier?: string } => {
+    const override = saved.get(modelKey(route))
+    const rule = officialPrice(route, prompt)
+    const fromRouter = rule ? undefined : live(route)
+    const fallback = builtInPrice(route)
+    const result: DisplayPrices & { tier?: string } = { prices: {}, sources: {} }
+    if (rule?.threshold !== undefined) result.tier = `Higher rates apply ${rule.inclusive ? 'at or above' : 'above'} ${rule.threshold.toLocaleString('en-US')} prompt tokens.`
     for (const field of tokenFields) {
-      const rate = override?.[field] ?? listing?.[field] ?? builtIn?.prices[field]
-      if (rate === undefined) continue
+      if (override?.[field] !== undefined) {
+        result.prices[field] = override[field]
+        result.sources[field] = { kind: 'override' }
+        continue
+      }
+      const quote = rule ?? (fromRouter?.prices[field] !== undefined ? fromRouter : fallback)
+      const rate = quote?.prices[field]
+      if (rate === undefined || !quote) continue
       result.prices[field] = rate
-      result.sources[field] = override?.[field] !== undefined ? { kind: 'override' }
-        : listing?.[field] !== undefined ? { kind: 'catalog' }
-        : { kind: 'built-in', source: builtIn!.source, as_of: builtIn!.as_of }
+      result.sources[field] = { kind: rule ? 'official' : quote === fromRouter ? 'OpenRouter' : 'built-in',
+        source: quote.source, as_of: quote.as_of }
     }
-    resolved.set(key, result)
     return result
   }
 }
 
+export async function loadPrices(_ctx: Context, _routes: readonly ModelRoute[], overrides: readonly PriceOverride[]) {
+  const lookup = priceResolver(await currentLivePrices().lookup(), overrides)
+  return (route: ModelRoute, prompt = 0): ModelPrices => {
+    const { prices, sources } = lookup(route, prompt)
+    const adapted: ModelPrices['sources'] = {}
+    for (const field of tokenFields) {
+      const source = sources[field]
+      if (!source) continue
+      adapted[field] = source.kind === 'built-in' ? { kind: 'built-in', source: source.source!, as_of: source.as_of! }
+        : { kind: source.kind === 'override' ? 'override' : 'catalog' }
+    }
+    return { prices, sources: adapted }
+  }
+}
+
+export function registerPriceFeed(ctx: Context, roles: () => readonly ModelRoute[], overrides: () => readonly PriceOverride[]) {
+  ctx.effect(startLivePrices)
+  let observed: { at: number; routes: Promise<ModelRoute[]> } | undefined
+  const used = async () => {
+    const sessions = await ctx.sessionQuery.listSessions()
+    const routes = new Map<string, ModelRoute>()
+    const ids = [...new Set(sessions.map(session => session.header.id))]
+    for (let index = 0; index < ids.length; index += 8) {
+      await Promise.all(ids.slice(index, index + 8).map(async id => {
+        const log = await ctx.sessionQuery.readSession(id).catch(() => undefined)
+        if (!log) return
+        for (const event of modelSteps(log)) {
+          const route = routeFor(event)
+          routes.set(modelKey(route), route)
+        }
+      }))
+    }
+    return [...routes.values()]
+  }
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact', path: '/symphonai/prices',
+    async resource(request) {
+      const rejection = ctx.connection.requestRejection(request)
+      if (rejection !== undefined) return new Response(null, { status: rejection })
+      if (request.method !== 'GET') return new Response(null, { status: 405, headers: { Allow: 'GET' } })
+      try {
+        if (!observed || Date.now() - observed.at >= 60_000) {
+          observed = { at: Date.now(), routes: used().catch(() => []) }
+        }
+        const manual = overrides()
+        const [history, live] = await Promise.all([observed.routes, currentLivePrices().lookup()])
+        const lookup = priceResolver(live, manual)
+        const routes = new Map([...roles(), ...history, ...manual].map(route => [modelKey(route), { provider: route.provider, model: route.model }]))
+        const rows: PriceTableRow[] = [...routes.values()].map(route => ({ ...route, ...lookup(route), page: providerPricingPage(route) }))
+        return Response.json(rows, { headers: { 'Cache-Control': 'no-store' } })
+      } catch { return Response.json({ error: 'Prices are unavailable.' }, { status: 503 }) }
+    },
+  }))
+}
+
 type Event = SessionLogSnapshot['events'][number]
 type Assistant = Extract<Event, { type: 'assistant/message' }>
+export function promptTokens(event: Assistant) {
+  const { inputTokens = 0, cacheReadTokens = 0, cacheWriteTokens = 0 } = event.data.usage ?? {}
+  return inputTokens + cacheReadTokens + cacheWriteTokens
+}
+
 export function stepUsage(event: Assistant, rates: ModelPrices): UsageTotal {
   const value = emptyUsage()
   value.steps = 1
@@ -217,7 +281,7 @@ export async function conversationUsage(ctx: Context, root: SessionId, snapshot:
       const item = plan?.id ?? (entry ? itemId(entry) : isLeader ? loopId ? `${loopId}:leader` : 'leader' : `${log.session.id}:unassigned`)
       const route = routeFor(event)
       const key = modelKey(route)
-      const usage = stepUsage(event, price(route))
+      const usage = stepUsage(event, price(route, promptTokens(event)))
       if (!items.has(item)) items.set(item, emptyUsage())
       if (!roles.has(role)) roles.set(role, emptyUsage())
       if (!models.has(key)) models.set(key, { ...route, ...emptyUsage() })

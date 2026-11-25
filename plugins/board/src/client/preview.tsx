@@ -309,7 +309,7 @@ function NativePreview({ sessionId, useTabInfo, bridge, remote }: PreviewProps &
         </button>
       </li>)}</ul>
     </section> : null}
-    {!target && <p>Right-click an HTML file and choose Open in Preview, or ask the Leader to show the app.</p>}
+    {!target && <p>Right-click an HTML file and choose Open in Preview, or ask Orchestration to show the app.</p>}
     {draft && <form className="symphonai-preview-editor" aria-label="Element note" onSubmit={event => {
       event.preventDefault()
       if (!draft.text.trim()) return

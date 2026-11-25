@@ -50,7 +50,8 @@ const styles = `
 .symphonai-computer-tree button:disabled{cursor:default;opacity:.6}
 .symphonai-computer-tree summary button{font-weight:600}
 .symphonai-computer-tree p{margin:4px 8px;font-size:.9em;overflow-wrap:anywhere}
-.symphonai-computer-tree .machine-actions{display:flex;flex-wrap:wrap;font-size:.87em;padding-left:11px;gap:2px}
+.symphonai-computer-tree .tree-add{float:inline-end}
+.symphonai-computer-tree .blank-conversation{opacity:.65;padding:4px 6px}
 .symphonai-computer-tree .computer-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#87919f;margin-inline:4px}
 .symphonai-computer-tree [data-state=connected]>.computer-dot{background:#2f9c64}
 .symphonai-computer-tree [data-state=reconnecting]>.computer-dot{background:#b67a13}
@@ -60,6 +61,8 @@ const styles = `
 .symphonai-computer-tree .conversation-row small{white-space:nowrap;opacity:.75}
 .symphonai-computer-tree .conversation-row[aria-current]{background:color-mix(in srgb,currentColor 13%,transparent)}
 `
+type SidebarConversation = ConversationRow & { blank?: boolean }
+
 function timeLabel(time: number) {
   if (!Number.isFinite(time) || time <= 0) return ''
   const elapsed = Math.max(0, Math.floor((Date.now() - time) / 60_000))
@@ -142,27 +145,31 @@ function ComputerTree({ bridge, useSessions, useSessionStatus, useWorkspaces, us
   const run = (action: Promise<unknown>) => { void action.catch(() => setMessage('Could not complete the computer action.')) }
   const archived = new Set(workspaces.archivedSessionIds)
   const group = new Set(workspaces.items.flatMap(workspace => [...workspace.sessionIds]))
-  const row = (id: SessionId): ConversationRow[] => {
+  const row = (id: SessionId): SidebarConversation[] => {
     const item = list.byId[id]
     if (!item || item.origin === 'subagent' || archived.has(id)) return []
     const status = statuses.get(id)
-    return [{ id, title: item.blank ? 'New conversation' : item.displayTitle, running: status?.running ?? item.running,
+    return [{ id, title: item.blank ? 'New conversation' : item.displayTitle, blank: item.blank, running: status?.running ?? item.running,
       waiting: Boolean(status?.pendingInteraction), updatedAt: item.updatedAt }]
   }
-  const own: ComputerCatalog = {
+  const own = {
     workspaces: workspaces.items.map(workspace => ({ id: workspace.workspaceId, title: workspace.title, conversations: workspace.sessionIds.flatMap(row) })),
     ungrouped: list.ids.filter(id => !group.has(id)).flatMap(row),
-  }
+  } satisfies ComputerCatalog
   const selectedConversation = list.ids.find(id => (list.byId[id]?.retainedBy.mainView ?? 0) > 0)
-  const renderRows = (computerId: string, rows: ConversationRow[], active: boolean, disabled: boolean) => <ul>
-    {[...rows].sort((a, b) => b.updatedAt - a.updatedAt).map(item => <li key={item.id}>
-      <button type="button" className="conversation-row" disabled={disabled} aria-current={active && item.id === selectedConversation ? 'page' : undefined}
-        onClick={() => run(bridge.openConversation(computerId, item.id))}>
-        <span className="conversation-title">{item.title}</span>
-        {item.waiting ? <small aria-label="Waiting">Waiting</small> : item.running ? <small aria-label="Running">Running</small> : null}
-        <small title={item.updatedAt ? new Date(item.updatedAt).toLocaleString() : undefined}>{timeLabel(item.updatedAt)}</small>
-      </button>
-    </li>)}
+  const renderRows = (computerId: string, rows: SidebarConversation[], active: boolean, disabled: boolean) => <ul>
+    {[...rows].sort((a, b) => b.updatedAt - a.updatedAt).map(item => {
+      const current = active && item.id === selectedConversation
+      if (item.blank) return current ? <li key={item.id} aria-current="page" className="blank-conversation">New conversation</li> : null
+      return <li key={item.id}>
+        <button type="button" className="conversation-row" disabled={disabled} aria-current={current ? 'page' : undefined}
+          onClick={() => run(bridge.openConversation(computerId, item.id))}>
+          <span className="conversation-title">{item.title}</span>
+          {item.waiting ? <small aria-label="Waiting">Waiting</small> : item.running ? <small aria-label="Running">Running</small> : null}
+          <small title={item.updatedAt ? new Date(item.updatedAt).toLocaleString() : undefined}>{timeLabel(item.updatedAt)}</small>
+        </button>
+      </li>
+    })}
   </ul>
   if (!wide) return <button type="button" aria-label="Show computers" title="Show computers" onClick={expandSidebar}>▤</button>
   return <div className="symphonai-computer-tree" aria-label="Computers" ref={bindScrollerRef}>
@@ -178,17 +185,14 @@ function ComputerTree({ bridge, useSessions, useSessionStatus, useWorkspaces, us
         <summary data-state={computer.state}><span className="computer-dot" role="img" aria-label={computer.state} title={computer.state}/>
           <button type="button" disabled={disabled} aria-current={active ? 'true' : undefined}
             onClick={event => { event.preventDefault(); run(bridge.activate(computer.id)) }}>{computer.label}</button>
+          {!disabled && <button type="button" className="tree-add" title="Add workspace" aria-label={'Add workspace on ' + computer.label}
+            onClick={event => { event.preventDefault(); run(bridge.addWorkspace(computer.id)) }}>+</button>}
         </summary>
         <div className={disabled ? 'computer-offline' : undefined}>
-          <div className="machine-actions">
-            {disabled && computer.remote ? <button type="button" onClick={() => run(bridge.reconnect(computer.id))}>Reconnect</button> : <>
-              <button type="button" disabled={disabled} onClick={() => run(bridge.start(computer.id))}>New conversation</button>
-              <button type="button" disabled={disabled} onClick={() => run(bridge.addWorkspace(computer.id))}>Add workspace</button>
-            </>}
-          </div>
+          {disabled && computer.remote && <button type="button" onClick={() => run(bridge.reconnect(computer.id))}>Reconnect</button>}
           {computer.error && <p>{computer.error}{computer.canCopy && <> <button type="button" onClick={() => run(bridge.copyCommand(computer.id))}>Copy command</button></>}</p>}
           {catalog?.workspaces.map(workspace => <details key={workspace.id} open>
-            <summary>{workspace.title}{!disabled && <button type="button" title="New conversation" aria-label={'New conversation in ' + workspace.title}
+            <summary>{workspace.title}{!disabled && <button type="button" className="tree-add" title="New conversation" aria-label={'New conversation in ' + workspace.title}
               onClick={event => { event.preventDefault(); run(bridge.start(computer.id, workspace.id)) }}>+</button>}</summary>
             {renderRows(computer.id, workspace.conversations, active, disabled)}
           </details>)}
@@ -209,7 +213,7 @@ export function registerComputerTree(ctx: Context) {
     const publish = () => {
       const { byId, ids, phase } = list.getSnapshot()
       if (phase !== 'ready') return
-      void bridge.publishConversationIds(ids.filter(id => byId[id] && byId[id].origin !== 'subagent')).catch(() => {})
+      void bridge.publishConversationIds(ids.filter(id => byId[id] && byId[id].origin !== 'subagent' && !byId[id].blank)).catch(() => {})
     }
     const stop = list.subscribe(publish)
     publish()

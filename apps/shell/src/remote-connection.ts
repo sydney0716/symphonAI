@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { diagnoseAuthentication, ensureServer, readRemoteServer, remoteError, RemoteError, sshArguments } from './remote-install.js'
 
-export type Computer = { id: string; label: string; remote: boolean }
+export type Computer = { id: string; label: string; remote: boolean; addedAt?: string }
 
 export async function freeLocalPort() {
   const candidate = createServer()

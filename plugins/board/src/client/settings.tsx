@@ -1,16 +1,18 @@
+import { SettingsActions, settingsTableStyles } from './settings-controls.js'
+import { SymphonAIMark } from './brand.js'
 import { computerBridge, useComputerSnapshot } from './computers.js'
 import { AwakeSetting } from './awake.js'
-import { AdminKeyField, billingChanged } from './billing.js'
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { ProvidersSettings } from './providers.js'
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import { builtInPrice, builtInPrices } from '../prices.js'
 import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
-import { tokenFields, type PriceOverride, type Prices } from '../usage.js'
+import { tokenFields } from '../prices.js'
+import type { PriceOverride, PriceTableRow, DisplayPriceSource } from '../usage.js'
 import { roles, roleDefaults, modelKey, type ModelChoice, type RoleSettings } from '../roles.js'
 
 type Settings = { roles: RoleSettings; prices: { overrides: PriceOverride[] }; billing: { apiKeyId: string } }
-type CatalogModel = ModelChoice & { prices?: Prices }
+type CatalogModel = ModelChoice
 type RolesForm = ConfigForm<Settings>
 function ComputerSettings() {
   const bridge = computerBridge()
@@ -23,77 +25,32 @@ function ComputerSettings() {
     void operation.catch(() => setMessage('Could not change the computer settings.'))
   }
   return <section aria-labelledby="symphonai-settings-computers">
-    <h3 id="symphonai-settings-computers">Computers</h3>
-    <button type="button" onClick={() => run(bridge.add())}>Add computer…</button>
-    <ul>{snapshot.computers.map(computer => <li key={computer.id}>
-      {editing?.id === computer.id ? <form onSubmit={event => {
-        event.preventDefault()
-        const { id, label } = editing
-        run(bridge.rename(id, label).then(() => setEditing(undefined)))
-      }}>
-        <label>Computer name <input required maxLength={80} value={editing.label}
-          onChange={event => setEditing({ id: computer.id, label: event.currentTarget.value })}/></label>
-        <button type="submit">Save name</button>{' '}
-        <button type="button" onClick={() => setEditing(undefined)}>Cancel</button>
-      </form> : <>
-        {computer.label}{snapshot.defaultId === computer.id ? ' · Default' : ''} · {computer.state}{' '}
-        {computer.remote && <>
-          <button type="button" onClick={() => setEditing({ id: computer.id, label: computer.label })}>Rename</button>{' '}
-          <button type="button" onClick={() => run(bridge.remove(computer.id))}>Remove</button>{' '}
-        </>}
-        {snapshot.defaultId !== computer.id &&
-          <button type="button" onClick={() => run(bridge.makeDefault(computer.id))}>Make default</button>}
-      </>}
-    </li>)}</ul>
-    {message && <p role="status">{message}</p>}
-  </section>
-}
-type KeyPlan = { added: string[]; replace: string[] }
-type KeyCopyResult = { added: string[]; replaced: string[]; skipped: string[]; canceled?: boolean }
-
-function CopyApiKeys() {
-  const bridge = window.symphonaiShell as {
-    computer?: { remote: boolean }
-    phone?(action: 'keys-plan' | 'keys-copy', data?: 'new' | 'replace'): Promise<unknown>
-  } | undefined
-  const [plan, setPlan] = useState<KeyPlan>()
-  const [busy, setBusy] = useState(false)
-  const [message, setMessage] = useState('')
-  if (!bridge?.computer?.remote || !bridge.phone) return null
-  const request = bridge.phone
-  const run = async (action: () => Promise<void>) => {
-    setBusy(true)
-    setMessage('')
-    try { await action() }
-    catch (error) {
-      const text = error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': Error: /, '') : 'Could not copy API keys.'
-      setMessage(text)
-      setPlan(undefined)
-    } finally { setBusy(false) }
-  }
-  const copy = (mode: 'new' | 'replace') => run(async () => {
-    const result = await request('keys-copy', mode) as KeyCopyResult
-    if (result.canceled) return
-    setPlan(undefined)
-    const changes = [
-      result.added.length ? 'Added ' + result.added.join(', ') + '.' : '',
-      result.replaced.length ? 'Replaced ' + result.replaced.join(', ') + '.' : '',
-      result.skipped.length ? 'Kept Ubuntu’s existing ' + result.skipped.join(', ') + '.' : '',
-    ].filter(Boolean)
-    setMessage(changes.join(' ') || 'No API keys were copied.')
-  })
-  return <section aria-label="Copy API keys">
-    <button type="button" disabled={busy} onClick={() => { void run(async () => {
-      setPlan(await request('keys-plan') as KeyPlan)
-    }) }}>Copy API keys from this Mac</button>
-    {plan && <div>
-      {plan.added.length > 0 && <p>Add <code>{plan.added.join(', ')}</code></p>}
-      {plan.replace.length > 0 && <p>Already on Ubuntu <code>{plan.replace.join(', ')}</code></p>}
-      {!plan.added.length && !plan.replace.length && <p>No API keys are saved on this Mac.</p>}
-      {plan.added.length > 0 && <button type="button" disabled={busy} onClick={() => { void copy('new') }}>Copy new keys</button>}
-      {plan.replace.length > 0 && <button type="button" disabled={busy} onClick={() => { void copy('replace') }}>Copy and replace existing keys</button>}
-      <button type="button" disabled={busy} onClick={() => setPlan(undefined)}>Cancel</button>
-    </div>}
+    <header className="settings-heading">
+      <h3 id="symphonai-settings-computers">Devices</h3>
+      <button type="button" title="Add computer" aria-label="Add computer" onClick={() => run(bridge.add())}>+</button>
+    </header>
+    <table className="settings-table"><thead><tr><th scope="col">Device</th><th scope="col">Added</th><th aria-label="Actions"/></tr></thead>
+      <tbody>{snapshot.computers.map(computer => <tr key={computer.id}>
+        <td>{editing?.id === computer.id ? <form onSubmit={event => {
+          event.preventDefault()
+          run(bridge.rename(editing.id, editing.label).then(() => setEditing(undefined)))
+        }} onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); setEditing(undefined) } }}>
+          <label>Computer name <input autoFocus required maxLength={80} value={editing.label}
+            onChange={event => setEditing({ id: computer.id, label: event.currentTarget.value })}/></label>
+          <button type="submit">Rename</button>{' '}
+          <button type="button" onClick={() => setEditing(undefined)}>Cancel</button>
+        </form> : <>
+          <span className="settings-dot" role="img" data-state={computer.state} aria-label={computer.state} title={computer.state}/>
+          {computer.label} {snapshot.defaultId === computer.id && <small className="settings-muted">Default</small>}
+        </>}</td>
+        <td>{computer.addedAt ? new Date(computer.addedAt).toLocaleDateString() : '–'}</td>
+        <td>{(computer.remote || snapshot.defaultId !== computer.id) && <SettingsActions label={`Actions for ${computer.label}`}>
+          {computer.remote && <button type="button" onClick={() => setEditing({ id: computer.id, label: computer.label })}>Rename</button>}
+          {snapshot.defaultId !== computer.id && <button type="button" onClick={() => run(bridge.makeDefault(computer.id))}>Make default</button>}
+          {computer.remote && <button type="button" onClick={() => run(bridge.remove(computer.id))}>Remove</button>}
+        </SettingsActions>}</td>
+      </tr>)}</tbody>
+    </table>
     {message && <p role="status">{message}</p>}
   </section>
 }
@@ -106,7 +63,7 @@ type PhoneStatus = {
   update?: boolean
   certificate?: string
   pairingId?: string
-  devices: { id: string; name: string; expires: string }[]
+  devices: { id: string; name: string; expires: string; addedAt?: string }[]
 }
 type PhoneBridge = {
   computer?: { remote: boolean }
@@ -125,21 +82,27 @@ async function phoneFetch<T>(body?: Record<string, unknown>): Promise<T> {
 function PhoneAccess() {
   const bridge = window.symphonaiShell as PhoneBridge | undefined
   const [status, setStatus] = useState<PhoneStatus>()
+  const [editing, setEditing] = useState(false)
   const [domain, setDomain] = useState('')
   const [port, setPort] = useState('8443')
   const [update, setUpdate] = useState(true)
   const [name, setName] = useState('')
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState('')
-  const [outside, setOutside] = useState('')
+  const [outside, setOutside] = useState<{ address: string; reachable: boolean }>()
   const [pairing, setPairing] = useState<{ id: string; expires: number; openedAt: number; png: string }>()
+  const [pairingOpen, setPairingOpen] = useState(false)
+  const pairingAttempt = useRef<{ id?: string }>()
+  const dialog = useRef<HTMLDialogElement>(null)
   const [seconds, setSeconds] = useState(0)
   const token = useRef<HTMLInputElement>(null)
+  const phone = bridge?.phone
+  const address = status?.enabled ? `${status.domain}:${status.externalPort}` : undefined
+
   useEffect(() => {
-    if (!bridge?.computer?.remote || !bridge.phone) return
+    if (!bridge?.computer?.remote || !phone) return
     let active = true
     let timer: ReturnType<typeof setTimeout>
-    let first = true
     const load = async () => {
       try {
         const requestedAt = Date.now()
@@ -147,29 +110,43 @@ function PhoneAccess() {
         if (active) {
           setStatus(next)
           setPairing(current => current && requestedAt >= current.openedAt && next.pairingId !== current.id ? undefined : current)
-          if (first) {
-            first = false
-            setDomain(next.domain ?? '')
-            setPort(String(next.externalPort ?? 8443))
-            setUpdate(next.update !== false)
-          }
         }
       } catch { /* Refresh after the SSH connection returns. */ }
       if (active) timer = setTimeout(() => { void load() }, 3000)
     }
     void load()
     return () => { active = false; clearTimeout(timer) }
-  }, [bridge])
+  }, [bridge, phone])
+
+  useEffect(() => {
+    if (!address || !phone || status?.certificate !== 'Issued') return
+    let active = true
+    void phone('check', `https://${address}/`).then(
+      reachable => { if (active) setOutside({ address, reachable: reachable === true }) },
+      () => { if (active) setOutside({ address, reachable: false }) },
+    )
+    return () => { active = false }
+  }, [address, phone, status?.certificate])
+
+  useEffect(() => {
+    if (pairingOpen && !dialog.current?.open) dialog.current?.showModal()
+  }, [pairingOpen])
+
+  useEffect(() => () => {
+    const attempt = pairingAttempt.current
+    pairingAttempt.current = undefined
+    if (attempt?.id) void phoneFetch({ action: 'cancel', id: attempt.id }).catch(() => {})
+  }, [])
+
   useEffect(() => {
     if (!pairing) return
-    const updateCountdown = () => setSeconds(Math.max(0, Math.ceil((pairing.expires - Date.now()) / 1000)))
-    updateCountdown()
-    const timer = window.setInterval(updateCountdown, 250)
+    const tick = () => setSeconds(Math.max(0, Math.ceil((pairing.expires - Date.now()) / 1000)))
+    tick()
+    const timer = window.setInterval(tick, 250)
     return () => window.clearInterval(timer)
   }, [pairing])
-  if (!status || !bridge?.phone) return null
-  const phone = bridge.phone
-  const publicAddress = `https://${status.domain}:${status.externalPort}/`
+
+  if (!status || !phone) return null
   const run = async (operation: () => Promise<void>) => {
     setSaving(true)
     setMessage('')
@@ -177,86 +154,164 @@ function PhoneAccess() {
     catch (error) { setMessage(error instanceof Error ? error.message : 'Phone access is unavailable.') }
     finally { setSaving(false) }
   }
+  const reconnect = () => {
+    setMessage('Reconnecting to Ubuntu…')
+    window.setTimeout(() => { void phone('reconnect').catch(() => {}) }, 1500)
+  }
+  const edit = () => {
+    setDomain(status.domain ?? '')
+    setPort(String(status.externalPort ?? 8443))
+    setUpdate(status.update !== false)
+    setEditing(true)
+  }
   const submitSetup = () => run(async () => {
     const duckDnsToken = token.current?.value ?? ''
     if (token.current) token.current.value = ''
-    const result = await phoneFetch<{ restart?: boolean }>({ action: 'setup', domain: domain.trim().toLowerCase(), externalPort: Number(port), update, token: duckDnsToken })
-    if (result.restart) { setMessage('Reconnecting to Ubuntu…'); window.setTimeout(() => { void phone('reconnect').catch(() => {}) }, 1500) }
+    const result = await phoneFetch<{ restart?: boolean }>({
+      action: 'setup', domain: domain.trim().toLowerCase(), externalPort: Number(port), update, token: duckDnsToken,
+    })
+    setEditing(false)
+    if (result.restart) reconnect()
     else setStatus(await phoneFetch<PhoneStatus>())
   })
-  return <section aria-label="Phone access">
-    <h3>Phone access</h3>
-    <form onSubmit={event => { event.preventDefault(); void submitSetup() }}>
-      <label>DuckDNS name <input required placeholder="name.duckdns.org" value={domain} onChange={event => setDomain(event.target.value)}/></label>
-      <label>DuckDNS token <input ref={token} type="password" required={!status.enabled} autoComplete="off"/></label>
-      <label>External port <input required type="number" min="1024" max="65535" value={port} onChange={event => setPort(event.target.value)}/></label>
-      <label><input type="checkbox" checked={update} onChange={event => setUpdate(event.target.checked)}/> Keep DuckDNS updated</label>
-      <button type="submit" disabled={saving}>{status.enabled ? 'Save phone access' : 'Turn on phone access'}</button>
-    </form>
-    <p>Forward router port {port} to {status.lan ?? 'the Ubuntu LAN address'} on port {port}.</p>
-    {status.enabled && <>
-      {status.certificate && <p>Certificate · {status.certificate}</p>}
-      <p>Public address <code>{publicAddress}</code></p>
-      <button type="button" disabled={saving} onClick={() => { void run(async () => {
-        const reachable = await phone('check', publicAddress)
-        setOutside(reachable ? 'The public address answered from this Mac.' : 'The public address could not be reached from this Mac.')
-      }) }}>Check public address</button>
-      {outside && <p role="status">{outside}</p>}
-      <h4>Devices</h4>
-      <ul>{status.devices.map(device => <li key={device.id}>{device.name} · Expires {new Date(device.expires).toLocaleDateString()}{' '}
-        <button type="button" disabled={saving} onClick={() => { void run(async () => {
-          await phoneFetch({ action: 'remove', id: device.id })
-          setStatus(await phoneFetch<PhoneStatus>())
-        }) }}>Remove device</button></li>)}</ul>
-      <form onSubmit={event => { event.preventDefault(); void run(async () => {
-        const next = await phoneFetch<{ id: string; code: string; expires: number; address: string }>({ action: 'add', name })
-        try {
-          const png = await phone('pairing-qr', next.address + ' ' + next.code)
-          if (typeof png !== 'string') throw new Error('Could not draw the pairing code.')
-          setSeconds(Math.max(0, Math.ceil((next.expires - Date.now()) / 1000)))
-          setPairing({ id: next.id, expires: next.expires, openedAt: Date.now(), png })
-          setName('')
-        } catch (error) {
-          await phoneFetch({ action: 'cancel', id: next.id })
-          throw error
-        }
-      }) }}>
-        <label>Device name <input required maxLength={64} value={name} onChange={event => setName(event.target.value)}/></label>
-        <button type="submit" disabled={saving || !!pairing || !!status.pairingId}>Add device</button>
-      </form>
-      {(pairing || status.pairingId) && <div>
-        {pairing && seconds > 0 && <>
+  const closePairing = () => {
+    const id = pairingAttempt.current?.id ?? pairing?.id ?? status.pairingId
+    pairingAttempt.current = undefined
+    setPairingOpen(false)
+    setPairing(undefined)
+    setName('')
+    if (id) void run(async () => {
+      await phoneFetch({ action: 'cancel', id })
+      setStatus(await phoneFetch<PhoneStatus>())
+    })
+  }
+  const beginPairing = () => run(async () => {
+    const attempt: { id?: string } = {}
+    pairingAttempt.current = attempt
+    const next = await phoneFetch<{ id: string; code: string; expires: number; address: string }>({ action: 'add', name })
+    if (pairingAttempt.current !== attempt) {
+      await phoneFetch({ action: 'cancel', id: next.id })
+      return
+    }
+    attempt.id = next.id
+    try {
+      const png = await phone('pairing-qr', next.address + ' ' + next.code)
+      if (typeof png !== 'string') throw new Error('Could not draw the pairing code.')
+      if (pairingAttempt.current === attempt) {
+        setSeconds(Math.max(0, Math.ceil((next.expires - Date.now()) / 1000)))
+        setPairing({ id: next.id, expires: next.expires, openedAt: Date.now(), png })
+      }
+    } catch (error) {
+      await phoneFetch({ action: 'cancel', id: next.id })
+      pairingAttempt.current = undefined
+      throw error
+    }
+  })
+  const tested = outside?.address === address ? outside : undefined
+  return <>
+    <section aria-label="Phone access">
+      <h3>Phone access</h3>
+      {address && <div className="settings-heading">
+        <span>{address} · {status.certificate === 'Issued' ? 'Certificate issued' : status.certificate ?? 'Certificate pending'}
+          {tested && (tested.reachable ? ' · Reachable' : ' · Unreachable')}</span>
+        <SettingsActions label="Phone access actions">
+          <button type="button" disabled={saving} onClick={edit}>Edit</button>
+          <button type="button" disabled={saving} onClick={() => { void run(async () => {
+            const reachable = await phone('check', `https://${address}/`).catch(() => false)
+            setOutside({ address, reachable: reachable === true })
+          }) }}>Check now</button>
+          <button type="button" disabled={saving} onClick={() => {
+            if (!window.confirm('Turn off phone access?')) return
+            void run(async () => { await phoneFetch({ action: 'disable' }); setOutside(undefined); setEditing(false); reconnect() })
+          }}>Turn off</button>
+        </SettingsActions>
+      </div>}
+      {(!status.enabled || editing) && <form onSubmit={event => { event.preventDefault(); void submitSetup() }}>
+        <label>DuckDNS name <input required placeholder="name.duckdns.org" value={domain} onChange={event => setDomain(event.target.value)}/></label>
+        <label>DuckDNS token <input ref={token} type="password" required={!status.enabled} autoComplete="off"/></label>
+        <label>External port <input required type="number" min="1024" max="65535" value={port} onChange={event => setPort(event.target.value)}/></label>
+        <label><input type="checkbox" checked={update} onChange={event => setUpdate(event.target.checked)}/> Keep DuckDNS updated</label>
+        <button type="submit" disabled={saving}>{status.enabled ? 'Save' : 'Turn on phone access'}</button>
+        {status.enabled && <button type="button" disabled={saving} onClick={() => setEditing(false)}>Cancel</button>}
+      </form>}
+      {tested?.reachable === false && <p>Forward router port {status.externalPort} to {status.lan ?? 'the Ubuntu LAN address'} on port {status.externalPort}.</p>}
+      {message && <p role="status">{message}</p>}
+    </section>
+    {status.enabled && <section aria-labelledby="symphonai-phones">
+      <header className="settings-heading"><h3 id="symphonai-phones">Phones</h3>
+        <button type="button" title="Add phone" aria-label="Add phone" disabled={saving} onClick={() => {
+          setMessage('')
+          setPairingOpen(true)
+        }}>+</button>
+      </header>
+      <table className="settings-table"><thead><tr><th scope="col">Name</th><th scope="col">Added</th>
+        <th scope="col">Expires</th><th aria-label="Actions"/></tr></thead>
+        <tbody>{status.devices.map(device => <tr key={device.id}>
+          <th scope="row">{device.name}</th>
+          <td>{device.addedAt ? new Date(device.addedAt).toLocaleDateString() : '–'}</td>
+          <td>{new Date(device.expires).toLocaleDateString()}</td>
+          <td><SettingsActions label={`Actions for ${device.name}`}>
+            <button type="button" disabled={saving} onClick={() => {
+              if (!window.confirm(`Remove ${device.name}?`)) return
+              void run(async () => { await phoneFetch({ action: 'remove', id: device.id }); setStatus(await phoneFetch<PhoneStatus>()) })
+            }}>Remove</button>
+          </SettingsActions></td>
+        </tr>)}</tbody>
+      </table>
+      {pairingOpen && <dialog ref={dialog} aria-label="Add phone" onCancel={event => { event.preventDefault(); closePairing() }}>
+        <h4>Add phone</h4>
+        {pairing && seconds > 0 ? <>
           <p>Scan with the SymphonAI Android app or your phone’s camera.</p>
           <img alt="Phone pairing QR code" src={'data:image/png;base64,' + pairing.png}
-            style={{ width: 224, height: 224, padding: 32, background: 'white', imageRendering: 'pixelated' }}/>
+            style={{ width: 200, height: 200, padding: 24, background: 'white', imageRendering: 'pixelated' }}/>
           <p>Expires in {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}</p>
-        </>}
-        <button type="button" disabled={saving} onClick={() => { void run(async () => {
-          await phoneFetch({ action: 'cancel', id: pairing?.id ?? status.pairingId })
-          setPairing(undefined)
-          setStatus(await phoneFetch<PhoneStatus>())
-        }) }}>Cancel pairing</button>
-      </div>}
-      <button type="button" disabled={saving} onClick={() => { void run(async () => {
-        await phoneFetch({ action: 'disable' })
-        setPairing(undefined)
-        setMessage('Reconnecting to Ubuntu…')
-        window.setTimeout(() => { void phone('reconnect').catch(() => {}) }, 1500)
-      }) }}>Turn off phone access</button>
-    </>}
-    {message && <p role="status">{message}</p>}
-  </section>
+        </> : status.pairingId ? <p>A pairing code is active.</p> :
+          <form onSubmit={event => { event.preventDefault(); void beginPairing() }}>
+            <label>Phone name <input required maxLength={64} value={name} onChange={event => setName(event.target.value)}/></label>
+            <button type="submit" disabled={saving}>Show QR code</button>
+          </form>}
+        {message && <p role="status">{message}</p>}
+        <button type="button" onClick={closePairing}>Cancel</button>
+      </dialog>}
+    </section>}
+  </>
+}
+
+function SavedInput({ type, label, value, placeholder, disabled, pattern, commit }: {
+  type: 'number' | 'text'; label: string; value: string; placeholder?: string; disabled: boolean
+  pattern?: string; commit(value: string): Promise<boolean>
+}) {
+  const [draft, setDraft] = useState<string>()
+  return <input type={type} min={0} step="any" maxLength={127} pattern={pattern}
+    aria-label={label} placeholder={placeholder} disabled={disabled} value={draft ?? value}
+    onChange={event => setDraft(event.currentTarget.value)}
+    onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur() }}
+    onBlur={event => {
+      const next = event.currentTarget.value.trim()
+      if (next === value) { setDraft(undefined); return }
+      if (!event.currentTarget.reportValidity()) { setDraft(undefined); return }
+      void commit(next).then(() => setDraft(undefined))
+    }}/>
 }
 
 const priceLabels = { inputTokens: 'Input', outputTokens: 'Output', cacheReadTokens: 'Cache read', cacheWriteTokens: 'Cache write' }
+function priceSourceLabel(source: DisplayPriceSource) {
+  if (!source.as_of) return source.kind
+  const today = new Date().toISOString().slice(0, 10)
+  const day = source.kind === 'OpenRouter' && source.as_of === today ? 'today'
+    : new Date(source.as_of + 'T00:00:00Z').toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' })
+  return `${source.kind} · ${day}`
+}
+
 function SymphonAISettings({ form }: { form: RolesForm }) {
   const state = useSyncExternalStore(listener => form.subscribe(listener), () => form.getSnapshot(), () => form.getSnapshot())
-  const [draft, setDraft] = useState<{ values: Settings; revision: number | undefined }>()
+  const writing = useRef(false)
+  const [saving, setSaving] = useState<string>()
+  const [feedback, setFeedback] = useState<{ control: string; text: string; failed?: boolean }>()
   const [directory, setDirectory] = useState<{ models: CatalogModel[]; partial: boolean }>()
-  const [priceChoice, setPriceChoice] = useState('')
+  const [priceRows, setPriceRows] = useState<PriceTableRow[]>()
+  const [priceError, setPriceError] = useState(false)
   const [catalogFailed, setCatalogFailed] = useState(false)
-  const [saving, setSaving] = useState(false)
-  const [message, setMessage] = useState('')
   const [harnessVersion, setHarnessVersion] = useState<string>()
   useEffect(() => {
     if (!window.symphonaiShell) return
@@ -287,134 +342,138 @@ function SymphonAISettings({ form }: { form: RolesForm }) {
     void load()
     return () => { controller.abort(); clearTimeout(timer) }
   }, [])
-  const settings = draft?.values ?? { roles: state.value?.roles ?? roleDefaults(), prices: state.value?.prices ?? { overrides: [] }, billing: state.value?.billing ?? { apiKeyId: '' } }
+  const settings = { roles: state.value?.roles ?? roleDefaults(), prices: state.value?.prices ?? { overrides: [] }, billing: state.value?.billing ?? { apiKeyId: '' } }
   const values = settings.roles
   const catalog = new Map(directory?.models.map(model => [modelKey(model), model]))
-  const priceModels = new Map([
-    ...roles.flatMap(role => values[role].model || []),
-    ...settings.prices.overrides,
-    ...(directory?.models ?? []),
-    ...Object.entries(builtInPrices).flatMap(([provider, vendor]) => Object.keys(vendor.models).map(model => ({ provider, model }))),
-  ].map(model => [modelKey(model), model]))
-  const priceKey = priceModels.has(priceChoice) ? priceChoice : priceModels.keys().next().value
-  const priceModel = priceKey === undefined ? undefined : priceModels.get(priceKey)
-  const editPrices = (prices: Prices) => {
-    if (!priceModel || !priceKey) return
-    setPriceChoice(priceKey)
-    const overrides = settings.prices.overrides.filter(row => modelKey(row) !== priceKey)
-    if (Object.keys(prices).length) overrides.push({ provider: priceModel.provider, model: priceModel.model, prices })
-    setDraft({ values: { ...settings, prices: { overrides } }, revision: draft?.revision ?? state.revision })
-    setMessage('')
-  }
-  const invalidKeyId = !/^(?:apikey_[A-Za-z0-9_-]{1,120})?$/.test(settings.billing.apiKeyId)
-  const conflict = draft !== undefined && draft.revision !== state.revision
-  const edit = (role: typeof roles[number], patch: Partial<RoleSettings[typeof role]>) => {
-    setDraft({ values: { ...settings, roles: { ...values, [role]: { ...values[role], ...patch } } }, revision: draft?.revision ?? state.revision })
-    setMessage('')
-  }
-  const save = async () => {
-    if (!draft || conflict || invalidKeyId) return
-    setSaving(true); setMessage('')
+  const roleRoutes = JSON.stringify(roles.flatMap(role => values[role].model || []))
+  const priceRevision = JSON.stringify(settings.prices.overrides)
+  useEffect(() => {
+    const controller = new AbortController()
+    const load = async () => {
+      try {
+        const response = await fetch(new URL('symphonai/prices', document.baseURI), { cache: 'no-store', signal: controller.signal })
+        if (!response.ok) throw new Error()
+        const rows = await response.json() as PriceTableRow[]
+        if (!controller.signal.aborted) { setPriceRows(rows); setPriceError(false) }
+      } catch { if (!controller.signal.aborted) setPriceError(true) }
+    }
+    void load()
+    const timer = setInterval(() => { void load() }, 60_000)
+    return () => { clearInterval(timer); controller.abort() }
+  }, [roleRoutes, priceRevision])
+  useEffect(() => {
+    if (!feedback || feedback.failed) return
+    const timer = setTimeout(() => setFeedback(undefined), 2200)
+    return () => clearTimeout(timer)
+  }, [feedback])
+  const save = async (control: string, op: Parameters<RolesForm['mutate']>[0][number]) => {
+    if (writing.current) return false
+    const current = form.getSnapshot()
+    if (current.status !== 'ready' || !current.writable || current.revision !== state.revision) {
+      setFeedback({ control, text: 'Settings changed or are read-only. Try again.', failed: true })
+      return false
+    }
+    writing.current = true
+    setSaving(control)
+    setFeedback(undefined)
     try {
-      if (await form.mutate([
-        { op: 'set', path: ['roles'], value: draft.values.roles },
-        { op: 'set', path: ['prices'], value: draft.values.prices },
-        { op: 'set', path: ['billing'], value: draft.values.billing },
-      ], draft.revision)) { setDraft(undefined); setMessage('Settings saved.'); billingChanged() }
-      else setMessage('Settings were not saved. Reload the current values and try again.')
-    } catch { setMessage('Settings could not be saved. Try again.') }
-    finally { setSaving(false) }
+      if (await form.mutate([op], state.revision)) {
+        setFeedback({ control, text: 'Saved' })
+        return true
+      }
+      setFeedback({ control, text: 'Could not save. The previous value was restored.', failed: true })
+      return false
+    } catch {
+      setFeedback({ control, text: 'Could not save. The previous value was restored.', failed: true })
+      return false
+    } finally {
+      writing.current = false
+      setSaving(undefined)
+    }
   }
-  const disabled = saving || state.status !== 'ready' || !state.writable
-  const listedPrice = priceKey ? catalog.get(priceKey)?.prices : undefined
-  const builtIn = priceModel ? builtInPrice(priceModel) : undefined
-  const override = settings.prices.overrides.find(row => modelKey(row) === priceKey)?.prices ?? {}
+  const result = (control: string): ReactNode => feedback?.control === control
+    ? <small role={feedback.failed ? 'alert' : 'status'}>{feedback.text}</small> : null
+  const disabled = !!saving || state.status !== 'ready' || !state.writable
   return <div className="symphonai-settings" aria-label="SymphonAI settings">
-    <h2>SymphonAI</h2>
-    {harnessVersion && <p>Harness {harnessVersion}</p>}
+    <style>{settingsTableStyles}</style>
+    <header className="settings-heading"><h2>SymphonAI</h2>
+      {harnessVersion && <small className="settings-muted">Harness {harnessVersion}</small>}
+    </header>
     <ComputerSettings/>
-    <CopyApiKeys/>
     <AwakeSetting/>
     <PhoneAccess/>
     {state.status !== 'ready' ? <p role="status">{state.status === 'loading' ? 'Loading settings…' : 'Settings are unavailable.'}</p> : null}
     <section aria-labelledby="symphonai-settings-roles">
       <h3 id="symphonai-settings-roles">Roles</h3>
-      {roles.map(role => {
-        const current = values[role].model
-        const key = current === '' ? '' : modelKey(current)
-        const missing = current !== '' && directory !== undefined && !directory.models.some(model => modelKey(model) === key)
-        return <fieldset key={role} disabled={disabled}>
-          <legend>{role[0].toUpperCase() + role.slice(1)}</legend>
-          <label>Model <select value={key} onChange={event => {
-            const selected = directory?.models.find(model => modelKey(model) === event.target.value)
-            edit(role, { model: selected ? { provider: selected.provider, model: selected.model } : '' })
-          }}>
-            <option value="">Same as Leader</option>
-            {current !== '' && !directory?.models.some(model => modelKey(model) === key) ? <option value={key} disabled>{current.model} (unavailable)</option> : null}
-            {(catalogFailed ? [] : directory?.models ?? []).map(model => <option key={modelKey(model)} value={modelKey(model)}>{model.providerName} · {model.name}</option>)}
-          </select></label>
-          <label>Limit <select value={values[role].limit} onChange={event => edit(role, { limit: Number(event.target.value) })}>{[1, 2, 3].map(limit => <option key={limit} value={limit}>{limit}</option>)}</select></label>
-          {missing ? <p role="status">Saved model is unavailable. New agents use the Leader’s model.</p> : null}
-        </fieldset>
-      })}
-      {catalogFailed || directory?.partial ? <p role="status">Some models could not be loaded. Unavailable choices fall back to the Leader.</p> : null}
-      <p>Model changes apply to new agents. Existing agents keep their model.</p>
+      <table className="settings-table"><thead><tr><th scope="col">Role</th><th scope="col">Model</th><th scope="col">Limit</th></tr></thead>
+        <tbody>{roles.map(role => {
+          const label = role[0].toUpperCase() + role.slice(1)
+          const current = values[role].model
+          const key = current === '' ? '' : modelKey(current)
+          const missing = current !== '' && !catalog.has(key)
+          const modelControl = role + '-model'
+          const limitControl = role + '-limit'
+          return <tr key={role}><th scope="row">{label}</th>
+            <td><div className="settings-cell"><select aria-label={label + ' model'} disabled={disabled} value={key} onChange={event => {
+              const selected = catalog.get(event.target.value)
+              void save(modelControl, { op: 'set', path: ['roles', role, 'model'],
+                value: selected ? { provider: selected.provider, model: selected.model } : '' })
+            }}>
+              <option value="">Same as Orchestration</option>
+              {missing && <option value={key} disabled>{current.model} (unavailable)</option>}
+              {(catalogFailed ? [] : directory?.models ?? []).map(model =>
+                <option key={modelKey(model)} value={modelKey(model)}>{model.providerName} · {model.name}</option>)}
+            </select>{result(modelControl)}</div></td>
+            <td><div className="settings-cell"><select aria-label={label + ' limit'} disabled={disabled} value={values[role].limit}
+              onChange={event => { void save(limitControl, { op: 'set', path: ['roles', role, 'limit'], value: Number(event.target.value) }) }}>
+              {[1, 2, 3].map(limit => <option key={limit} value={limit}>{limit}</option>)}
+            </select>{result(limitControl)}</div></td>
+          </tr>
+        })}</tbody>
+      </table>
+      {(catalogFailed || directory?.partial) && <p role="status">Some models could not be loaded. Unavailable choices fall back to Orchestration.</p>}
     </section>
     <section aria-labelledby="symphonai-settings-prices">
-      <h3 id="symphonai-settings-prices">Prices</h3>
-      <p>USD per million tokens. Overrides take precedence.</p>
-      <label>Price model <select value={priceKey ?? ''} onChange={event => setPriceChoice(event.target.value)}>
-        {[...priceModels].map(([key, route]) => {
+      <h3 id="symphonai-settings-prices" title="USD per million tokens">Prices</h3>
+      {priceError && <p role="alert">Prices are unavailable.</p>}
+      {!priceRows && !priceError && <p role="status">Loading prices…</p>}
+      {priceRows?.length === 0 && <p>No models in Roles or recorded usage.</p>}
+      {!!priceRows?.length && <table className="settings-table settings-prices-table">
+        <thead><tr><th scope="col">Model</th>{tokenFields.map(field => <th key={field} scope="col">{priceLabels[field]}</th>)}<th scope="col">Source</th></tr></thead>
+        <tbody>{priceRows.map(row => {
+          const key = modelKey(row)
           const model = catalog.get(key)
-          return <option key={key} value={key}>{model?.providerName ?? route.provider} · {model?.name ?? route.model}</option>
-        })}
-      </select></label>
-      {priceModel && <fieldset className="symphonai-price-fields" disabled={disabled} aria-label="Token price overrides">
-        {tokenFields.map(field => {
-          const listed = listedPrice?.[field]
-          const builtInRate = builtIn?.prices[field]
-          return <label key={field}>
-            {priceLabels[field]}
-            <input type="number" min="0" step="any" aria-label={priceLabels[field]}
-              value={override[field] ?? ''} placeholder={(listed ?? builtInRate)?.toString()}
-              onChange={event => {
-                const prices = { ...override }
-                if (event.target.value === '') delete prices[field]
-                else if (event.target.validity.valid) prices[field] = event.target.valueAsNumber
-                else return
-                editPrices(prices)
-              }}/>
-            <small>{listed !== undefined ? 'Catalog' : builtInRate !== undefined && builtIn
-              ? <a href={builtIn.source} target="_blank" rel="noreferrer">Built-in · {builtIn.as_of}</a> : 'Price unknown'}</small>
-          </label>
-        })}
-      </fieldset>}
+          const override = settings.prices.overrides.find(value => modelKey(value) === key)?.prices ?? {}
+          const sources = new Map<string, DisplayPriceSource>()
+          for (const source of Object.values(row.sources)) {
+            sources.set(source.kind + (source.as_of ?? ''), source)
+          }
+          return <tr key={key}>
+            <th scope="row" title={row.tier}>{model?.name ?? row.model}<br/><small className="settings-muted">{model?.providerName ?? row.provider}</small></th>
+            {tokenFields.map(field => {
+              const control = key + field
+              return <td key={field}><SavedInput type="number" label={`${row.model} ${priceLabels[field]}`}
+                disabled={disabled} value={override[field]?.toString() ?? ''}
+                placeholder={row.sources[field]?.kind === 'override' ? undefined : row.prices[field]?.toString()}
+                commit={value => {
+                  const prices = { ...override }
+                  if (value === '') delete prices[field]
+                  else prices[field] = Number(value)
+                  const overrides = settings.prices.overrides.filter(value => modelKey(value) !== key)
+                  if (Object.keys(prices).length) overrides.push({ provider: row.provider, model: row.model, prices })
+                  return save(control, { op: 'set', path: ['prices', 'overrides'], value: overrides })
+                }}/>{result(control)}</td>
+            })}
+            <td>{sources.size ? [...sources.values()].map(source => {
+              const text = priceSourceLabel(source)
+              return <div key={text}>{source.source ? <a href={source.source} target="_blank" rel="noreferrer">{text}</a> : text}</div>
+            }) : row.page ? <a href={row.page} target="_blank" rel="noreferrer">Price unknown</a> : 'Price unknown'}</td>
+          </tr>
+        })}</tbody>
+      </table>}
     </section>
-    <section aria-labelledby="symphonai-settings-billing">
-      <h3 id="symphonai-settings-billing">Billing</h3>
-      <fieldset aria-label="Anthropic billing">
-        <AdminKeyField/>
-        <label>API key to track <input value={settings.billing.apiKeyId} maxLength={127}
-          disabled={disabled}
-          aria-invalid={invalidKeyId} placeholder="apikey_…"
-          onChange={event => {
-            setDraft({ values: { ...settings, billing: { apiKeyId: event.target.value.trim() } }, revision: draft?.revision ?? state.revision })
-            setMessage('')
-          }}/></label>
-        {invalidKeyId && <p role="status">Enter an API key ID starting with apikey_.</p>}
-        <p>Give Harness its own Anthropic API key so the bill shows only SymphonAI’s work.</p>
-      </fieldset>
-    </section>
-    {conflict ? <p role="status">Settings changed elsewhere. Reload before saving.</p> : null}
-    <button type="button" disabled={!draft || conflict || invalidKeyId || saving || !state.writable} onClick={() => { void save() }}>Save settings</button>{' '}
-    <button type="button" disabled={!draft || saving} onClick={() => { setDraft(undefined); setMessage('') }}>Reload values</button>
-    {message ? <p role="status">{message}</p> : null}
+    <ProvidersSettings/>
   </div>
-}
-
-function SettingsIcon({ size }: PropsRuntime<'settings.section.icon'>) {
-  return <span aria-hidden="true" className="symphonai-settings-icon"
-    style={{ display: 'inline-grid', placeItems: 'center', width: size, height: size, fontSize: size }}>♫</span>
 }
 
 export function registerSettings(ctx: Context): void {
@@ -425,5 +484,5 @@ export function registerSettings(ctx: Context): void {
   }, SymphonAISettings))
   ctx.slots.inject('settings.section.icon', () => ctx.slots.register({
     name: 'settings.section.icon', id,
-  }, SettingsIcon))
+  }, SymphonAIMark))
 }

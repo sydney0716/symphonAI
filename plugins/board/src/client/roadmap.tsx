@@ -34,7 +34,7 @@ export function RoadmapTab({ sessionId, open }: { sessionId: SessionId; open(id:
   return <section className="symphonai-agents-panel" aria-label="Roadmap">
     <h2>{view?.project.split(/[\\/]/u).filter(Boolean).at(-1) ?? 'Roadmap'}</h2>
     {error && <p role="status">{error}</p>}
-    {view?.phases.length === 0 && <p>No roadmap yet. Ask the Leader to plan the phases with you.</p>}
+    {view?.phases.length === 0 && <p>No roadmap yet. Ask Orchestration to plan the phases with you.</p>}
     {view?.phases.map(phase => {
       const run = phase.runs?.at(-1)
       return <article key={phase.key} className="symphonai-work-entry">

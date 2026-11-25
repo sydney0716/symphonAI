@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { tokenFields, type LoopUsage, type UsageResponse, type UsageTotal } from '../usage.js'
+import { tokenFields } from '../prices.js'
+import type { LoopUsage, UsageResponse, UsageTotal } from '../usage.js'
 import type { WorkResponse } from '../work.js'
 
 const number = new Intl.NumberFormat('en-US')

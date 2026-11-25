@@ -1,4 +1,6 @@
 # Applied after the stock Web layers in any profile, including Desktop.
+- id: ui-brand-official
+  disabled: true
 - id: agent-preset-registry
   config:
     default: leader
@@ -9,7 +11,7 @@
       name: '@deepseek-ai/dsh-agent-preset'
       config:
         id: leader
-        name: Leader
+        name: Orchestration
         description: Reads and delegates file changes to implementers.
         order: 0
         plugins:

@@ -44,6 +44,7 @@ if (process.isMainFrame && origin && window.location.origin === origin) {
     rename: (id, label) => command('rename', id, label),
     remove: id => command('remove', id),
     makeDefault: id => command('default', id),
+    copyProviderKey: (id, provider) => command('provider-copy', id, provider),
   }
   electron.contextBridge.exposeInMainWorld('symphonaiShell', Object.freeze({
     version: process.versions.electron,

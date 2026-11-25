@@ -16,6 +16,13 @@ import { copyCredentials, planCredentialCopy, RemoteError, sshArguments } from '
 
 app.setName('SymphonAI')
 const actionScheme = 'symphonai-computer:'
+const providerKeys = new Map<string, readonly string[]>([
+  ['deepseek', ['DEEPSEEK_API_KEY']],
+  ['moonshot', ['MOONSHOT_API_KEY', 'KIMI_API_KEY', 'MOONSHOT_CN_API_KEY']],
+  ['anthropic', ['ANTHROPIC_API_KEY']],
+  ['openai', ['OPENAI_API_KEY']],
+  ['xai', ['XAI_API_KEY']],
+])
 const html = (text: string) => text.replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]!)
 const page = (content: string) => 'data:text/html;charset=utf-8,' + encodeURIComponent(`<!doctype html>
 <meta charset="utf-8"><meta name="color-scheme" content="light dark">
@@ -375,6 +382,7 @@ async function run() {
   function changeComputers(update: (current: Computers) => Computers) {
     const operation = storeWrites.then(async () => {
       const next = update(computers)
+      if (next === computers) return
       await saveComputers(computerFile, next)
       computers = next
     })
@@ -389,29 +397,42 @@ async function run() {
     const form = new BrowserWindow({ width: 460, height: 280, title: 'Add computer', parent: window, modal: true,
       webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false } })
     addWindow = form
+    let submitting = false
+    form.webContents.on('before-input-event', (event, input) => {
+      if (input.type === 'keyDown' && input.key === 'Escape') {
+        event.preventDefault()
+        form.close()
+      }
+    })
     form.once('closed', () => { if (addWindow === form) addWindow = undefined })
     const render = (error?: string) => form.loadURL(page(`<h1>Add computer</h1>
       ${error ? `<p role="alert">${html(error)}</p>` : ''}
       <form method="get" action="${actionScheme}//add/">
       <label>SSH host <input name="host" list="ssh-hosts" placeholder="user@host" autofocus required></label>
       <datalist id="ssh-hosts">${aliases.map(alias => `<option value="${html(alias)}"></option>`).join('')}</datalist>
-      <button type="submit">Add</button></form>`))
+      <button type="submit">Add</button> <a href="${actionScheme}//cancel/">Cancel</a></form>`))
     form.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     form.webContents.on('will-navigate', event => {
       event.preventDefault()
       const url = URL.parse(event.url)
-      if (url?.protocol !== actionScheme || url.hostname !== 'add') return
+      if (url?.protocol !== actionScheme) return
+      if (url.hostname === 'cancel') { form.close(); return }
+      if (url.hostname !== 'add' || submitting) return
       const id = url.searchParams.get('host')?.trim() ?? ''
       try { sshArguments(id); if (id === 'local') throw new Error() }
       catch { void render('Enter a valid SSH host or user@host.'); return }
-      const computer = { id, label: id, remote: true }
-      void changeComputers(current => current.hosts.some(row => row.id === id) ? current : {
+      submitting = true
+      const computer = { id, label: id, remote: true, addedAt: new Date().toISOString() }
+      void changeComputers(current => form.isDestroyed() || current.hosts.some(row => row.id === id) ? current : {
         ...current, hosts: [...current.hosts, computer], defaultId: current.hosts.length ? current.defaultId : id,
       }).then(() => {
         if (!form.isDestroyed()) form.close()
-        if (!machines.has(id)) addRemote(computer)
+        if (computers.hosts.some(host => host.id === id) && !machines.has(id)) addRemote(computer)
         publish()
-      }, () => { if (!form.isDestroyed()) void render('Could not save the computer.') })
+      }, () => {
+        submitting = false
+        if (!form.isDestroyed()) void render('Could not save the computer.')
+      })
     })
     await render()
   }
@@ -434,6 +455,29 @@ async function run() {
     if (action === 'add') { await addComputer(); return }
     const machine = typeof id === 'string' ? machines.get(id) : undefined
     if (!machine) throw new Error('Computer is unavailable.')
+    if (action === 'provider-copy') {
+      const names = typeof value === 'string' ? providerKeys.get(value) : undefined
+      if (!names || !machine.computer.remote || machine.state !== 'connected') throw new Error('Computer is unavailable.')
+      const current = selection
+      const plan = await planCredentialCopy(machine.computer.id, names)
+      if (!plan.added.length && !plan.replace.length) return 'missing'
+      if (selection !== current) throw new Error('The selected computer changed.')
+      const detail = [
+        plan.added.length ? `Add: ${plan.added.join(', ')}` : '',
+        plan.replace.length ? `Replace: ${plan.replace.join(', ')}` : '',
+      ].filter(Boolean).join('\n')
+      const buttons = plan.replace.length ? ['Cancel', 'Copy and replace'] : ['Cancel', 'Copy']
+      if (plan.added.length && plan.replace.length) buttons.push('Copy new only')
+      const answer = await dialog.showMessageBox(window, {
+        type: 'question', message: `Copy API key to ${machine.computer.label}?`, detail, buttons, defaultId: 0, cancelId: 0,
+      })
+      if (answer.response !== 1 && !(answer.response === 2 && buttons.length === 3)) return 'canceled'
+      if (selection !== current || machine.state !== 'connected' || !machines.has(machine.computer.id)) {
+        throw new Error('The connected computer changed.')
+      }
+      const copied = await copyCredentials(machine.computer.id, plan, answer.response === 1 && plan.replace.length > 0)
+      return copied.added.length || copied.replaced.length ? 'copied' : 'missing'
+    }
     if (action === 'open' || action === 'new') {
       if (value !== undefined && (typeof value !== 'string' || !/^[A-Za-z0-9_-]{1,200}$/.test(value))) throw new Error('Invalid conversation or workspace.')
       if (action === 'open' && typeof value === 'string') open(machine, { type: 'open', sessionId: value })

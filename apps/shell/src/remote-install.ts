@@ -280,11 +280,11 @@ function credentialNames(value: unknown): string[] {
   return value
 }
 
-export async function planCredentialCopy(host: string): Promise<CredentialPlan> {
+export async function planCredentialCopy(host: string, allowed?: readonly string[]): Promise<CredentialPlan> {
   const local = await macCredentials()
   const raw = await sshRead(host, credentialRemote('--credential-names'), 'Could not inspect Ubuntu’s API key names.')
   const existing = new Set(credentialNames(credentialReply(raw).names))
-  const names = [...local.keys()].sort()
+  const names = [...local.keys()].filter(name => !allowed || allowed.includes(name)).sort()
   return { added: names.filter(name => !existing.has(name)), replace: names.filter(name => existing.has(name)) }
 }
 
