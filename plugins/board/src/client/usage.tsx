@@ -14,9 +14,10 @@ export const costLabel = (total: UsageTotal) => total.estimated === null
   : `≈ ${dollars.format(total.estimated)} estimated`
 
 export function UsageHeader({ total }: { total: UsageTotal }) {
-  return <p className="symphonai-usage-total">Conversation total · {number.format(tokens(total))} tokens{unknown(total)}<br/>
-    {total.estimated === null ? 'Estimated cost unavailable' : costLabel(total)}
-    {total.estimated === null && total.unknownSteps === 0 && <><br/>Set model prices in Settings → SymphonAI.</>}</p>
+  return <p className="symphonai-usage-total" title={total.estimated === null && total.unknownSteps === 0
+    ? 'Model price overrides are configured in cordis.patch.yml.' : undefined}>
+    Conversation total · {number.format(tokens(total))} tokens{unknown(total)} · {total.estimated === null ? 'Estimated cost unavailable' : costLabel(total)}
+  </p>
 }
 
 export function LoopCost({ loop }: { loop: LoopUsage }) {

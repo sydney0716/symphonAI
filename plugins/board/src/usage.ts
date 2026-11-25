@@ -2,7 +2,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionLogSnapshot } from '@deepseek-ai/dsh-session-query'
 import { modelKey, type ModelRoute } from './roles.js'
-import { builtInPrice, officialPrice, providerPricingPage, tokenFields } from './prices.js'
+import { builtInPrice, officialPrice, tokenFields } from './prices.js'
 import { currentLivePrices, startLivePrices } from './live-prices.js'
 import type { BoardSnapshot, Entry } from './work.js'
 
@@ -54,7 +54,7 @@ export function catalogPrices(model: unknown): Prices | undefined {
 
 export type DisplayPriceSource = { kind: 'override' | 'official' | 'OpenRouter' | 'built-in'; source?: string; as_of?: string }
 export type DisplayPrices = { prices: Prices; sources: Partial<Record<typeof tokenFields[number], DisplayPriceSource>> }
-export type PriceTableRow = ModelRoute & DisplayPrices & { page?: string; tier?: string }
+export type PriceTableRow = ModelRoute & { name: string; providerName: string; prices: Prices; tier?: string }
 type LiveLookup = Awaited<ReturnType<ReturnType<typeof currentLivePrices>['lookup']>>
 
 export function priceResolver(live: LiveLookup, overrides: readonly PriceOverride[]) {
@@ -98,25 +98,8 @@ export async function loadPrices(_ctx: Context, _routes: readonly ModelRoute[], 
   }
 }
 
-export function registerPriceFeed(ctx: Context, roles: () => readonly ModelRoute[], overrides: () => readonly PriceOverride[]) {
+export function registerPriceFeed(ctx: Context, _roles: () => readonly ModelRoute[], overrides: () => readonly PriceOverride[]) {
   ctx.effect(startLivePrices)
-  let observed: { at: number; routes: Promise<ModelRoute[]> } | undefined
-  const used = async () => {
-    const sessions = await ctx.sessionQuery.listSessions()
-    const routes = new Map<string, ModelRoute>()
-    const ids = [...new Set(sessions.map(session => session.header.id))]
-    for (let index = 0; index < ids.length; index += 8) {
-      await Promise.all(ids.slice(index, index + 8).map(async id => {
-        const log = await ctx.sessionQuery.readSession(id).catch(() => undefined)
-        if (!log) return
-        for (const event of modelSteps(log)) {
-          const route = routeFor(event)
-          routes.set(modelKey(route), route)
-        }
-      }))
-    }
-    return [...routes.values()]
-  }
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact', path: '/symphonai/prices',
     async resource(request) {
@@ -124,14 +107,36 @@ export function registerPriceFeed(ctx: Context, roles: () => readonly ModelRoute
       if (rejection !== undefined) return new Response(null, { status: rejection })
       if (request.method !== 'GET') return new Response(null, { status: 405, headers: { Allow: 'GET' } })
       try {
-        if (!observed || Date.now() - observed.at >= 60_000) {
-          observed = { at: Date.now(), routes: used().catch(() => []) }
+        const selected = new Set(new URL(request.url).searchParams.getAll('provider'))
+        const active = ctx.llm.listProviders().filter(provider => selected.has(provider.id))
+        const activeIds = new Set(active.map(provider => provider.id))
+        const dormant = ctx.llm.listConfigurableProviders().filter(provider =>
+          selected.has(provider.provider) && !activeIds.has(provider.provider)
+          && provider.settingsNs === 'llm-pi-ai' && provider.declared === false)
+        const catalog = [
+          ...active.map(provider => ({ ...provider, models: () => ctx.llm.listModels(provider.id) })),
+          ...dormant.map(({ provider: id, displayName: name, settingsNs }) => ({
+            id, name, models: () => ctx.llm.discoverModels(settingsNs, { provider: id }, request.signal),
+          })),
+        ]
+        const lookup = priceResolver(await currentLivePrices().lookup(), overrides())
+        const groups = await Promise.allSettled(catalog.map(async provider => {
+          const models = await provider.models()
+          return [...new Map(models.map(model => [model.id, model])).values()].flatMap(model => {
+            const route = { provider: provider.id, model: model.id }
+            const base: PriceTableRow = { ...route, name: model.name ?? model.id, providerName: provider.name, prices: lookup(route).prices }
+            const rule = officialPrice(route)
+            if (rule?.threshold === undefined) return [base]
+            const count = rule.threshold % 1000 === 0 ? `${rule.threshold / 1000}k` : rule.threshold.toLocaleString('en-US')
+            const tier = rule.inclusive ? `${count} and up` : `over ${count}`
+            const prompt = rule.threshold + (rule.inclusive ? 0 : 1)
+            return [base, { ...base, tier, prices: lookup(route, prompt).prices }]
+          })
+        }))
+        const rows = groups.flatMap(group => group.status === 'fulfilled' ? group.value : [])
+        if (groups.length && groups.every(group => group.status === 'rejected')) {
+          return Response.json({ error: 'Prices are unavailable.' }, { status: 503 })
         }
-        const manual = overrides()
-        const [history, live] = await Promise.all([observed.routes, currentLivePrices().lookup()])
-        const lookup = priceResolver(live, manual)
-        const routes = new Map([...roles(), ...history, ...manual].map(route => [modelKey(route), { provider: route.provider, model: route.model }]))
-        const rows: PriceTableRow[] = [...routes.values()].map(route => ({ ...route, ...lookup(route), page: providerPricingPage(route) }))
         return Response.json(rows, { headers: { 'Cache-Control': 'no-store' } })
       } catch { return Response.json({ error: 'Prices are unavailable.' }, { status: 503 }) }
     },

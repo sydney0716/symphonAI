@@ -1,10 +1,11 @@
+import { InlineWarning } from './inline-warning.js'
 import { costLabel } from './usage.js'
 import type { UsageResponse } from '../usage.js'
 import { useRoadmap } from './roadmap.js'
 import type { RoadmapView } from '../roadmap.js'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { BoardSnapshot, WorkResponse, Entry, Loop, QueueItem } from '../work.js'
-import { agentName } from './presentation.js'
+import { agentName, cardWarning } from './presentation.js'
 import { DecisionButtons } from './decision-buttons.js'
 import { CardDetail } from './detail.js'
 
@@ -12,6 +13,7 @@ const lanes = ['Needs you', 'Running', 'Queued', 'Done'] as const
 export type Card = {
   id: string
   title: string
+  state: string
   status: string
   lane: typeof lanes[number]
   owner?: string
@@ -53,6 +55,7 @@ export function cardsFor(snapshot: BoardSnapshot | undefined, running: Set<strin
       cards.push({
         id: entryId(entry), title: entryTitle(entry), entry, owner: agent.id, date: entry.created_at,
         lane: pending ? 'Needs you' : active ? 'Running' : 'Done',
+        state: status,
         status: [status, agent.role === 'leader' ? 'Orchestration' : agentName(agent, index), agent.role === 'leader' ? agent.model?.name : undefined, entry.loop_id, phaseLabel(roadmap, entry.phase), usage?.items[entryId(entry)] && costLabel(usage.items[entryId(entry)])].filter(Boolean).join(' · '),
       })
     }
@@ -65,6 +68,7 @@ export function cardsFor(snapshot: BoardSnapshot | undefined, running: Set<strin
     const states = { running: 'Running', checking: 'Final checks', paused: 'Stopped', needs_attention: 'Needs attention', awaiting_decision: 'Waiting for you', kept: loop.merged ? ('Merged into ' + loop.merged.into + (loop.merged.branch_deleted ? ' · branch removed' : '')) : loop.left ? 'Finished on ' + loop.branch : 'Finished, not merged', discarded: 'Discarded', cancelled: 'Cancelled' }
     const total = usage?.loops[loop.id]
     cards.push({ id: loop.id, title: plan?.plan?.summary ?? loop.branch, loop, date: loop.merged?.time ?? plan?.created_at,
+      state: states[loop.state],
       status: `${loop.branch} · ${done.size} of ${plan?.plan?.drafts.length ?? specs.length} specs done · ${states[loop.state]}${phaseLabel(roadmap, loop.phase) ? ' · ' + phaseLabel(roadmap, loop.phase) : ''}${total ? ' · ' + costLabel(total) : ''}`,
       lane: needs ? 'Needs you' : ['running', 'checking', 'paused'].includes(loop.state) ? 'Running' : 'Done' })
   }
@@ -74,6 +78,7 @@ export function cardsFor(snapshot: BoardSnapshot | undefined, running: Set<strin
     const owner = snapshot.agents.find(agent => agent.id === queue.target_agent)
     const state = queue.state === 'blocked' ? 'Blocked: ' + queue.reason : queue.state === 'held' ? 'Held' : `${waiting.indexOf(queue)+1} in queue`
     cards.push({ id: queue.work_id, title: entryTitle(queue.entry), queue, entry: queue.entry, owner: queue.target_agent, lane: 'Queued',
+      state: queue.state === 'blocked' ? 'Blocked' : state,
       status: [state, owner && agentName(owner, snapshot.agents.indexOf(owner)), queue.entry.loop_id].filter(Boolean).join(' · ') })
   }
   return cards
@@ -133,7 +138,11 @@ export function Lanes({ snapshot, running, session, conversation, usage }: {
       {(lane === 'Done' && !all ? items.slice(0,10) : items).map(card =>
         <div key={card.id} id={`symphonai-${card.id}`}>
           <button className="symphonai-agents-row" onClick={() => open(card.id)}>
-            <span>{card.id} · {card.title}<br/><small>{card.status}</small></span>
+            <span className="symphonai-agents-label">
+              <span className="symphonai-agents-title" title={card.id + ' · ' + card.title}>{card.id} · {card.title}</span>
+              <InlineWarning message={cardWarning(card)}/>
+            </span>
+            <span className="symphonai-agents-status" title={[card.status, card.queue && card.queue.state !== 'blocked' && card.queue.reason].filter(Boolean).join(' · ')}>{card.state}</span>
           </button>
           {actions(card)}
         </div>)}

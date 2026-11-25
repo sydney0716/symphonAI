@@ -1,3 +1,4 @@
+import { InlineWarning } from './inline-warning.js'
 import { useEffect, useState, useRef, type RefCallback } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type { PropsRuntime, SlotHookFactory } from '@deepseek-ai/dsh-client-ui-slots'
@@ -49,7 +50,6 @@ const styles = `
 .symphonai-computer-tree button:hover{background:color-mix(in srgb,currentColor 10%,transparent)}
 .symphonai-computer-tree button:disabled{cursor:default;opacity:.6}
 .symphonai-computer-tree summary button{font-weight:600}
-.symphonai-computer-tree p{margin:4px 8px;font-size:.9em;overflow-wrap:anywhere}
 .symphonai-computer-tree .tree-add{float:inline-end}
 .symphonai-computer-tree .blank-conversation{opacity:.65;padding:4px 6px}
 .symphonai-computer-tree .computer-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#87919f;margin-inline:4px}
@@ -95,7 +95,7 @@ function DirectoryPicker({ list, create, close }: {
     void browse()
   }, [])
   return <dialog ref={dialog} aria-label="Select Workspace Directory" style={{ width: 'min(480px, 80vw)' }} onCancel={close}>
-    <h3>Select Workspace Directory</h3>
+    <h3>Select Workspace Directory<InlineWarning message={error}/></h3>
     <p>{listing?.path ?? 'Loading…'}</p>
     <div style={{ maxHeight: '40vh', overflow: 'auto' }}>
       {listing?.crumbs.slice(0, -1).at(-1) && <button type="button" disabled={busy}
@@ -104,7 +104,6 @@ function DirectoryPicker({ list, create, close }: {
         <button type="button" disabled={busy} onClick={() => { void browse(entry.path) }}>{entry.name}</button>
       </li>)}</ul>
     </div>
-    {error && <p role="alert">{error}</p>}
     <button type="button" onClick={close}>Cancel</button>{' '}
     <button type="button" disabled={busy || !listing} onClick={() => {
       if (!listing) return
@@ -129,7 +128,7 @@ function ComputerTree({ bridge, useSessions, useSessionStatus, useWorkspaces, us
   const workspaces = useWorkspaces(state => state)
   const statuses = useSessionStatus(state => state)
   const { bindScrollerRef } = useSectionScroller()
-  const [message, setMessage] = useState('')
+  const [failure, setFailure] = useState<{ id?: string; text: string }>()
   const [pickerOpen, setPickerOpen] = useState(false)
   useEffect(() => {
     const stop = bridge.receive(action => {
@@ -137,12 +136,15 @@ function ComputerTree({ bridge, useSessions, useSessionStatus, useWorkspaces, us
       expandSidebar()
       if (remote) setPickerOpen(true)
       else void pickDirectory().then(path => path ? create(path) : undefined, () => { setPickerOpen(true) })
-        .catch(() => setMessage('Could not add the workspace.'))
+        .catch(() => setFailure({ text: 'Could not add the workspace.' }))
     })
     void bridge.ready().catch(() => {})
     return stop
   }, [bridge, create, expandSidebar, pickDirectory, remote])
-  const run = (action: Promise<unknown>) => { void action.catch(() => setMessage('Could not complete the computer action.')) }
+  const run = (action: Promise<unknown>, id: string) => {
+    setFailure(undefined)
+    void action.catch(() => setFailure({ id, text: 'Could not complete the computer action.' }))
+  }
   const archived = new Set(workspaces.archivedSessionIds)
   const group = new Set(workspaces.items.flatMap(workspace => [...workspace.sessionIds]))
   const row = (id: SessionId): SidebarConversation[] => {
@@ -163,7 +165,7 @@ function ComputerTree({ bridge, useSessions, useSessionStatus, useWorkspaces, us
       if (item.blank) return current ? <li key={item.id} aria-current="page" className="blank-conversation">New conversation</li> : null
       return <li key={item.id}>
         <button type="button" className="conversation-row" disabled={disabled} aria-current={current ? 'page' : undefined}
-          onClick={() => run(bridge.openConversation(computerId, item.id))}>
+          onClick={() => run(bridge.openConversation(computerId, item.id), computerId)}>
           <span className="conversation-title">{item.title}</span>
           {item.waiting ? <small aria-label="Waiting">Waiting</small> : item.running ? <small aria-label="Running">Running</small> : null}
           <small title={item.updatedAt ? new Date(item.updatedAt).toLocaleString() : undefined}>{timeLabel(item.updatedAt)}</small>
@@ -180,27 +182,27 @@ function ComputerTree({ bridge, useSessions, useSessionStatus, useWorkspaces, us
       const catalog = computer.id === ownComputer ? own : computer.catalog
       return <details key={computer.id} open={!computer.collapsed} onToggle={event => {
         const closed = !event.currentTarget.open
-        if (closed !== computer.collapsed) run(bridge.setCollapsed(computer.id, closed))
+        if (closed !== computer.collapsed) run(bridge.setCollapsed(computer.id, closed), computer.id)
       }}>
         <summary data-state={computer.state}><span className="computer-dot" role="img" aria-label={computer.state} title={computer.state}/>
           <button type="button" disabled={disabled} aria-current={active ? 'true' : undefined}
-            onClick={event => { event.preventDefault(); run(bridge.activate(computer.id)) }}>{computer.label}</button>
+            onClick={event => { event.preventDefault(); run(bridge.activate(computer.id), computer.id) }}>{computer.label}</button>
+          <InlineWarning message={[computer.error, (failure?.id ? failure.id === computer.id : active) ? failure?.text : undefined].filter(Boolean).join(' · ')}/>
           {!disabled && <button type="button" className="tree-add" title="Add workspace" aria-label={'Add workspace on ' + computer.label}
-            onClick={event => { event.preventDefault(); run(bridge.addWorkspace(computer.id)) }}>+</button>}
+            onClick={event => { event.preventDefault(); run(bridge.addWorkspace(computer.id), computer.id) }}>+</button>}
         </summary>
         <div className={disabled ? 'computer-offline' : undefined}>
-          {disabled && computer.remote && <button type="button" onClick={() => run(bridge.reconnect(computer.id))}>Reconnect</button>}
-          {computer.error && <p>{computer.error}{computer.canCopy && <> <button type="button" onClick={() => run(bridge.copyCommand(computer.id))}>Copy command</button></>}</p>}
+          {disabled && computer.remote && <button type="button" onClick={() => run(bridge.reconnect(computer.id), computer.id)}>Reconnect</button>}
+          {computer.error && computer.canCopy && <button type="button" onClick={() => run(bridge.copyCommand(computer.id), computer.id)}>Copy command</button>}
           {catalog?.workspaces.map(workspace => <details key={workspace.id} open>
             <summary>{workspace.title}{!disabled && <button type="button" className="tree-add" title="New conversation" aria-label={'New conversation in ' + workspace.title}
-              onClick={event => { event.preventDefault(); run(bridge.start(computer.id, workspace.id)) }}>+</button>}</summary>
+              onClick={event => { event.preventDefault(); run(bridge.start(computer.id, workspace.id), computer.id) }}>+</button>}</summary>
             {renderRows(computer.id, workspace.conversations, active, disabled)}
           </details>)}
           {catalog && renderRows(computer.id, catalog.ungrouped, active, disabled)}
         </div>
       </details>
     })}
-    {message && <p role="status">{message}</p>}
     {pickerOpen && <DirectoryPicker list={listDirectory} create={create} close={() => setPickerOpen(false)}/>}
   </div>
 }

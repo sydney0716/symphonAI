@@ -1,9 +1,11 @@
+import { InlineWarning } from './inline-warning.js'
 import { LoopCost } from './usage.js'
 import type { LoopUsage } from '../usage.js'
 import type { ReactNode } from 'react'
 import type { Entry, Spec } from '../work.js'
 import { WorkEntry } from './entry.js'
 import { Changes } from './diff.js'
+import { cardWarning } from './presentation.js'
 import type { Card } from './lanes.js'
 
 function Collapsed({ title, children }: { title: string; children: ReactNode }) {
@@ -32,7 +34,7 @@ function Report({ report }: { report: NonNullable<Entry['report']> }) {
     <h4>Report</h4>
     {'criteria' in report && <ol>{report.criteria.map(item => <li key={item.number}>{item.met ? '✓' : '✗'} {item.evidence}</li>)}</ol>}
     {'checks' in report && report.checks?.map(check => 'source' in check
-      ? <details key={check.number}><summary>{check.passed ? '✓' : '✗'} {check.command} · run by the system</summary><p>Exit code: {check.exit_code ?? '—'}</p><pre>{check.output}</pre></details>
+      ? <details key={check.number}><summary title={`Exit code · ${check.exit_code ?? '—'}`}>{check.passed ? '✓' : '✗'} {check.command} · run by the system</summary><pre>{check.output}</pre></details>
       : <p key={check.number}>{check.passed ? '✓' : '✗'} {check.evidence} · agent-claimed</p>)}
     {'validation' in report && <p>{report.validation}</p>}
     <p>{report.summary}</p>
@@ -52,11 +54,10 @@ export function CardDetail({ card, cards, session, open, back, conversation, act
   loopSpecs.sort((a,b) => Number(a.entry?.draft_id?.split('.')[1] ?? Infinity) - Number(b.entry?.draft_id?.split('.')[1] ?? Infinity))
   return <article className="symphonai-work-entry" id={`symphonai-${card.id}`}>
     <button onClick={back}>← Back</button>
-    <h3>{card.id} · {card.title}</h3>
-    <p>{card.status}</p>
+    <h3>{card.id} · {card.title}<InlineWarning message={cardWarning(card)}/>
+      {' '}<span title={[card.status, queue && queue.state !== 'blocked' && queue.reason].filter(Boolean).join(' · ')}>· {card.state}</span></h3>
     {card.owner && conversation && <button onClick={() => conversation(card.owner!)}>Open conversation</button>}
     {actions}
-    {queue && <p>{queue.reason}</p>}
     {entry?.follows && <p>Parent {link(entry.follows)}</p>}
     {entry?.spec && <>
       {entry.request && <><h4>Request</h4><blockquote>{entry.request}</blockquote></>}
@@ -91,14 +92,11 @@ export function CardDetail({ card, cards, session, open, back, conversation, act
     {loopUsage && <LoopCost loop={loopUsage}/>}
     {loop && <>
       <p>Base commit {loop.base}</p>
-      {!!loopSpecs.length && <><h4>Specs</h4><ul>{loopSpecs.map(item => <li key={item.id}>{link(item.id, item.id + ' · ' + item.title)}<br/>{item.status}</li>)}</ul></>}
-      {loop.final_checks?.map((check,index) => <details key={index}><summary>{check.passed ? '✓' : '✗'} {check.command}</summary><p>Exit code: {check.exit_code ?? '—'}</p><pre>{check.output}</pre></details>)}
-      {loop.reason && <p>{loop.reason}</p>}
-      {loop.warnings?.map((warning,index) => <p key={index}>{warning}</p>)}
+      {!!loopSpecs.length && <><h4>Specs</h4><ul>{loopSpecs.map(item => <li key={item.id}>{link(item.id, item.id + ' · ' + item.title)}{' '}<span title={item.status}>· {item.state}</span><InlineWarning message={item.entry?.error}/></li>)}</ul></>}
+      {loop.final_checks?.map((check,index) => <details key={index}><summary title={`Exit code · ${check.exit_code ?? '—'}`}>{check.passed ? '✓' : '✗'} {check.command}</summary><pre>{check.output}</pre></details>)}
       {loop.merged && <p>Merged into {loop.merged.into} · {loop.merged.commit}{loop.merged.branch_deleted && ' · branch removed'}</p>}
       <Changes key={loop.id} session={session} item={loop.id}/>
     </>}
-    {entry?.error && <p role="status">{entry.error}</p>}
     {entry && !entry.spec && !entry.question && !entry.review && !entry.plan && <WorkEntry entry={entry} waiting={card.lane === 'Running'}/>}
   </article>
 }

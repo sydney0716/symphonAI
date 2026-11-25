@@ -1,4 +1,10 @@
 import type { Entry, WorkAgent } from '../work.js'
+import type { Card } from './lanes.js'
+
+export function cardWarning({ entry, queue, loop }: Card): string {
+  return [entry?.error, queue?.state === 'blocked' ? queue.reason : undefined, loop?.reason, ...loop?.warnings ?? []]
+    .filter(Boolean).join(' · ')
+}
 export function agentName(agent: WorkAgent, index: number): string { return `${agent.role === 'planner' ? 'Planner' : agent.role === 'reviewer' ? 'Reviewer' : agent.role === 'explorer' ? 'Explorer' : 'Implementer'} ${agent.number ?? index + 1}${agent.model ? ` · ${agent.model.name}` : ''}` }
 export function entryStatus(entry: Entry | undefined, running: boolean): 'stopped' | 'running' | 'completed' | 'failed' | 'no report' | 'no answer' | 'no review' | 'no plan' {
   if(entry?.stopped&&!entry.report)return 'stopped'

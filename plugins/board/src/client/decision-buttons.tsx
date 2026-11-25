@@ -1,3 +1,4 @@
+import { InlineWarning } from './inline-warning.js'
 import { useState } from 'react'
 import type { PendingDecision } from '../work.js'
 import type { Card } from './lanes.js'
@@ -9,10 +10,10 @@ export function DecisionButtons({ card, session, pending, stopped }: {
   const [busy, setBusy] = useState(false)
   const [editing, setEditing] = useState(false)
   const [note, setNote] = useState('')
-  const [message, setMessage] = useState('')
+  const [message, setMessage] = useState<{ text: string; failed?: boolean }>()
   async function send(input: object) {
     setBusy(true)
-    setMessage('')
+    setMessage(undefined)
     try {
       const response = await fetch(new URL('symphonai/decide', document.baseURI), {
         method: 'POST',
@@ -20,20 +21,19 @@ export function DecisionButtons({ card, session, pending, stopped }: {
         body: JSON.stringify({ session, ...input }),
       })
       const result = await response.json()
-      setMessage(result.message)
+      setMessage({ text: result.message, failed: !result.ok })
       if (result.ok) setEditing(false)
     } catch {
-      setMessage('Decision could not be sent.')
+      setMessage({ text: 'Decision could not be sent.', failed: true })
     } finally {
       setBusy(false)
       refreshWork(session)
     }
   }
   const answer = (label: string, custom?: string) => send({ kind: 'answer', key: pending?.key, selected: [label], custom })
-  return <>
+  return <div className="symphonai-decisions">
     {card.lane === 'Needs you' && pending?.options.map(option => <div key={option.label}>
-      <button disabled={busy || stopped} onClick={() => pending.custom && option.label === 'Keep planning' ? setEditing(true) : void answer(option.label)}>{option.label}</button>
-      {option.description && <small> {option.description}</small>}
+      <button title={option.description} disabled={busy || stopped} onClick={() => pending.custom && option.label === 'Keep planning' ? setEditing(true) : void answer(option.label)}>{option.label}</button>
     </div>)}
     {pending?.custom && editing && <form onSubmit={event => { event.preventDefault(); void answer('Keep planning', note) }}>
       <input aria-label="What should change?" placeholder="What should change?" value={note} onChange={event => setNote(event.target.value)} disabled={busy || stopped}/>
@@ -41,9 +41,9 @@ export function DecisionButtons({ card, session, pending, stopped }: {
     </form>}
     {card.lane === 'Needs you' && !pending && card.entry?.plan && <p>Answer this plan in the chat.</p>}
     {card.loop?.state === 'kept' && !card.loop.merged && !card.loop.left && <>
-      <button disabled={busy || stopped} onClick={() => void send({ kind: 'merge', loop: card.id })}>Merge</button><small> into your current branch</small>
+      <button disabled={busy || stopped} onClick={() => void send({ kind: 'merge', loop: card.id })} title="Merge into your current branch">Merge</button>
       <button disabled={busy || stopped} onClick={() => void send({ kind: 'leave', loop: card.id })}>Leave on branch</button>
     </>}
-    {message && <p role="status">{message}</p>}
-  </>
+    {message?.failed ? <InlineWarning message={message.text}/> : message && <span role="status">{message.text}</span>}
+  </div>
 }

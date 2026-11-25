@@ -53,7 +53,7 @@ Disabling the bundle removes the panel and its header override; Harness's origin
 
 ## Role settings
 
-**Settings → SymphonAI** provides a model picker and a limit for Implementer, Explorer, and Reviewer. Models come from the person's configured provider catalogs (Settings → Models); “Same as Leader” is the default. Save settings writes the board plugin's own `symphonai-board` config form through the active profile's Cordis patch. The volatile `roles` field stores each role's `model` (empty string or `{provider, model}`) and integer `limit` (1–3). Defaults are 3 Implementers and 1 Explorer and 1 Reviewer. All three roles use their own model and live limit.
+**Settings → Providers** provides a model picker and a limit for Implementer, Explorer, and Reviewer. Models come from the configured provider catalogs. “Same as Orchestration” is the default. Role changes save to the board plugin's own `symphonai-board` config form through the active profile's Cordis patch. The volatile `roles` field stores each role's `model` (empty string or `{provider, model}`) and integer `limit` (1–3). Defaults are 3 Implementers and 1 Explorer and 1 Reviewer. All three roles use their own model and live limit.
 
 Changes apply live. Admission reads the current role limit and includes pending batched reservations. Lowering a limit retains existing conversations and restricts new work to that many busy or starting agents. New children receive the configured route through `request.agentOptions` after the public LLM resolver validates it; changing routes uses that model's reasoning defaults. A removed or unlisted model falls back to the Leader's current route, and settings identifies the missing choice. The model directory refreshes while settings is open. Existing agents keep their model when reused. The panel and status strip show the model name saved when each new agent starts; old records without model metadata keep their original display.
 
@@ -208,12 +208,29 @@ The Agents board reads token counts from durable Harness session logs. The
 authenticated `GET /symphonai/usage?session=<leader-id>` route groups them by
 work item, loop, role and model. Steps without recorded usage are counted as
 unknown. Estimates use USD per million tokens for input, output, cache reads
-and cache writes. Each rate uses a saved override, a catalog price when
-available, or the dated built-in price, in that order. The built-in table
-covers the direct DeepSeek and Anthropic routes. It uses DeepSeek peak rates
-and standard Claude API rates with five-minute cache writes. Unpriced token
-categories remain unknown. [DeepSeek prices](https://api-docs.deepseek.com/quick_start/pricing/) ·
-[Claude prices](https://platform.claude.com/docs/en/about-claude/pricing?m=1)
+and cache writes. Pricing uses the profile override, official pricing rules,
+the daily OpenRouter snapshot, and the dated built-in table in that order.
+The Prices button on Settings → Providers opens a read-only model catalog.
+
+Price overrides belong to the `symphonai-board` row in the active profile's
+`cordis.patch.yml`. Use Harness's **Open configuration file** action to locate
+it. Rates are USD per million tokens. Include only the fields to override.
+Existing overrides saved by older versions use the same format.
+
+```yaml
+- id: symphonai-board
+  config:
+    prices:
+      overrides:
+        - provider: openai
+          model: gpt-5.6-luna
+          prices:
+            inputTokens: 0.2
+            outputTokens: 1.2
+```
+
+The supported rate fields are `inputTokens`, `outputTokens`, `cacheReadTokens`,
+and `cacheWriteTokens`.
 
 The Agents panel shows recorded tokens and estimated cost on work cards and in
 loop details. The bundle also mounts Harness's experimental **Statistics**

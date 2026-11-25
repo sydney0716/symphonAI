@@ -1,3 +1,4 @@
+import { InlineWarning } from './inline-warning.js'
 import { useEffect, useRef, useState } from 'react'
 import type { BillingView } from '../billing.js'
 
@@ -10,9 +11,6 @@ const money = (value: number | null) => value === null ? '—' : dollars.format(
 
 export function BillingTable({ view }: { view: BillingView }) {
   return <>
-    <p>{view.scope}</p>
-    {view.message && <p role="status">{view.message === 'Set an Anthropic admin key to load billing.'
-      ? 'No admin key set. Add one in Settings → SymphonAI.' : view.message}</p>}
     {view.rows.length > 0 && <div className="symphonai-cost-table">
       <table aria-label="Anthropic daily billing">
         <thead><tr>{['Day (UTC)', 'Model', 'Billed USD', 'List-price USD', 'Billed tokens', 'Estimated USD', 'Comparison'].map(text =>
@@ -25,7 +23,6 @@ export function BillingTable({ view }: { view: BillingView }) {
         </tr>)}</tbody>
       </table>
     </div>}
-    {view.data_refreshed_at && <p>Complete up to <time dateTime={view.data_refreshed_at}>{view.data_refreshed_at}</time>; newer usage can take up to a day to appear.</p>}
   </>
 }
 
@@ -73,10 +70,12 @@ export function BillingPanel() {
     }
   }, [])
   return <section aria-label="Billing">
-    <h2>Billing</h2>
+    <h2 title={view && [view.scope, view.data_refreshed_at && `Complete up to ${view.data_refreshed_at}. Newer usage can take up to a day to appear.`].filter(Boolean).join(' · ')}>
+      Billing<InlineWarning message={message || (view?.message === 'Set an Anthropic admin key to load billing.'
+        ? 'No admin key set. Add one in Settings → Providers.' : view?.message)}/>
+      {busy && !view && <span role="status"> · Loading…</span>}
+    </h2>
     <button type="button" onClick={() => load.current(true)} disabled={busy}>Refresh</button>
-    {message && <p role="status">{message}</p>}
-    {busy && !view && <p role="status">Loading billing…</p>}
     {view && <BillingTable view={view}/>}
   </section>
 }
@@ -123,6 +122,6 @@ export function AdminKeyField() {
     {presence && <span>{presence.configured ? 'Key set' : 'No key set'}</span>}
     <button type="button" disabled={busy || !presence?.writable} onClick={() => { void change('POST') }}>Save key</button>
     <button type="button" disabled={busy || !presence?.writable || !presence.configured} onClick={() => { void change('DELETE') }}>Remove</button>
-    {message && <p role="status">{message}</p>}
+    <InlineWarning message={message}/>
   </>
 }

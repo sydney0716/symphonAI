@@ -25,7 +25,9 @@ export const settingsTableStyles = `
 .symphonai-settings .settings-table :is(th,td){padding:8px 4px;border-bottom:1px solid color-mix(in srgb,currentColor 14%,transparent);vertical-align:top}
 .symphonai-settings .settings-table th{font-weight:600}
 .symphonai-settings .settings-cell{display:grid;gap:4px;min-inline-size:0}
-.symphonai-settings .settings-cell small{display:block;white-space:normal}
+.symphonai-settings .settings-awake{display:flex;align-items:center;gap:8px}
+.symphonai-settings .settings-awake code{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.symphonai-settings .settings-awake-action{flex:none;white-space:nowrap}
 .symphonai-settings :is(input:not([type=checkbox]),select){max-inline-size:100%;min-inline-size:0;box-sizing:border-box}
 .symphonai-settings .settings-model-picker{inline-size:100%;text-overflow:ellipsis}
 .symphonai-settings .settings-role-column{width:24%}
@@ -39,16 +41,23 @@ export const settingsTableStyles = `
 .symphonai-settings .settings-actions button{display:block;width:100%;text-align:left;padding:6px 10px;border:0;color:inherit;background:transparent;cursor:pointer;overflow-wrap:anywhere}
 .symphonai-settings .settings-actions button:hover{background:color-mix(in srgb,currentColor 10%,transparent)}
 .symphonai-settings .settings-finance-table{font-size:.88em}
-.symphonai-settings .settings-finance-table col:nth-child(1),.symphonai-settings .settings-finance-table col:nth-child(2){width:19%}
-.symphonai-settings .settings-finance-table col:nth-child(3){width:29%}
-.symphonai-settings .settings-finance-table col:nth-child(4){width:15%}
-.symphonai-settings .settings-finance-table col:nth-child(5){width:12%}
-.symphonai-settings .settings-finance-table col:last-child{width:6%}
-.symphonai-settings .settings-price-table col:first-child{width:20%}
-.symphonai-settings .settings-price-table col:last-child{width:26%}
-.symphonai-settings .settings-price-table input[type=number]{width:100%}
+.symphonai-settings .settings-finance-table col:first-child{width:17%}
+.symphonai-settings .settings-finance-table col:nth-child(2){width:12%}
+.symphonai-settings .settings-finance-table col:nth-child(3),.symphonai-settings .settings-finance-table col:nth-child(5){width:14%}
+.symphonai-settings .settings-finance-table col:nth-child(4){width:17%}
+.symphonai-settings .settings-finance-table col:nth-child(6){width:10%}
+.symphonai-settings .settings-finance-table col:nth-child(7){width:11%}
+.symphonai-settings .settings-finance-table col:last-child{width:5%}
+.symphonai-settings .provider-name-row{display:flex;align-items:baseline;gap:4px}
+.symphonai-settings .provider-name-row:has([role=status]) .provider-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.symphonai-price-popup{padding:0;border:1px solid color-mix(in srgb,currentColor 25%,transparent);border-radius:12px;width:min(780px,calc(100vw - 32px));max-height:85vh;background:Canvas;color:CanvasText}
+.symphonai-price-popup::backdrop{background:#0005}
+.symphonai-price-content{padding:16px;min-width:0}
+.symphonai-price-content input{margin-top:12px}
+.symphonai-price-content th button{padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.symphonai-price-content th:first-child{width:31%}
+.symphonai-price-content th:nth-child(2){width:19%}
 .symphonai-settings .settings-line{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.symphonai-settings .settings-finance-table small,.symphonai-settings .settings-price-table small{font-weight:normal}
 .symphonai-settings .settings-finance-table button{white-space:nowrap}
 .symphonai-settings .settings-finance-table .settings-actions button{white-space:normal}
 @container (max-width: 450px){
@@ -57,8 +66,8 @@ export const settingsTableStyles = `
   .symphonai-settings .settings-adaptive-table tr{display:grid;position:relative;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:8px 4px;border-bottom:1px solid color-mix(in srgb,currentColor 14%,transparent)}
   .symphonai-settings .settings-adaptive-table :is(th,td){border:0;padding:0;width:auto!important;min-width:0}
   .symphonai-settings .settings-adaptive-table th[scope=row]{grid-column:1/-1;padding-inline-end:32px}
-  .symphonai-settings .settings-adaptive-table td[data-label]::before{content:attr(data-label);display:block;opacity:.65;margin-bottom:2px}
-  .symphonai-settings .settings-adaptive-table :is(.settings-source-cell,[colspan]){grid-column:1/-1}
+  .symphonai-settings .settings-adaptive-table td[data-label]::before{content:attr(data-label) " ·";display:inline;margin-inline-end:.5em}
+  .symphonai-settings .settings-adaptive-table [colspan]{grid-column:1/-1}
   .symphonai-settings .settings-adaptive-table .settings-action-cell{position:absolute;inset-inline-end:0;inset-block-start:8px}
 }
 .symphonai-settings .settings-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#87919f;margin-right:8px}

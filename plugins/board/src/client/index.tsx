@@ -1,3 +1,4 @@
+import { InlineWarning } from './inline-warning.js'
 import { registerBrand } from './brand.js'
 import { registerComputerTree } from './computers.js'
 import { AwakeIndicator } from './awake.js'
@@ -77,9 +78,8 @@ function AgentsPanel(props: ScopeStandardProps<'session'> & Actions) {
   const usage = useUsage(root, snapshot)
   const rows = [...agents.filter(agent => agent.id !== root), ...(snapshot?.agents.filter(saved => saved.role !== 'leader' && !agents.some(agent => agent.id === saved.id)).map(saved => ({ id: saved.id as SessionId, label: saved.label, running: false })) ?? [])]
   return <section className="symphonai-agents-panel" aria-label="Agents">
-    <h2>Agents</h2>
+    <h2>Agents<InlineWarning message={snapshot?.error ?? (unavailable ? 'Work history is unavailable.' : undefined)}/></h2>
     {usage && <UsageHeader total={usage.total}/>}
-    {unavailable || snapshot?.error ? <p role="status">{snapshot?.error ?? 'Work history is unavailable.'}</p> : null}
     <Lanes session={root} conversation={id => id !== root && props.openAgent({parentSessionId: root, childSessionId: id as SessionId, mode: 'continuable'})} snapshot={snapshot} usage={usage} running={new Set([...rows.filter(agent => agent.running).map(agent => String(agent.id)), ...leaderRunning ? [root] : []])}/>
     <h2>Team</h2>
     <ul>{rows.map(agent => {
@@ -105,23 +105,21 @@ const styles = `
 .symphonai-settings section{margin-block:20px}
 .symphonai-settings small{font-size:12px}
 .symphonai-settings input[type=number]{width:7em}
-.symphonai-settings .symphonai-price-fields label{align-items:start;flex-direction:column}
 .symphonai-settings fieldset{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0;min-width:0}
 .symphonai-settings label{display:flex;align-items:center;gap:6px;min-width:0}
 .symphonai-settings select{max-width:100%;min-width:0;font:inherit;color:inherit;background:var(--dsh-surface,Canvas)}
-.symphonai-settings p{font-size:12px}
 .symphonai-agents-panel h2{font-size:16px;line-height:1.4;margin:0 0 16px}
-.symphonai-agents-leader{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px;padding:12px 0;border-bottom:1px solid color-mix(in srgb,currentColor 15%,transparent)}
-.symphonai-agents-leader span,.symphonai-agents-status{font-size:12px;opacity:.75}
 .symphonai-agents-panel ul{list-style:none;padding:0;margin:8px 0}
 .symphonai-agents-panel li{margin:4px 0}
-.symphonai-agents-row{display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between;gap:8px;box-sizing:border-box;width:100%;padding:12px 10px;border:0;border-radius:8px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.symphonai-agents-row{display:flex;align-items:center;gap:8px;box-sizing:border-box;width:100%;padding:12px 10px;border:0;border-radius:8px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
 .symphonai-agents-row:hover,.symphonai-agents-row[aria-current]{background:color-mix(in srgb,currentColor 8%,transparent)}
-.symphonai-agents-label{overflow-wrap:anywhere;min-width:0;flex:1 1 110px}
-.symphonai-agents-status{white-space:nowrap}
+.symphonai-agents-row :is(.symphonai-agents-title,.symphonai-agents-status){min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.symphonai-agents-label{display:flex;gap:4px;min-width:0;flex:1}
+.symphonai-agents-status{max-width:45%}
+.symphonai-decisions{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
 .symphonai-cost-table{overflow-x:auto}
 .symphonai-cost-table th,.symphonai-cost-table td{padding:4px 8px;text-align:left}
-.symphonai-usage-total{font-size:12px;opacity:.75;overflow-wrap:anywhere}
+.symphonai-usage-total{overflow-wrap:anywhere}
 .symphonai-work-entry{padding:10px 0;border-bottom:1px solid color-mix(in srgb,currentColor 15%,transparent);overflow-wrap:anywhere}
 .symphonai-work-entry h3{font-size:14px;margin:12px 0 8px}
 .symphonai-work-entry h4{font-size:13px;margin:10px 0 4px}

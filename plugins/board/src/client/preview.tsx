@@ -1,3 +1,4 @@
+import { InlineWarning } from './inline-warning.js'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
@@ -41,7 +42,8 @@ type PreviewProps = PropsRuntime<'sidebar.right.pane.tab'>
 const styles = `
 .symphonai-preview{display:flex;flex-direction:column;box-sizing:border-box;height:100%;min-height:0;padding:12px;gap:8px;overflow:auto;color:inherit}
 .symphonai-preview form,.symphonai-preview nav{display:flex;flex-wrap:wrap;gap:6px}
-.symphonai-preview-address{margin:0;overflow-wrap:anywhere;font-size:12px}
+.symphonai-preview nav{flex-wrap:nowrap;align-items:center}
+.symphonai-preview-address{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .symphonai-preview-frame{flex:1 0 14em;min-height:14em;background:Canvas}
 .symphonai-preview-frame webview{display:flex;width:100%;height:100%}
 .symphonai-preview-editor{display:grid;gap:8px;margin:0}
@@ -278,14 +280,15 @@ function NativePreview({ sessionId, useTabInfo, bridge, remote }: PreviewProps &
   return <section className="symphonai-preview" aria-label="Preview" onKeyDown={event => {
     if (event.key === 'Escape' && picking) { event.preventDefault(); void togglePick() }
   }}>
-    {address && <p className="symphonai-preview-address" aria-label="Preview address">{address}</p>}
     <nav aria-label="Preview navigation">
       <button type="button" disabled={!state.back} onClick={() => view.current?.goBack()}>Back</button>
       <button type="button" disabled={!state.forward} onClick={() => view.current?.goForward()}>Forward</button>
       <button type="button" disabled={!state.ready} onClick={() => view.current?.reload()}>Reload</button>
       <button type="button" aria-pressed={picking} disabled={!state.ready || !!draft || submitting} onClick={() => { void togglePick() }}>Pick</button>
+      {address && <span className="symphonai-preview-address" aria-label="Preview address" title={address}>{address}</span>}
+      <InlineWarning message={message === 'Sent.' ? undefined : message || status?.error}/>
+      {message === 'Sent.' && <span role="status">{message}</span>}
     </nav>
-    {(message || status?.error) && <p role="status">{message || status?.error}</p>}
     <div className="symphonai-preview-frame" ref={frame} hidden={!target}/>
     {remote ? <details
       open={portsOpen && hasPorts} onToggle={event => { if (hasPorts) setPortsOpen(event.currentTarget.open) }}>
@@ -318,8 +321,7 @@ function NativePreview({ sessionId, useTabInfo, bridge, remote }: PreviewProps &
       setNotes(current => draft.index === undefined ? [...current, next] : current.map((note, index) => index === draft.index ? next : note))
       setDraft(undefined)
     }}>
-      <strong>{draft.element.tag} · {draft.element.selector}</strong>
-      {draft.element.boundary && <span>Picked the {draft.element.boundary} host.</span>}
+      <strong title={draft.element.boundary ? `Picked the ${draft.element.boundary} host.` : undefined}>{draft.element.tag} · {draft.element.selector}</strong>
       {draft.element.screenshot && <img src={draft.element.screenshot} alt="Selected element"/>}
       <label><input type="checkbox" checked={draft.includeScreenshot} disabled={!draft.element.screenshot}
         onChange={event => setDraft({ ...draft, includeScreenshot: event.target.checked })}/> Include screenshot</label>
@@ -334,7 +336,7 @@ function NativePreview({ sessionId, useTabInfo, bridge, remote }: PreviewProps &
       <h3>Notes</h3>
       <ol>{notes.map((note, index) => <li key={index}>
         <PreviewChip {...previewNote(address || target || note.element.page, note)}/>
-        {note.includeScreenshot && <> <small>Screenshot</small></>}
+        {note.includeScreenshot && <> <span title="Screenshot included" aria-label="Screenshot included">📎</span></>}
         <p>{note.text}</p>
         <button type="button" disabled={!!draft || submitting} onClick={() => setDraft({ ...note, index })}>Edit</button>{' '}
         <button type="button" disabled={!!draft || submitting} onClick={() => {
@@ -394,7 +396,7 @@ function DocumentAction({ sessionId, absolutePath, show }: PropsRuntime<'sidebar
       setMessage('')
       void show(sessionId, absolutePath).catch(error => setMessage(error instanceof Error ? error.message : 'Preview is unavailable.'))
     }}>Open in Preview</button>
-    {message && <span role="status">{message}</span>}
+    <InlineWarning message={message}/>
   </>
 }
 

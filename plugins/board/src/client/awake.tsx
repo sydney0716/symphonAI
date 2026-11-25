@@ -1,3 +1,4 @@
+import { InlineWarning } from './inline-warning.js'
 import { useEffect, useState } from 'react'
 
 type Permission = { command: string }
@@ -35,18 +36,20 @@ export function AwakeIndicator() {
 
 export function AwakeSetting() {
   const value = useAwake()
-  const [message, setMessage] = useState('')
+  const [message, setMessage] = useState<'copied' | 'failed'>()
   if (!value?.needsPermission) return null
   const command = value.permission?.command
   return <div aria-label="Ubuntu sleep permission">
-    {command ? <div className="settings-cell">
-      <span>Keep-awake needs permission</span>
-      <code style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '55%' }} title={command}>{command}</code>
-      <button type="button" onClick={async () => {
-        try { await navigator.clipboard.writeText(command); setMessage('Copied') }
-        catch { setMessage('Could not copy the command.') }
-      }}>Copy command</button>
-      {message && <small role="status">{message}</small>}
+    {command ? <div className="settings-awake">
+      <span>Keep-awake needs permission<InlineWarning message={message === 'failed' ? 'Could not copy the command.' : undefined}/></span>
+      <code title={command}>{command}</code>
+      <span className="settings-awake-action">
+        <button type="button" onClick={async () => {
+          try { await navigator.clipboard.writeText(command); setMessage('copied') }
+          catch { setMessage('failed') }
+        }}>Copy command</button>
+        {message === 'copied' && <> <span role="status">Copied</span></>}
+      </span>
     </div> : <p>Keep-awake needs permission. See Keeping Ubuntu awake in the README.</p>}
   </div>
 }
