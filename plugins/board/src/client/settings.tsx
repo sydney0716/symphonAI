@@ -29,7 +29,7 @@ function ComputerSettings() {
       <h3 id="symphonai-settings-computers">Devices</h3>
       <button type="button" title="Add computer" aria-label="Add computer" onClick={() => run(bridge.add())}>+</button>
     </header>
-    <table className="settings-table"><thead><tr><th scope="col">Device</th><th scope="col">Added</th><th aria-label="Actions"/></tr></thead>
+    <table className="settings-table"><thead><tr><th scope="col">Device</th><th className="settings-date-column" scope="col">Added</th><th className="settings-action-column" aria-label="Actions"/></tr></thead>
       <tbody>{snapshot.computers.map(computer => <tr key={computer.id}>
         <td>{editing?.id === computer.id ? <form onSubmit={event => {
           event.preventDefault()
@@ -405,16 +405,19 @@ function SymphonAISettings({ form }: { form: RolesForm }) {
     {state.status !== 'ready' ? <p role="status">{state.status === 'loading' ? 'Loading settings…' : 'Settings are unavailable.'}</p> : null}
     <section aria-labelledby="symphonai-settings-roles">
       <h3 id="symphonai-settings-roles">Roles</h3>
-      <table className="settings-table"><thead><tr><th scope="col">Role</th><th scope="col">Model</th><th scope="col">Limit</th></tr></thead>
+      <table className="settings-table"><thead><tr><th className="settings-role-column" scope="col">Role</th><th scope="col">Model</th><th className="settings-limit-column" scope="col">Limit</th></tr></thead>
         <tbody>{roles.map(role => {
           const label = role[0].toUpperCase() + role.slice(1)
           const current = values[role].model
           const key = current === '' ? '' : modelKey(current)
-          const missing = current !== '' && !catalog.has(key)
+          const selectedModel = catalog.get(key)
+          const missing = current !== '' && !selectedModel
+          const modelLabel = current === '' ? 'Same as Orchestration' :
+            selectedModel ? `${selectedModel.providerName} · ${selectedModel.name}` : `${current.model} (unavailable)`
           const modelControl = role + '-model'
           const limitControl = role + '-limit'
           return <tr key={role}><th scope="row">{label}</th>
-            <td><div className="settings-cell"><select aria-label={label + ' model'} disabled={disabled} value={key} onChange={event => {
+            <td><div className="settings-cell"><select className="settings-model-picker" title={modelLabel} aria-label={label + ' model'} disabled={disabled} value={key} onChange={event => {
               const selected = catalog.get(event.target.value)
               void save(modelControl, { op: 'set', path: ['roles', role, 'model'],
                 value: selected ? { provider: selected.provider, model: selected.model } : '' })
@@ -438,7 +441,8 @@ function SymphonAISettings({ form }: { form: RolesForm }) {
       {priceError && <p role="alert">Prices are unavailable.</p>}
       {!priceRows && !priceError && <p role="status">Loading prices…</p>}
       {priceRows?.length === 0 && <p>No models in Roles or recorded usage.</p>}
-      {!!priceRows?.length && <table className="settings-table settings-prices-table">
+      {!!priceRows?.length && <table role="table" className="settings-table settings-price-table settings-adaptive-table">
+        <colgroup><col/><col span={4}/><col/></colgroup>
         <thead><tr><th scope="col">Model</th>{tokenFields.map(field => <th key={field} scope="col">{priceLabels[field]}</th>)}<th scope="col">Source</th></tr></thead>
         <tbody>{priceRows.map(row => {
           const key = modelKey(row)
@@ -449,10 +453,10 @@ function SymphonAISettings({ form }: { form: RolesForm }) {
             sources.set(source.kind + (source.as_of ?? ''), source)
           }
           return <tr key={key}>
-            <th scope="row" title={row.tier}>{model?.name ?? row.model}<br/><small className="settings-muted">{model?.providerName ?? row.provider}</small></th>
+            <th scope="row" title={row.tier}><span className="settings-line" title={model?.name ?? row.model}>{model?.name ?? row.model}</span><small className="settings-muted settings-line">{model?.providerName ?? row.provider}</small></th>
             {tokenFields.map(field => {
               const control = key + field
-              return <td key={field}><SavedInput type="number" label={`${row.model} ${priceLabels[field]}`}
+              return <td key={field} data-label={priceLabels[field]}><SavedInput type="number" label={`${row.model} ${priceLabels[field]}`}
                 disabled={disabled} value={override[field]?.toString() ?? ''}
                 placeholder={row.sources[field]?.kind === 'override' ? undefined : row.prices[field]?.toString()}
                 commit={value => {
@@ -464,9 +468,9 @@ function SymphonAISettings({ form }: { form: RolesForm }) {
                   return save(control, { op: 'set', path: ['prices', 'overrides'], value: overrides })
                 }}/>{result(control)}</td>
             })}
-            <td>{sources.size ? [...sources.values()].map(source => {
+            <td className="settings-source-cell">{sources.size ? [...sources.values()].map(source => {
               const text = priceSourceLabel(source)
-              return <div key={text}>{source.source ? <a href={source.source} target="_blank" rel="noreferrer">{text}</a> : text}</div>
+              return <div key={text} className="settings-line" title={text}>{source.source ? <a href={source.source} target="_blank" rel="noreferrer">{text}</a> : text}</div>
             }) : row.page ? <a href={row.page} target="_blank" rel="noreferrer">Price unknown</a> : 'Price unknown'}</td>
           </tr>
         })}</tbody>

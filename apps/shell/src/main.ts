@@ -6,7 +6,7 @@ import { connect as connectTLS } from 'node:tls'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, powerMonitor, shell, WebContentsView, type IpcMainInvokeEvent, type WebContents } from 'electron'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { ComputerAction, ComputerCatalog, ComputerRow, ComputerSnapshot } from './computer-contract.js'
+import type { ComputerAction, ComputerCatalog, ComputerEstimate, ComputerRow, ComputerSnapshot } from './computer-contract.js'
 import { installPreview, registerPreviewIpc } from './preview.js'
 import { Harness } from './harness.js'
 import { HomeMigrationError } from './home-data.js'
@@ -254,6 +254,29 @@ async function run() {
     } catch { /* Retain the last catalogue during transport failures. */ }
   }
 
+  async function fetchProviderEstimate(machine: Machine): Promise<ComputerEstimate | undefined> {
+    const { origin, cookie, generation, computer } = machine
+    if (machine.state !== 'connected') return
+    const result = { id: computer.id, label: computer.label }
+    if (!origin || !cookie) return result
+    try {
+      const response = await fetch(origin + '/symphonai/provider-estimates', {
+        headers: { Cookie: cookie }, redirect: 'error', signal: AbortSignal.timeout(8000),
+      })
+      if (!response.ok) return result
+      const data = await response.json() as NonNullable<ComputerEstimate['estimate']>
+      if (!Number.isSafeInteger(data.month) || typeof data.partial !== 'boolean' || !data.amounts) return result
+      const amounts: Record<string, number | null> = {}
+      for (const id of providerKeys.keys()) {
+        const amount = data.amounts[id]
+        if (amount !== null && !(typeof amount === 'number' && Number.isFinite(amount))) return result
+        amounts[id] = amount
+      }
+      if (machine.generation !== generation || machine.state !== 'connected' || machines.get(computer.id) !== machine) return
+      return { ...result, estimate: { month: data.month, partial: data.partial, amounts } }
+    } catch { return result }
+  }
+
   async function poll() {
     clearTimeout(pollTimer)
     if (quitting || refreshing || !window.isFocused()) return
@@ -452,6 +475,11 @@ async function run() {
       return
     }
     if (source.computer.id !== selected) throw new Error('Switch to this computer before making changes.')
+    if (action === 'provider-estimates') {
+      const current = selection
+      const reports = await Promise.all([...machines.values()].map(fetchProviderEstimate))
+      return current === selection ? reports.filter(row => row !== undefined) : []
+    }
     if (action === 'add') { await addComputer(); return }
     const machine = typeof id === 'string' ? machines.get(id) : undefined
     if (!machine) throw new Error('Computer is unavailable.')

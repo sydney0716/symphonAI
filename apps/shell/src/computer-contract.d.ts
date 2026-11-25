@@ -40,8 +40,15 @@ export type ComputerAction =
   | { type: 'new'; workspaceId?: string }
   | { type: 'workspace' }
 
+export interface ComputerEstimate {
+  id: string
+  label: string
+  estimate?: { month: number; amounts: Record<string, number | null>; partial: boolean }
+}
+
 export interface ComputersBridge {
   snapshot(): Promise<ComputerSnapshot>
+  providerEstimates(): Promise<ComputerEstimate[]>
   publishConversationIds(ids: string[]): Promise<void>
   subscribe(listener: () => void): () => void
   receive(listener: (action: ComputerAction) => void): () => void

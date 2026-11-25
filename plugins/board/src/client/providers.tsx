@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
-import { billingRef, providers, type Money, type ProviderRow } from '../providers.js'
+import { useEffect, useId, useRef, useState } from 'react'
+import { billingRef, providerIds, providers, type Money, type ProviderRow } from '../providers.js'
 import { billingChanged } from './billing.js'
 import { computerBridge, useComputerSnapshot } from './computers.js'
+import type { ComputerEstimate } from '../../../../apps/shell/src/computer-contract.js'
 import { SettingsActions } from './settings-controls.js'
 
 type Change = 'balance' | 'top-up' | 'set-key'
@@ -11,14 +12,32 @@ const url = () => new URL('symphonai/providers', document.baseURI)
 const money = (value: Money) => new Intl.NumberFormat(undefined, {
   style: 'currency', currency: value.currency, maximumFractionDigits: 4,
 }).format(value.amount)
+const time = (value: string) => new Date(value).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
 const date = (value: number) => new Date(value).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+
+const estimateStyles = `
+.provider-estimate{position:relative;display:block;min-width:0}
+.provider-estimate [role=tooltip]{display:none;position:absolute;z-index:6;inset-inline-end:0;bottom:calc(100% + 4px);width:max-content;max-width:min(280px,70cqi);padding:6px 9px;border-radius:5px;background:#25272b;color:#fff;font-size:12px;white-space:normal;pointer-events:none}
+.provider-estimate:is(:hover,:focus) [role=tooltip]{display:block}
+@container (max-width:450px){.provider-estimate [role=tooltip]{inset-inline:0 auto}}
+`
+
+function EstimateValue({ amount, breakdown }: { amount: number | null; breakdown?: string }) {
+  const id = useId()
+  return <span className="provider-estimate" tabIndex={breakdown ? 0 : undefined} aria-describedby={breakdown ? id : undefined}>
+    <span className="settings-line">{amount === null ? '—' : money({ amount, currency: 'USD' })}</span>
+    {breakdown && <span id={id} role="tooltip">{breakdown}</span>}
+  </span>
+}
 
 export function ProvidersSettings() {
   const bridge = computerBridge()
   const snapshot = useComputerSnapshot(bridge)
-  const currentComputer = window.symphonaiShell?.computer as { id?: string } | undefined
-  const missing = snapshot?.computers.filter(computer => computer.id !== currentComputer?.id) ?? []
-  const targets = snapshot?.computers.filter(computer => computer.remote && computer.state === 'connected') ?? []
+  const offline = snapshot?.computers.filter(computer => computer.state === 'offline') ?? []
+  const connected = snapshot?.computers.filter(computer => computer.state === 'connected') ?? []
+  const targets = connected.filter(computer => computer.remote)
+  const connectionKey = JSON.stringify(connected.map(computer => computer.id))
+  const [estimates, setEstimates] = useState<ComputerEstimate[]>()
   const [rows, setRows] = useState<ProviderRow[]>()
   const [error, setError] = useState('')
   const [rowMessage, setRowMessage] = useState<{ id: ProviderRow['id']; text: string }>()
@@ -46,6 +65,21 @@ export function ProvidersSettings() {
   }, [])
 
   useEffect(() => {
+    if (!bridge?.providerEstimates) return
+    let active = true
+    let timer: ReturnType<typeof setTimeout>
+    const load = async () => {
+      try {
+        const next = await bridge.providerEstimates()
+        if (active) setEstimates(next)
+      } catch { if (active) setEstimates([]) }
+      if (active) timer = setTimeout(() => { void load() }, 60_000)
+    }
+    void load()
+    return () => { active = false; clearTimeout(timer) }
+  }, [bridge, connectionKey])
+
+  useEffect(() => {
     if (editor && !dialog.current?.open) dialog.current?.showModal()
   }, [editor])
 
@@ -67,39 +101,70 @@ export function ProvidersSettings() {
     }
   }
 
+  const now = new Date()
+  const month = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)
+  const byComputer = new Map(estimates?.filter(row => row.estimate?.month === month).map(row => [row.id, row.estimate]))
+  const estimated = (row: ProviderRow) => {
+    if (!bridge?.providerEstimates) return { amount: row.estimate, title: undefined }
+    const parts = connected.map(computer => {
+      const value = byComputer.get(computer.id)
+      return { label: computer.label, amount: value?.amounts[row.id], partial: value?.partial }
+    })
+    let amount: number | null = null
+    for (const part of parts) if (typeof part.amount === 'number') amount = (amount ?? 0) + part.amount
+    const title = parts.map(part => `${part.label}: ${typeof part.amount === 'number'
+      ? money({ amount: part.amount, currency: 'USD' }) + (part.partial ? ' (partial)' : '') : 'Unavailable'}`).join(' · ')
+    return { amount, title }
+  }
+  const extraRows = providerIds.filter(id => !rows?.some(row => row.id === id) && connected.some(computer => {
+    const estimate = byComputer.get(computer.id)
+    const amount = estimate?.amounts[id]
+    return typeof amount === 'number' ? amount !== 0 : amount === null && !estimate?.partial
+  })).map((id): ProviderRow => ({ id, copyable: false, billingKey: false, estimate: null }))
+
   return <section aria-labelledby="symphonai-providers">
+    <style>{estimateStyles}</style>
     <h3 id="symphonai-providers">Providers</h3>
     {error && <p role="alert">{error}</p>}
     {!rows && !error && <p role="status">Loading providers…</p>}
-    {missing.length > 0 && <p>Estimates exclude {missing.map(computer =>
-      computer.label + (computer.state === 'offline' ? ' (offline)' : ' (estimate unavailable)')).join(', ')}.</p>}
+    {offline.length > 0 && <p>Estimates exclude offline computers: {offline.map(computer => computer.label).join(', ')}.</p>}
+    {estimates && connected.some(computer => !byComputer.has(computer.id)) && <p role="status">Some connected estimates are unavailable.</p>}
     <div>
-      <table className="settings-table"><thead><tr>
+      <table role="table" className="settings-table settings-finance-table settings-adaptive-table">
+        <colgroup><col/><col/><col/><col/><col/><col/></colgroup><thead><tr>
         {['Provider', 'Balance', 'Spent this month', 'Estimated', 'Billing key'].map(label => <th scope="col" key={label}>{label}</th>)}
         <th aria-label="Actions"/>
       </tr></thead><tbody>
-        {rows?.map(row => {
+        {[...(rows ?? []), ...extraRows].map(row => {
           const name = providers[row.id].name
           const key = billingRef(row.id)
+          const estimate = estimated(row)
+          const balanceSource = row.balance?.source === 'provider' ? `from ${name}`
+            : row.balance ? `entry · ${date(row.balance.at)}` : ''
+          const spendSource = row.spent?.source === 'billed'
+            ? row.refreshedAt ? `billed · updated ${time(row.refreshedAt)}` : 'billed'
+            : row.spent ? `from balance · ${date(row.spent.since ?? 0)}` : ''
+          const message = [row.error, rowMessage?.id === row.id ? rowMessage.text : undefined].filter(Boolean).join(' · ')
           return <tr key={row.id}>
-            <th scope="row">{name}
-              {row.error && <small style={{ display: 'block', fontWeight: 'normal' }} role="status">{row.error}</small>}
-              {rowMessage?.id === row.id && <small style={{ display: 'block', fontWeight: 'normal' }} role="status">{rowMessage.text}</small>}
+            <th scope="row"><span className="settings-line" title={name}>{name}</span>
+              {message && <small className="settings-line" title={message} role="status">{message}</small>}
             </th>
-            <td>{row.balance ? <>
-              {money(row.balance)} <small className="settings-muted">{row.balance.source === 'provider' ? `from ${name}` : `from your entry on ${date(row.balance.at)}`}</small>
-              {row.note && <small className="settings-muted" style={{ display: 'block' }}>{row.note}</small>}
-            </> : 'Unavailable'}</td>
-            <td>{row.spent ? <>
-              {money(row.spent)} <small className="settings-muted">{row.spent.source === 'billed' ? 'billed' : `from balance since ${date(row.spent.since ?? 0)}`}</small>
-              {row.refreshedAt && <small className="settings-muted" style={{ display: 'block' }}>Updated {new Date(row.refreshedAt).toLocaleString()}</small>}
-            </> : 'Unavailable'}</td>
-            <td>{row.estimate === null ? 'Unavailable' : money({ amount: row.estimate, currency: 'USD' })}</td>
-            <td>{key ? row.billingKey ? <span aria-label="Billing key added">✅</span>
+            <td data-label="Balance">{row.balance ? <>
+              <span className="settings-line" title={money(row.balance)}>{money(row.balance)}</span>
+              <small className="settings-muted settings-line" title={[balanceSource, row.note].filter(Boolean).join(' · ')}>{balanceSource}</small>
+            </> : '—'}</td>
+            <td data-label="Spent this month">{row.spent ? <>
+              <span className="settings-line" title={money(row.spent)}>{money(row.spent)}</span>
+              <small className="settings-muted settings-line" title={row.refreshedAt ? `${spendSource} · ${date(Date.parse(row.refreshedAt))}` : spendSource}>{spendSource}</small>
+            </> : '—'}</td>
+            <td data-label="Estimated"><EstimateValue amount={estimate.amount} breakdown={estimate.title}/></td>
+            <td data-label="Billing key">{key ? row.billingKey ? <span aria-label="Billing key added">✅</span>
               : <button type="button" disabled={busy} onClick={() => setEditor({ row, action: 'set-key' })}>+ Add</button> : '–'}</td>
-            <td><SettingsActions label={`Actions for ${name}`}>
-              <button type="button" disabled={busy} onClick={() => setEditor({ row, action: 'balance' })}>Set balance</button>
-              <button type="button" disabled={busy} onClick={() => setEditor({ row, action: 'top-up' })}>Add top-up</button>
+            <td className="settings-action-cell"><SettingsActions label={`Actions for ${name}`}>
+              {(row.id !== 'xai' || row.manualBalance) && <>
+                <button type="button" disabled={busy} onClick={() => setEditor({ row, action: 'balance' })}>Set balance</button>
+                <button type="button" disabled={busy} onClick={() => setEditor({ row, action: 'top-up' })}>Add top-up</button>
+              </>}
               <button type="button" disabled={busy} onClick={() => { void operate(row, 'refresh') }}>Refresh now</button>
               {key && row.billingKey && <>
                 <button type="button" disabled={busy} onClick={() => setEditor({ row, action: 'set-key' })}>Change key</button>
@@ -116,7 +181,7 @@ export function ProvidersSettings() {
             </SettingsActions></td>
           </tr>
         })}
-        <tr><th scope="row">Google Gemini</th><td colSpan={5}><a href="https://aistudio.google.com/" target="_blank" rel="noreferrer">Open AI Studio ↗</a></td></tr>
+        <tr><th scope="row"><span className="settings-line" title="Google Gemini">Google Gemini</span></th><td colSpan={5}><a href="https://aistudio.google.com/" target="_blank" rel="noreferrer">Open AI Studio ↗</a></td></tr>
       </tbody></table>
     </div>
     {editor && <dialog ref={dialog} aria-label={labels[editor.action]} onCancel={event => {

@@ -17,27 +17,50 @@ export function SettingsActions({ label, children }: { label: string; children: 
 }
 
 export const settingsTableStyles = `
+.symphonai-settings{min-inline-size:0;max-inline-size:100%;container-type:inline-size;overflow-wrap:anywhere}
 .symphonai-settings .settings-heading{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .symphonai-settings .settings-heading :is(h2,h3){margin:0}
 .symphonai-settings .settings-muted{opacity:.65}
-.symphonai-settings .settings-table{width:100%;border-collapse:collapse;margin-top:8px;text-align:left}
-.symphonai-settings .settings-table :is(th,td){padding:8px;border-bottom:1px solid color-mix(in srgb,currentColor 14%,transparent);vertical-align:middle}
+.symphonai-settings .settings-table{width:100%;table-layout:fixed;border-collapse:collapse;margin-top:8px;text-align:left}
+.symphonai-settings .settings-table :is(th,td){padding:8px 4px;border-bottom:1px solid color-mix(in srgb,currentColor 14%,transparent);vertical-align:top}
 .symphonai-settings .settings-table th{font-weight:600}
-.symphonai-settings .settings-cell{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center}
-.symphonai-settings .settings-cell select{max-width:min(100%,320px)}
-.symphonai-settings .settings-table td:last-child{width:1%;white-space:nowrap}
+.symphonai-settings .settings-cell{display:grid;gap:4px;min-inline-size:0}
+.symphonai-settings .settings-cell small{display:block;white-space:normal}
+.symphonai-settings :is(input:not([type=checkbox]),select){max-inline-size:100%;min-inline-size:0;box-sizing:border-box}
+.symphonai-settings .settings-model-picker{inline-size:100%;text-overflow:ellipsis}
+.symphonai-settings .settings-role-column{width:24%}
+.symphonai-settings .settings-limit-column{width:18%}
+.symphonai-settings .settings-date-column{width:23%}
+.symphonai-settings .settings-action-column{width:32px}
 .symphonai-settings .settings-actions{position:relative;display:inline-block}
 .symphonai-settings .settings-actions summary{list-style:none;cursor:pointer;border-radius:4px;padding:2px 7px}
 .symphonai-settings .settings-table tr:not(:hover):not(:focus-within) .settings-actions:not([open]) summary{opacity:0}
-.symphonai-settings .settings-actions>div{position:absolute;right:0;top:100%;min-width:max-content;z-index:5;background:var(--dsw-alias-bg-base,Canvas);color:inherit;border:1px solid color-mix(in srgb,currentColor 25%,transparent);border-radius:7px;padding:4px}
-.symphonai-settings .settings-actions button{display:block;width:100%;text-align:left;padding:6px 10px;border:0;color:inherit;background:transparent;cursor:pointer}
+.symphonai-settings .settings-actions>div{position:absolute;right:0;top:100%;width:max-content;max-width:min(240px,80cqi);box-sizing:border-box;z-index:5;background:var(--dsw-alias-bg-base,Canvas);color:inherit;border:1px solid color-mix(in srgb,currentColor 25%,transparent);border-radius:7px;padding:4px}
+.symphonai-settings .settings-actions button{display:block;width:100%;text-align:left;padding:6px 10px;border:0;color:inherit;background:transparent;cursor:pointer;overflow-wrap:anywhere}
 .symphonai-settings .settings-actions button:hover{background:color-mix(in srgb,currentColor 10%,transparent)}
-.symphonai-settings .settings-prices-table{table-layout:fixed;font-size:.9em}
-.symphonai-settings .settings-prices-table :is(th,td){overflow-wrap:anywhere;white-space:normal;width:auto;padding-inline:4px}
-.symphonai-settings .settings-prices-table th:first-child{width:24%}
-.symphonai-settings .settings-prices-table th:last-child{width:17%}
-.symphonai-settings .settings-prices-table td:last-child{white-space:normal;width:auto}
-.symphonai-settings .settings-prices-table input[type=number]{width:100%;min-width:0;box-sizing:border-box}
+.symphonai-settings .settings-finance-table{font-size:.88em}
+.symphonai-settings .settings-finance-table col:nth-child(1),.symphonai-settings .settings-finance-table col:nth-child(2){width:19%}
+.symphonai-settings .settings-finance-table col:nth-child(3){width:29%}
+.symphonai-settings .settings-finance-table col:nth-child(4){width:15%}
+.symphonai-settings .settings-finance-table col:nth-child(5){width:12%}
+.symphonai-settings .settings-finance-table col:last-child{width:6%}
+.symphonai-settings .settings-price-table col:first-child{width:20%}
+.symphonai-settings .settings-price-table col:last-child{width:26%}
+.symphonai-settings .settings-price-table input[type=number]{width:100%}
+.symphonai-settings .settings-line{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.symphonai-settings .settings-finance-table small,.symphonai-settings .settings-price-table small{font-weight:normal}
+.symphonai-settings .settings-finance-table button{white-space:nowrap}
+.symphonai-settings .settings-finance-table .settings-actions button{white-space:normal}
+@container (max-width: 450px){
+  .symphonai-settings .settings-adaptive-table colgroup{display:none}
+  .symphonai-settings .settings-adaptive-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .symphonai-settings .settings-adaptive-table tr{display:grid;position:relative;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:8px 4px;border-bottom:1px solid color-mix(in srgb,currentColor 14%,transparent)}
+  .symphonai-settings .settings-adaptive-table :is(th,td){border:0;padding:0;width:auto!important;min-width:0}
+  .symphonai-settings .settings-adaptive-table th[scope=row]{grid-column:1/-1;padding-inline-end:32px}
+  .symphonai-settings .settings-adaptive-table td[data-label]::before{content:attr(data-label);display:block;opacity:.65;margin-bottom:2px}
+  .symphonai-settings .settings-adaptive-table :is(.settings-source-cell,[colspan]){grid-column:1/-1}
+  .symphonai-settings .settings-adaptive-table .settings-action-cell{position:absolute;inset-inline-end:0;inset-block-start:8px}
+}
 .symphonai-settings .settings-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#87919f;margin-right:8px}
 .symphonai-settings .settings-dot[data-state=connected]{background:#2f9c64}
 .symphonai-settings .settings-dot[data-state=reconnecting]{background:#b67a13}

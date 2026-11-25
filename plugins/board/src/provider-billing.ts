@@ -7,7 +7,7 @@ import { credentialKey, credentialRef } from '@deepseek-ai/dsh-credentials'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import { z } from 'zod'
 import { ProviderHttpError, readBalance, readCosts } from './provider-api.js'
-import { billingRef, providerFor, providerIds, providers, type Provider, type ProviderRow } from './providers.js'
+import { billingRef, providerFor, providerIds, providers, type Provider, type ProviderEstimates, type ProviderRow } from './providers.js'
 import { addUsage, emptyUsage, loadPrices, modelSteps, promptTokens, registerPriceFeed, routeFor, stepUsage, type PriceOverride } from './usage.js'
 
 const minute = 60000
@@ -54,11 +54,34 @@ export async function estimateProviders(ctx: Context, overrides: readonly PriceO
   return { amounts: Object.fromEntries([...totals].map(([id, total]) => [id, total.estimated])) as Record<Provider, number | null>, partial }
 }
 
+const xaiPrepaidResponse = z.object({
+  total: z.object({ val: z.string().regex(/^-?\d+$/).max(16) }).nullish(),
+})
+async function readXaiPrepaid(fetcher: typeof fetch, team: string, key: string, signal: AbortSignal) {
+  const url = new URL(`https://management-api.x.ai/v1/billing/teams/${encodeURIComponent(team)}/prepaid/balance`)
+  const response = await fetcher(url, { redirect: 'error', signal, headers: { Authorization: `Bearer ${key}` } })
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => {})
+    throw new ProviderHttpError(response.status)
+  }
+  const { total } = xaiPrepaidResponse.parse(await response.json())
+  if (!total) return
+  const cents = Number(total.val)
+  if (!Number.isSafeInteger(cents)) throw new Error('Invalid prepaid total')
+  // xAI records credits as negative integer cents in its billing ledger.
+  return { amount: cents === 0 ? 0 : -cents / 100, currency: 'USD', at: Date.now(), source: 'provider' } as const
+}
+
 export function createProviderBilling(ctx: Context, overrides: () => readonly PriceOverride[], fetcher: typeof fetch = fetch,
   file = dshHomePath('symphonai', 'billing', 'providers.json')) {
   const initial = readFile(file, 'utf8').then(data => disk.parse(JSON.parse(data))).catch(() => ({} as z.infer<typeof disk>))
   let state: z.infer<typeof disk> = {}
   let queue = initial.then(data => { state = data })
+  let xaiPrepaid: Awaited<ReturnType<typeof readXaiPrepaid>>
+  let xaiManual = false
+  let xaiBalanceError: string | undefined
+  let xaiBalanceAttempt = 0
+  let xaiBalanceRequest: Promise<void> | undefined
   const status = new Map<Provider, string>()
   const spend = new Map<Provider, Current>()
   const lastAttempt = new Map<Provider, number>()
@@ -99,6 +122,26 @@ export function createProviderBilling(ctx: Context, overrides: () => readonly Pr
     ])
     return { api, managed: !!billing?.configured && billing.source === 'file' }
   }
+  const refreshXaiBalance = (now: number, interval: number, force: boolean) => {
+    if (xaiBalanceRequest) return xaiBalanceRequest
+    if (!force && now - xaiBalanceAttempt < interval) return
+    xaiBalanceRequest = (async () => {
+      await queue
+      const team = state.xai?.team
+      if (!team) return
+      try {
+        const secret = await ctx.credentials.resolve(credentialRef(billingRef('xai')!))
+        if (secret?.source !== 'file') return
+        xaiBalanceAttempt = now
+        xaiPrepaid = await readXaiPrepaid(fetcher, team, secret.value, AbortSignal.timeout(12000))
+        xaiManual = xaiPrepaid === undefined
+        xaiBalanceError = undefined
+      } catch (error) {
+        xaiBalanceError = `xAI balance unavailable${error instanceof ProviderHttpError ? ': ' + error.status : '.'}`
+      }
+    })().finally(() => { xaiBalanceRequest = undefined })
+    return xaiBalanceRequest
+  }
   const refresh = async (id: Provider, now: number, force = false, interval = 15 * minute) => {
     const current = running.get(id)
     if (current) return current
@@ -129,8 +172,9 @@ export function createProviderBilling(ctx: Context, overrides: () => readonly Pr
           const secret = await ctx.credentials.resolve(credentialRef(billingRef(id)!))
           if (secret?.source !== 'file') return
           const month = firstOfMonth(now)
-          const since = anchor(report)?.at
           lastAttempt.set(id, now)
+          if (id === 'xai') await refreshXaiBalance(now, interval, force)
+          const since = id !== 'xai' || xaiManual ? anchor(report)?.at : undefined
           const charge = await readCosts(fetcher, id, secret.value, report.team, month, since, now, timeout)
           spend.set(id, { time: now, month, entry: since, charge })
         }
@@ -143,28 +187,33 @@ export function createProviderBilling(ctx: Context, overrides: () => readonly Pr
     return task
   }
 
-  const rows = async (force?: Provider) => {
-    const now = Date.now(), month = firstOfMonth(now)
-    await queue
-    const credentials = await Promise.all(providerIds.map(async id => [id, await metadata(id)] as const))
-    const chosen = credentials.filter(([id, key]) => key.api || key.managed || state[id]?.entries.length)
-    await Promise.all(chosen.map(([id]) => refresh(id, now, id === force)))
+  const monthlyEstimate = async (now = Date.now()): Promise<ProviderEstimates> => {
+    const month = firstOfMonth(now)
     const priceOverrides = overrides()
     const prices = JSON.stringify(priceOverrides)
     if (!estimate || estimate.month !== month || estimate.prices !== prices || now - estimate.at > minute) {
       estimate = { at: now, month, prices, result: estimateProviders(ctx, priceOverrides, month).catch(() => ({ amounts: unknownEstimates(), partial: true })) }
     }
-    const local = await estimate.result
+    return { month, ...await estimate.result }
+  }
+
+  const rows = async (force?: Provider) => {
+    const now = Date.now(), month = firstOfMonth(now)
+    await queue
+    const credentials = await Promise.all(providerIds.map(async id => [id, await metadata(id)] as const))
+    const chosen = credentials.filter(([id, key]) => key.api || key.managed || state[id]?.entries.length)
+    const [, local] = await Promise.all([Promise.all(chosen.map(([id]) => refresh(id, now, id === force))), monthlyEstimate(now)])
     return chosen.map(([id, { api, managed }]): ProviderRow => {
       const report = state[id] ?? emptyLedger()
       const observed = report.sample
       const observationCurrency = observed?.currency
-      const manual = anchor(report)
-      const error = status.get(id)
+      const manualBalance = id !== 'xai' || xaiManual
+      const manual = manualBalance ? anchor(report) : undefined
+      const error = [status.get(id), id === 'xai' ? xaiBalanceError : undefined].filter(Boolean).join(' · ') || undefined
       const current = managed && spend.get(id)
       const charge = current && current.charge
       let spent: ProviderRow['spent']
-      let balance: ProviderRow['balance']
+      let balance: ProviderRow['balance'] = id === 'xai' && managed ? xaiPrepaid : undefined
       let note = local.partial ? 'Some session estimates are unavailable.' : undefined
       if (isBalanceProvider(id) && observed) {
         spent = { currency: observed.currency, amount: report.drops.reduce((sum, row) =>
@@ -183,7 +232,7 @@ export function createProviderBilling(ctx: Context, overrides: () => readonly Pr
         balance = { amount: manual.amount + topUps - (deduction ?? 0), currency: manual.currency, at: manual.at, source: 'entry' }
         note = (current && charge && charge.note) || (deduction === undefined ? 'Balance is waiting for billed usage.' : note)
       }
-      return { id, copyable: api?.copyable === true, billingKey: managed, team: report.team, balance, spent,
+      return { id, copyable: api?.copyable === true, billingKey: managed, manualBalance, team: report.team, balance, spent,
         refreshedAt: charge ? charge.refreshedAt : undefined, estimate: local.amounts?.[id] ?? null, note, error }
     })
   }
@@ -192,7 +241,9 @@ export function createProviderBilling(ctx: Context, overrides: () => readonly Pr
     const { id } = body
     if (body.action === 'refresh') { await refresh(id, Date.now(), true); return }
     await running.get(id)
+    if (id === 'xai') await xaiBalanceRequest
     if (body.action === 'balance' || body.action === 'top-up') {
+      if (id === 'xai' && !xaiManual) throw new Error('xAI provides its prepaid balance.')
       const at = Date.now()
       await transaction(id, current => ({
         ...current,
@@ -211,13 +262,23 @@ export function createProviderBilling(ctx: Context, overrides: () => readonly Pr
       if (id === 'xai') await transaction(id, current => ({ ...current, team: body.team }))
       await ctx.credentials.set(credentialRef(key), body.key)
     }
+    if (id === 'xai') {
+      xaiPrepaid = undefined
+      xaiManual = false
+      xaiBalanceError = undefined
+      xaiBalanceAttempt = 0
+    }
     spend.delete(id)
     status.delete(id)
     lastAttempt.delete(id)
   }
   return {
-    rows, operate,
-    background: () => Promise.all(providerIds.filter(isBalanceProvider).map(id => refresh(id, Date.now(), false, hour))),
+    rows, operate, monthlyEstimate,
+    background: () => {
+      const now = Date.now()
+      return Promise.all([...providerIds.filter(isBalanceProvider).map(id => refresh(id, now, false, hour)),
+        refreshXaiBalance(now, hour, false)])
+    },
   }
 }
 
@@ -255,6 +316,15 @@ export function registerProviderBilling(ctx: Context, overrides: () => readonly 
     update()
     return () => clearInterval(timer)
   })
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact', path: '/symphonai/provider-estimates',
+    async resource(request) {
+      const rejection = ctx.connection.requestRejection(request)
+      if (rejection !== undefined) return new Response(null, { status: rejection })
+      if (request.method !== 'GET') return new Response(null, { status: 405, headers: { Allow: 'GET' } })
+      return Response.json(await billing.monthlyEstimate(), { headers: { 'Cache-Control': 'no-store' } })
+    },
+  }))
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact', path: '/symphonai/providers',
     async handler(request, response) {
