@@ -1,4 +1,5 @@
-import { InlineWarning } from './inline-warning.js'
+import { Button, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import { SettingsWarning as InlineWarning } from './settings-controls.js'
 import { useEffect, useState } from 'react'
 
 type Permission = { command: string }
@@ -42,12 +43,12 @@ export function AwakeSetting() {
   return <div aria-label="Ubuntu sleep permission">
     {command ? <div className="settings-awake">
       <span>Keep-awake needs permission<InlineWarning message={message === 'failed' ? 'Could not copy the command.' : undefined}/></span>
-      <code title={command}>{command}</code>
+      <Tooltip label={command}><code title={command} tabIndex={0}>{command}</code></Tooltip>
       <span className="settings-awake-action">
-        <button type="button" onClick={async () => {
+        <Button size="sm" variant="outline" onClick={async () => {
           try { await navigator.clipboard.writeText(command); setMessage('copied') }
           catch { setMessage('failed') }
-        }}>Copy command</button>
+        }}>Copy command</Button>
         {message === 'copied' && <> <span role="status">Copied</span></>}
       </span>
     </div> : <p>Keep-awake needs permission. See Keeping Ubuntu awake in the README.</p>}

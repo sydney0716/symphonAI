@@ -450,12 +450,31 @@ To undo the grant, remove the file for your Ubuntu version:
 
 ### Phone access
 
-In the Mac app, connect to Ubuntu and open **Settings → SymphonAI → Phone
-access**. Enter your DuckDNS name and token, then forward the external port
-shown in Settings to the same port on Ubuntu. Enter a name under **Devices**
-and choose **Add device**. Open the Android app and tap **Scan pairing code**,
-or scan the QR with your phone’s camera. Confirm the DuckDNS address on the
-phone. The code works from anywhere the public address is reachable and
+In the Mac app, connect to Ubuntu and open **Settings → SymphonAI → Phones**.
+Choose **+** to set up the address and route, or open the section menu to
+change them or run **Check now**.
+
+- **DuckDNS** uses your DuckDNS name and token. **Cloudflare** uses a domain or
+  subdomain in your Cloudflare zone. Give its API token Zone Read and DNS Edit
+  for that zone. Use a dedicated name because SymphonAI manages the DNS-only
+  A record for that name and its wildcard for previews.
+- **Direct** uses a router forward to the same TCP port on Ubuntu. The
+  default is 8443. The DNS updater refreshes the public address every five
+  minutes.
+- **Relay server** uses an SSH reverse tunnel to a server with a fixed public
+  IPv4 address. Add the displayed public key to the relay user's
+  `~/.ssh/authorized_keys`, set `GatewayPorts clientspecified` in
+  `sshd_config`, reload SSH, and open the chosen TCP port in the relay and
+  cloud firewalls. **Check relay** trusts the first SSH host key, verifies the
+  forwarding, and records the host key for subsequent strict checks. The
+  DNS record points at the relay. Ubuntu's Caddy still terminates TLS and
+  verifies phone certificates. The relay forwards encrypted traffic, and
+  all relayed pairing attempts share one per-address limit.
+
+The current Mac QR generator and Android app accept DuckDNS addresses.
+Choose **+**, enter a phone name, then tap **Scan pairing code** in the Android
+app or scan the QR with your phone’s camera. Confirm the address on the
+phone. The code works from anywhere the address is reachable and
 expires after five minutes, five wrong attempts, or one successful pairing.
 Use **Cancel pairing** to close it early. While a code is open, Caddy accepts a
 connection without a client certificate only for the pairing request. Your
@@ -463,8 +482,10 @@ desktop connection stays on its private SSH tunnel.
 Ubuntu relays requests for **This Mac** while the Mac app is connected. The
 phone shows **This Mac** as offline when that connection ends.
 
-**Remove device** revokes its certificate. **Turn off phone access** stops the
-proxy and DuckDNS timer and keeps your CA and device list.
+**Remove** revokes the phone's certificate. **Turn off phone access** stops
+the proxy, DNS updater, and relay tunnel and keeps your CA and phone list.
+Changing the hostname requires pairing again. Switching the route and
+keeping the hostname and port preserves existing phone connections.
 
 While phone access is enabled, managed Preview ports get their own names, such
 as `5173.home.duckdns.org`. Requests preserve the public Host. For a Vite dev

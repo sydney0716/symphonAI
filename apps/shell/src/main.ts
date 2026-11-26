@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { connect as connectTLS } from 'node:tls'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, powerMonitor, shell, WebContentsView, type IpcMainInvokeEvent, type WebContents } from 'electron'
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { ComputerAction, ComputerCatalog, ComputerEstimate, ComputerRow, ComputerSnapshot } from './computer-contract.js'
 import { installPreview, registerPreviewIpc } from './preview.js'
@@ -90,6 +90,8 @@ type Machine = {
   catalog?: ComputerCatalog
   conversationIds?: ReadonlySet<string>
   socketError?: string
+  settingsError?: string
+  sharedSettings?: string
   command?: string
   generation: number
   retries: number
@@ -152,7 +154,7 @@ async function run() {
         ungrouped: machine.catalog.ungrouped.filter(visible),
       }
       return { ...machine.computer, state: machine.state, catalog,
-        error: machine.socketError, canCopy: !!machine.command, collapsed: computers.collapsed?.[machine.computer.id] === true }
+        error: machine.socketError, settingsError: machine.settingsError, canCopy: !!machine.command, collapsed: computers.collapsed?.[machine.computer.id] === true }
     }) }
   }
 
@@ -296,10 +298,47 @@ async function run() {
     }
   }
 
+  const settingsURL = '/symphonai/shared-settings'
+  let syncing = false
+  async function syncSettings() {
+    if (syncing || quitting || localMachine.state !== 'connected' || !localMachine.origin || !localMachine.cookie) return
+    const peers = [...machines.values()].filter(peer => peer.remote && peer.state === 'connected' && peer.origin && peer.cookie)
+    if (!peers.length) return
+    syncing = true
+    try {
+      const source = await fetch(localMachine.origin + settingsURL, {
+        headers: { Cookie: localMachine.cookie }, redirect: 'error', signal: AbortSignal.timeout(3500),
+      })
+      if (!source.ok) return
+      const body = JSON.stringify(await source.json())
+      await Promise.all(peers.map(async peer => {
+        if (peer.sharedSettings === body || peer.state !== 'connected' || !peer.origin || !peer.cookie) return
+        const generation = peer.generation
+        const update = async () => {
+          try {
+            const response = await fetch(peer.origin + settingsURL, {
+              method: 'POST', headers: { Cookie: peer.cookie!, 'Content-Type': 'application/json' },
+              body, redirect: 'error', signal: AbortSignal.timeout(12000),
+            })
+            if (response.ok) return
+            const result = await response.json().catch(() => undefined) as { error?: unknown } | undefined
+            return typeof result?.error === 'string' ? result.error.slice(0, 500) : 'The remote rejected shared settings.'
+          } catch { return 'The remote could not receive shared settings.' }
+        }
+        const error = await update()
+        if (generation !== peer.generation || peer.state !== 'connected') return
+        if (!error) peer.sharedSettings = body
+        if (error !== peer.settingsError) { peer.settingsError = error; publish() }
+      }))
+    } catch { /* The next poll reads the Mac's current profile again. */ }
+    finally { syncing = false }
+  }
+
   function linked(machine: Machine, url: URL, cookie: string) {
     const view = configureView(machine, url.origin)
     machine.state = 'connected'
     machine.cookie = cookie
+    machine.sharedSettings = undefined
     machine.command = undefined
     machine.socketError = undefined
     machine.retries = 0
@@ -310,6 +349,7 @@ async function run() {
     if (startup === machine.computer.id) startup = undefined
     publish()
     void fetchCatalog(machine)
+    void syncSettings()
   }
 
   function retry(machine: Machine, install: boolean, immediate = false) {
@@ -475,6 +515,19 @@ async function run() {
       return
     }
     if (source.computer.id !== selected) throw new Error('Switch to this computer before making changes.')
+    if (action === 'open-configuration') {
+      if (!localMachine.origin || !localMachine.cookie) throw new Error('The Mac configuration is unavailable.')
+      const response = await fetch(localMachine.origin + '/symphonai/configuration-document', {
+        method: 'POST', headers: { Cookie: localMachine.cookie }, redirect: 'error', signal: AbortSignal.timeout(5000),
+      })
+      if (!response.ok) throw new Error('The Mac configuration is unavailable.')
+      const { path } = await response.json() as { path?: string }
+      if (!path || !isAbsolute(path)) throw new Error('The Mac configuration path is unavailable.')
+      await new Promise<void>((resolve, reject) => {
+        execFile('/usr/bin/open', ['-t', path], { timeout: 5000 }, error => error ? reject(error) : resolve())
+      })
+      return
+    }
     if (action === 'provider-estimates') {
       const current = selection
       const reports = await Promise.all([...machines.values()].map(fetchProviderEstimate))
@@ -506,12 +559,14 @@ async function run() {
       const copied = await copyCredentials(machine.computer.id, plan, answer.response === 1 && plan.replace.length > 0)
       return copied.added.length || copied.replaced.length ? 'copied' : 'missing'
     }
-    if (action === 'open' || action === 'new') {
-      if (value !== undefined && (typeof value !== 'string' || !/^[A-Za-z0-9_-]{1,200}$/.test(value))) throw new Error('Invalid conversation or workspace.')
-      if (action === 'open' && typeof value === 'string') open(machine, { type: 'open', sessionId: value })
-      if (action === 'new') open(machine, { type: 'new', workspaceId: value })
-    } else if (action === 'workspace') open(machine, { type: 'workspace' })
-    else if (action === 'activate') open(machine)
+    if (action === 'open') {
+      if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{1,200}$/.test(value)) throw new Error('Invalid conversation.')
+      open(machine, { type: 'open', sessionId: value })
+    } else if (action === 'new') {
+      if (machine.state !== 'connected' || !machine.view) throw new Error('Computer is unavailable.')
+      if (typeof value !== 'string' || value.length > 1_000_000) throw new Error('Invalid conversation draft.')
+      open(machine, { type: 'new', draft: value })
+    } else if (action === 'activate') open(machine)
     else if (action === 'copy' && machine.command) clipboard.writeText(machine.command)
     else if (action === 'retry' && machine.remote && machine.state !== 'connected') {
       machine.retries = 0
@@ -600,6 +655,7 @@ async function run() {
     throw new Error('Invalid phone settings request.')
   })
 
+  const sharedSettingsTimer = setInterval(() => { void syncSettings() }, 2000)
   window.on('focus', () => { void poll() })
   window.on('blur', () => { clearTimeout(pollTimer) })
   void poll()
@@ -617,6 +673,7 @@ async function run() {
     event.preventDefault()
     if (quitting) return
     quitting = true
+    clearInterval(sharedSettingsTimer)
     clearTimeout(pollTimer)
     for (const machine of machines.values()) {
       clearTimeout(machine.timer)

@@ -25,6 +25,7 @@ export interface ComputerRow {
   state: 'connected' | 'reconnecting' | 'offline'
   catalog?: ComputerCatalog
   error?: string
+  settingsError?: string
   canCopy?: boolean
   collapsed: boolean
 }
@@ -37,8 +38,7 @@ export interface ComputerSnapshot {
 
 export type ComputerAction =
   | { type: 'open'; sessionId: string }
-  | { type: 'new'; workspaceId?: string }
-  | { type: 'workspace' }
+  | { type: 'new'; draft: string }
 
 export interface ComputerEstimate {
   id: string
@@ -53,10 +53,10 @@ export interface ComputersBridge {
   subscribe(listener: () => void): () => void
   receive(listener: (action: ComputerAction) => void): () => void
   ready(): Promise<void>
+  openConfiguration(): Promise<void>
   openConversation(computerId: string, sessionId: string): Promise<void>
   activate(computerId: string): Promise<void>
-  start(computerId: string, workspaceId?: string): Promise<void>
-  addWorkspace(computerId: string): Promise<void>
+  start(computerId: string, draft: string): Promise<void>
   reconnect(computerId: string): Promise<void>
   copyCommand(computerId: string): Promise<void>
   setCollapsed(computerId: string, collapsed: boolean): Promise<void>

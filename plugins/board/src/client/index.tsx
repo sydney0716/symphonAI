@@ -1,6 +1,7 @@
 import { InlineWarning } from './inline-warning.js'
 import { registerBrand } from './brand.js'
 import { registerComputerTree } from './computers.js'
+import { registerSessionPickers } from './session-pickers.js'
 import { AwakeIndicator } from './awake.js'
 import { registerPreview } from './preview.js'
 import { registerPreviewChips } from './preview-chips.js'
@@ -146,6 +147,7 @@ export function apply(ctx: Context): void {
   })
   registerBrand(ctx)
   registerSettings(ctx)
+  ctx.inject(['workspaces', 'conversation'], scope => registerSessionPickers(scope))
   registerComputerTree(ctx)
   registerPreviewChips(ctx)
   registerPreview(ctx)

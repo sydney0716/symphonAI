@@ -1,3 +1,4 @@
+import { registerSharedSettings } from './shared-settings.js'
 import { registerMobile } from './mobile/index.js'
 import { registerComputerSessions } from './computer-sessions.js'
 import { keepAwake } from './awake.js'
@@ -90,6 +91,7 @@ export function apply(ctx: Context, config: Config): void {
       }
     },
   })
+  registerSharedSettings(ctx)
   registerMobile(ctx)
   ctx.inject(['webServer', 'connection', 'credentials'], scope => {
     const billing = createBilling(scope, () => ({

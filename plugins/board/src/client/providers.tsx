@@ -1,12 +1,13 @@
-import { InlineWarning } from './inline-warning.js'
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { macSettingsHint, remoteSettings } from './shared-settings.js'
+import { Button, Input, Modal, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import { billingRef, providerIds, providers, type Money, type Provider, type ProviderRow } from '../providers.js'
 import { billingChanged } from './billing.js'
 import { computerBridge, useComputerSnapshot } from './computers.js'
 import type { ComputerEstimate } from '../../../../apps/shell/src/computer-contract.js'
 import { PricePopup } from './price-popup.js'
 import { providerGroup, providerName, type KeyProvider, type ProviderKeys } from './provider-keys.js'
-import { SettingsActions } from './settings-controls.js'
+import { SettingsActions, SettingsMenuItem, SettingsSelect, SettingsWarning as InlineWarning } from './settings-controls.js'
 
 type Change = 'balance' | 'top-up' | 'set-key' | 'api-key'
 type TableRow = Omit<ProviderRow, 'id'> & { id: string; name: string; billingId?: Provider; routes: KeyProvider[] }
@@ -19,7 +20,7 @@ function apiKeys(row: TableRow): KeyProvider[] {
   return [...unique.values()]
 }
 
-const addableRoute = (row: TableRow) => row.routes.find(route => route.ref && route.credential?.writable)
+const addableRoute = (row: TableRow) => row.routes.find(route => route.ref && route.credential?.writable && (!remoteSettings() || !route.needsProfile))
 const labels: Record<Change, string> = { balance: 'Set balance', 'top-up': 'Add top-up', 'set-key': 'Billing key', 'api-key': 'API key' }
 const url = () => new URL('symphonai/providers', document.baseURI)
 const money = (value: Money) => new Intl.NumberFormat(undefined, {
@@ -28,22 +29,12 @@ const money = (value: Money) => new Intl.NumberFormat(undefined, {
 const time = (value: string) => new Date(value).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
 const date = (value: number) => new Date(value).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
 
-const estimateStyles = `
-.provider-estimate{position:relative;display:block;min-width:0}
-.provider-estimate [role=tooltip]{display:none;position:absolute;z-index:6;inset-inline-end:0;bottom:calc(100% + 4px);width:max-content;max-width:min(280px,70cqi);padding:6px 9px;border-radius:5px;background:#25272b;color:#fff;font-size:12px;white-space:normal;pointer-events:none}
-.provider-estimate:is(:hover,:focus) [role=tooltip]{display:block}
-@container (max-width:450px){.provider-estimate{display:inline-block;vertical-align:bottom}.provider-estimate [role=tooltip]{inset-inline:0 auto}}
-`
-
-function EstimateValue({ amount, breakdown }: { amount: number | null; breakdown?: string }) {
-  const id = useId()
-  return <span className="provider-estimate" tabIndex={breakdown ? 0 : undefined} aria-describedby={breakdown ? id : undefined}>
-    <span className="settings-line">{amount === null ? '—' : money({ amount, currency: 'USD' })}</span>
-    {breakdown && <span id={id} role="tooltip">{breakdown}</span>}
-  </span>
+function Amount({ text, detail }: { text: string; detail?: string }) {
+  if (!detail) return <>{text}</>
+  return <Tooltip label={detail}><span title={detail} tabIndex={0}>{text}</span></Tooltip>
 }
 
-export function ProvidersSettings({ keys, children }: { keys: ProviderKeys; children: ReactNode }) {
+export function ProvidersSettings({ keys }: { keys: ProviderKeys }) {
   const [directory, setDirectory] = useState<KeyProvider[]>()
   const [keyError, setKeyError] = useState(false)
   const [showPrices, setShowPrices] = useState(false)
@@ -74,7 +65,8 @@ export function ProvidersSettings({ keys, children }: { keys: ProviderKeys; chil
   const [rowMessage, setRowMessage] = useState<{ id: string; text: string; success?: boolean }>()
   const [busy, setBusy] = useState(false)
   const [editor, setEditor] = useState<Editor>()
-  const dialog = useRef<HTMLDialogElement>(null)
+  const [confirmation, setConfirmation] = useState<{ title: string; remove(): void }>()
+  const [currency, setCurrency] = useState('USD')
   const revision = useRef(0)
 
   useEffect(() => {
@@ -109,20 +101,6 @@ export function ProvidersSettings({ keys, children }: { keys: ProviderKeys; chil
     void load()
     return () => { active = false; clearTimeout(timer) }
   }, [bridge, connectionKey])
-
-  const dialogOpen = showPicker || !!editor
-  useEffect(() => {
-    if (!dialogOpen) return
-    if (!dialog.current?.open) dialog.current?.showModal()
-    const dismiss = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || !dialog.current?.open) return
-      event.preventDefault()
-      event.stopPropagation()
-      if (!busy) { setEditor(undefined); setShowPicker(false) }
-    }
-    window.addEventListener('keydown', dismiss, true)
-    return () => window.removeEventListener('keydown', dismiss, true)
-  }, [dialogOpen, busy])
 
   const editApiKey = (row: TableRow, authentication: KeyProvider) => {
     setRowMessage(undefined)
@@ -215,21 +193,19 @@ export function ProvidersSettings({ keys, children }: { keys: ProviderKeys; chil
   ].filter(Boolean).join(' · ')
 
   return <section aria-labelledby="symphonai-providers">
-    <style>{estimateStyles}</style>
     <header className="settings-heading"><h2 id="symphonai-providers">Providers<InlineWarning message={warning}/></h2>
       <div className="settings-provider-actions">
-        <button type="button" onClick={() => setShowPrices(true)}>Prices</button>
-        <button type="button" aria-label="Add provider" title="Add provider" disabled={busy || !directory || (!rows && !error)}
-          onClick={() => { setSearch(''); setShowPicker(true) }}>+</button>
+        <Button size="sm" variant="outline" onClick={() => setShowPrices(true)}>Prices</Button>
+        <Button size="sm" variant="outline" aria-label="Add provider" title="Add provider" disabled={busy || !directory || (!rows && !error)}
+          onClick={() => { setSearch(''); setShowPicker(true) }}>+</Button>
       </div>
     </header>
-    {children}
     {showPrices && <PricePopup providerIds={(directory ?? []).filter(row => row.priceConfigured).map(row => row.id)} close={() => setShowPrices(false)}/>}
     {!rows && !error && <p role="status">Loading providers…</p>}
-    <div>
-      <table role="table" className="settings-table settings-finance-table settings-adaptive-table">
-        <colgroup><col/><col/><col/><col/><col/><col/><col/><col/></colgroup><thead><tr>
-        {['Provider', 'Balance', 'Spent this month', 'Source', 'Estimated', 'API key', 'Billing key'].map(label => <th scope="col" key={label}>{label}</th>)}
+    <div className="settings-table-frame">
+      <table className="settings-table settings-finance-table">
+        <thead><tr>
+        {['Provider', 'Balance', 'Spent this month', 'Estimated'].map(label => <th scope="col" key={label}>{label}</th>)}
         <th aria-label="Actions"/>
       </tr></thead><tbody>
         {table.filter(keyed).map(row => {
@@ -238,83 +214,74 @@ export function ProvidersSettings({ keys, children }: { keys: ProviderKeys; chil
           const configured = apiKeys(row)
           const addable = addableRoute(row)
           const estimate = estimated(row)
-          const balanceSource = row.balance?.source === 'provider' ? row.name
+          const balanceSource = row.balance?.source === 'provider' ? `From ${row.name}`
             : row.balance ? `Your entry · ${date(row.balance.at)}` : ''
           const spendSource = row.spent?.source === 'billed'
             ? row.refreshedAt ? `Billed · ${time(row.refreshedAt)}` : 'Billed'
             : row.spent ? `From balance · ${date(row.spent.since ?? 0)}` : ''
-          const source = [balanceSource, spendSource].filter(Boolean).join(' / ')
           const feedback = rowMessage?.id === row.id ? rowMessage : undefined
-          const warning = [row.error, feedback?.success ? undefined : feedback?.text].filter(Boolean).join(' · ')
+          const warning = [row.error, feedback?.success ? undefined : feedback?.text,
+            key && !row.billingKey ? 'Add a billing key to see spend.' : undefined,
+            !configured.length && (row.billingId === 'deepseek' || row.billingId === 'moonshot') ? 'Add an API key to see balance.' : undefined,
+          ].filter(Boolean).join(' · ')
           return <tr key={row.id}>
-            <th scope="row"><span className="provider-name-row"><span className="provider-name" title={name}>{name}</span>
+            <th scope="row"><span className="provider-name-row"><span title={name}>{name}</span>
               <InlineWarning message={warning}/>
-              {feedback?.success && <> <span title={feedback.text} aria-label={feedback.text} role="status">✓</span></>}
+              {feedback?.success && <Tooltip label={feedback.text}><span title={feedback.text} aria-label={feedback.text} role="status">✓</span></Tooltip>}
             </span></th>
-            <td data-label="Balance">{row.balance
-              ? <span title={row.note}>{money(row.balance)}</span>
+            <td>{row.balance
+              ? <Amount text={money(row.balance)} detail={[balanceSource, row.note].filter(Boolean).join(' · ')}/>
               : row.id === 'google' ? <a href="https://aistudio.google.com/" target="_blank" rel="noreferrer">AI Studio ↗</a> : '—'}</td>
-            <td data-label="Spent this month">{row.spent ? money(row.spent) : '—'}</td>
-            <td data-label="Source"><span title={row.refreshedAt ? `${source} · ${date(Date.parse(row.refreshedAt))}` : source}>{source || '—'}</span></td>
-            <td data-label="Estimated"><EstimateValue amount={estimate.amount} breakdown={estimate.title}/></td>
-            <td data-label="API key">{configured.length ? <span aria-label="API key added">✅</span>
-              : addable ? <button type="button" disabled={busy}
-                aria-label={`Add ${name} API key`} onClick={() => editApiKey(row, addable)}>+ Add</button> : '—'}</td>
-            <td data-label="Billing key">{key ? row.billingKey ? <span aria-label="Billing key added">✅</span>
-              : <button type="button" disabled={busy} onClick={() => setEditor({ row, action: 'set-key' })}>+ Add</button> : '–'}</td>
+            <td><Amount text={row.spent ? money(row.spent) : '—'} detail={spendSource}/></td>
+            <td><Amount text={estimate.amount === null ? '—' : money({ amount: estimate.amount, currency: 'USD' })} detail={estimate.title}/></td>
             <td className="settings-action-cell"><SettingsActions label={`Actions for ${name}`}>
+              {!configured.length && addable && <SettingsMenuItem disabled={busy} onClick={() => editApiKey(row, addable)}>Add API key</SettingsMenuItem>}
+              {key && !row.billingKey && <SettingsMenuItem disabled={busy} onClick={() => setEditor({ row, action: 'set-key' })}>Add billing key</SettingsMenuItem>}
               {(row.billingId && (row.billingId !== 'xai' || row.manualBalance)) && <>
-                <button type="button" disabled={busy} onClick={() => setEditor({ row, action: 'balance' })}>Set balance</button>
-                <button type="button" disabled={busy} onClick={() => setEditor({ row, action: 'top-up' })}>Add top-up</button>
+                <SettingsMenuItem disabled={busy} onClick={() => { setCurrency(row.balance?.currency ?? 'USD'); setEditor({ row, action: 'balance' }) }}>Set balance</SettingsMenuItem>
+                <SettingsMenuItem disabled={busy} onClick={() => { setCurrency(row.balance?.currency ?? 'USD'); setEditor({ row, action: 'top-up' }) }}>Add top-up</SettingsMenuItem>
               </>}
-              {row.billingId && <button type="button" disabled={busy} onClick={() => { void operate(row, 'refresh') }}>Refresh now</button>}
+              {row.billingId && <SettingsMenuItem disabled={busy} onClick={() => { void operate(row, 'refresh') }}>Refresh now</SettingsMenuItem>}
               {configured.filter(route => route.credential?.writable).map(route => {
                 const suffix = configured.length > 1 ? ` · ${providerName(route.id)}` : ''
-                return <div key={route.ref}>
-                  <button type="button" disabled={busy} onClick={() => editApiKey(row, route)}>Change API key{suffix}</button>
-                  {route.credential?.source === 'file' && <button type="button" disabled={busy} onClick={() => {
-                    if (window.confirm(`Remove the ${name} API key${suffix}?`)) void changeApiKey(row, route)
-                  }}>Remove API key{suffix}</button>}
-                </div>
+                return <Fragment key={route.ref}>
+                  <SettingsMenuItem disabled={busy} onClick={() => editApiKey(row, route)}>Change API key{suffix}</SettingsMenuItem>
+                  {route.credential?.source === 'file' && <SettingsMenuItem disabled={busy} onClick={() => {
+                    setConfirmation({ title: `Remove the ${name} API key${suffix}?`, remove: () => { void changeApiKey(row, route) } })
+                  }}>Remove API key{suffix}</SettingsMenuItem>}
+                </Fragment>
               })}
               {key && row.billingKey && <>
-                <button type="button" disabled={busy} onClick={() => setEditor({ row, action: 'set-key' })}>Change billing key</button>
-                <button type="button" disabled={busy} onClick={() => {
-                  if (window.confirm(`Remove the ${name} billing key?`)) void operate(row, 'remove-key')
-                }}>Remove billing key</button>
+                <SettingsMenuItem disabled={busy} onClick={() => setEditor({ row, action: 'set-key' })}>Change billing key</SettingsMenuItem>
+                <SettingsMenuItem disabled={busy} onClick={() => {
+                  setConfirmation({ title: `Remove the ${name} billing key?`, remove: () => { void operate(row, 'remove-key') } })
+                }}>Remove billing key</SettingsMenuItem>
               </>}
-              {row.copyable && row.billingId && targets.map(computer => <button key={computer.id} type="button" disabled={busy} onClick={() => {
+              {row.copyable && row.billingId && targets.map(computer => <SettingsMenuItem key={computer.id} disabled={busy} onClick={() => {
                 setRowMessage(undefined)
                 void bridge?.copyProviderKey(computer.id, row.billingId!).then(result => {
                   if (result !== 'canceled') setRowMessage({ id: row.id, success: result === 'copied', text: result === 'copied' ? 'API key copied.' : 'No saved API key could be copied.' })
                 }, () => setRowMessage({ id: row.id, text: 'Could not copy the API key.' }))
-              }}>Copy API key to {computer.label}</button>)}
+              }}>Copy API key to {computer.label}</SettingsMenuItem>)}
             </SettingsActions></td>
           </tr>
         })}
       </tbody></table>
     </div>
-    {dialogOpen && <dialog ref={dialog} className={showPicker ? 'settings-provider-dialog' : undefined}
-      aria-label={editor ? labels[editor.action] : 'Add provider'} onCancel={event => {
-      event.preventDefault()
-      if (!busy) { setEditor(undefined); setShowPicker(false) }
-    }}>
-      {showPicker && <div className="settings-provider-picker">
-        <header className="settings-heading"><h3>Add provider</h3>
-          <button type="button" aria-label="Close provider picker" onClick={() => setShowPicker(false)}>×</button></header>
-        <input type="search" autoFocus aria-label="Search providers" placeholder="Search providers" value={search}
+    {showPicker && <Modal open title="Add provider" closeLabel="Close provider picker" onClose={() => setShowPicker(false)} className="symphonai-settings-modal">
+      <div className="settings-provider-picker">
+        <Input type="search" data-modal-autofocus="" aria-label="Search providers" placeholder="Search providers" value={search}
           onChange={event => setSearch(event.target.value)}/>
         {choices.length ? <ul>{choices.map(row => {
           const route = addableRoute(row)
-          return <li key={row.id}><button type="button" disabled={!route} title={route ? undefined : 'API key setup is unavailable for this provider'}
-            onClick={() => { if (route) editApiKey(row, route) }}>{row.name}</button></li>
+          return <li key={row.id}><Button size="sm" disabled={!route} title={route ? undefined : remoteSettings() ? macSettingsHint : 'API key setup is unavailable for this provider'}
+            onClick={() => { if (route) editApiKey(row, route) }}>{row.name}</Button></li>
         })}</ul> : <p role="status">No matching providers.</p>}
-      </div>}
-      {editor && <div>
-        <h4>{labels[editor.action]} · {editor.row.name}
-          <InlineWarning message={rowMessage?.id === editor.row.id && !rowMessage.success ? rowMessage.text : undefined}/>
-        </h4>
-        <form onSubmit={event => {
+      </div>
+    </Modal>}
+    {editor && <Modal open title={`${labels[editor.action]} · ${editor.row.name}`} closeLabel="Cancel" onClose={() => { if (!busy) setEditor(undefined) }}
+      className="symphonai-settings-modal">
+        <form className="settings-form" onSubmit={event => {
           event.preventDefault()
           const form = event.currentTarget
           const data = new FormData(form)
@@ -328,23 +295,28 @@ export function ProvidersSettings({ keys, children }: { keys: ProviderKeys; chil
             form.reset()
             void operate(editor.row, editor.action, { key, ...(team ? { team } : {}) })
           } else {
-            void operate(editor.row, editor.action, { amount: Number(data.get('amount')), currency: data.get('currency') })
+            void operate(editor.row, editor.action, { amount: Number(data.get('amount')), currency })
           }
         }}>
-          {editor.action === 'api-key' ? <label>API key <input name="api-key" type="password" autoFocus required maxLength={4096} autoComplete="off"/></label>
+          {editor.action === 'api-key' ? <label>API key <Input name="api-key" type="password" data-modal-autofocus="" required maxLength={4096} autoComplete="off"/></label>
             : editor.action === 'set-key' ? <>
-            <label>Billing key <input name="billing-key" type="password" required maxLength={1024} autoComplete="off"/></label>
-            {editor.row.billingId === 'xai' && <label>Team ID <input name="team" required defaultValue={editor.row.team} maxLength={36}/></label>}
+            <label>Billing key <Input name="billing-key" type="password" required maxLength={1024} autoComplete="off"/></label>
+            {editor.row.billingId === 'xai' && <label>Team ID <Input name="team" required defaultValue={editor.row.team} maxLength={36}/></label>}
           </> : <>
-            <label>Amount <input name="amount" required type="number" step="any" min={0} max={1e9}/></label>
-            <label>Currency <select name="currency" defaultValue={editor.row.balance?.currency ?? 'USD'}>
-              <option>USD</option>{(editor.row.billingId === 'moonshot' || editor.row.billingId === 'deepseek') && <option>CNY</option>}
-            </select></label>
+            <label>Amount <Input name="amount" required type="number" step="any" min={0} max={1e9}/></label>
+            <label>Currency <SettingsSelect label="Currency" value={currency} onSelect={setCurrency}
+              items={(editor.row.billingId === 'moonshot' || editor.row.billingId === 'deepseek' ? ['USD', 'CNY'] : ['USD'])
+                .map(id => ({ id, label: id }))}/></label>
           </>}
-          <button type="submit" disabled={busy}>Save</button>
-          <button type="button" disabled={busy} onClick={() => setEditor(undefined)}>Cancel</button>
+          <div className="settings-form-actions">
+            <InlineWarning message={rowMessage?.id === editor.row.id && !rowMessage.success ? rowMessage.text : undefined}/>
+            <Button size="sm" disabled={busy} onClick={() => setEditor(undefined)}>Cancel</Button>
+            <Button size="sm" variant="primary" type="submit" disabled={busy}>Save</Button>
+          </div>
         </form>
-      </div>}
-    </dialog>}
+    </Modal>}
+    {confirmation && <Modal open title={confirmation.title} closeLabel="Cancel" onClose={() => setConfirmation(undefined)}
+      footer={<><Button onClick={() => setConfirmation(undefined)}>Cancel</Button>
+        <Button variant="primary" onClick={() => { setConfirmation(undefined); confirmation.remove() }}>Remove</Button></>}/>}
   </section>
 }

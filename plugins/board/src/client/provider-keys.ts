@@ -1,3 +1,4 @@
+import { remoteSettings } from './shared-settings.js'
 import type { Context } from '@deepseek-ai/cordis'
 import type { LlmConfigurableProvider, LlmProviderInfo } from '@deepseek-ai/dsh-llm'
 import type { SettingsDescribeFace } from '@deepseek-ai/dsh-client-ui-settings/client'
@@ -123,7 +124,11 @@ export function providerKeys(ctx: Context, settings: SettingsDescribeFace) {
   }
   const write = async (provider: KeyProvider, value?: string) => {
     if (!provider.ref || !provider.credential?.writable) throw new Error('Credential is read-only.')
-    if (value !== undefined && provider.needsProfile && provider.profile && provider.revision !== undefined) {
+    const remoteView = remoteSettings()
+    if (value !== undefined && remoteView && provider.needsProfile && !provider.credential.configured) {
+      throw new Error('Change this on This Mac.')
+    }
+    if (value !== undefined && !remoteView && provider.needsProfile && provider.profile && provider.revision !== undefined) {
       const profile = provider.profile
       const response = await remote.settings.mutate(profile.settingsNs, [
         { op: 'set', path: [...profile.settingsPath, 'apiKeyEnv'], value: provider.ref },

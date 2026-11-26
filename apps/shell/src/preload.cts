@@ -34,10 +34,10 @@ if (process.isMainFrame && origin && window.location.origin === origin) {
       return () => { ipcRenderer.off('symphonai:computer-action', relay) }
     },
     ready: () => command('ready'),
+    openConfiguration: () => command('open-configuration'),
     openConversation: (id, sessionId) => command('open', id, sessionId),
     activate: id => command('activate', id),
-    start: (id, workspaceId) => command('new', id, workspaceId),
-    addWorkspace: id => command('workspace', id),
+    start: (id, draft) => command('new', id, draft),
     reconnect: id => command('retry', id),
     copyCommand: id => command('copy', id),
     setCollapsed: (id, collapsed) => command('collapse', id, collapsed),

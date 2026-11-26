@@ -1,5 +1,6 @@
-import { InlineWarning } from './inline-warning.js'
-import { useEffect, useRef, useState } from 'react'
+import { Button, Input, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
+import { SettingsWarning } from './settings-controls.js'
+import { useEffect, useState } from 'react'
 import { tokenFields } from '../prices.js'
 import type { PriceTableRow } from '../usage.js'
 
@@ -11,25 +12,11 @@ type Column = typeof columns[number][0]
 const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 8 })
 
 export function PricePopup({ providerIds, close }: { providerIds: string[]; close(): void }) {
-  const dialog = useRef<HTMLDialogElement>(null)
   const [rows, setRows] = useState<PriceTableRow[]>()
   const [error, setError] = useState(false)
   const [search, setSearch] = useState('')
   const [sort, setSort] = useState<{ key: Column; descending: boolean }>({ key: 'name', descending: false })
   const selection = JSON.stringify(providerIds)
-  useEffect(() => {
-    dialog.current?.showModal()
-  }, [])
-  useEffect(() => {
-    const dismiss = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || !dialog.current?.open) return
-      event.preventDefault()
-      event.stopPropagation()
-      close()
-    }
-    window.addEventListener('keydown', dismiss, true)
-    return () => window.removeEventListener('keydown', dismiss, true)
-  }, [close])
   useEffect(() => {
     const controller = new AbortController()
     const url = new URL('symphonai/prices', document.baseURI)
@@ -54,19 +41,18 @@ export function PricePopup({ providerIds, close }: { providerIds: string[]; clos
     const order = typeof left === 'number' && typeof right === 'number' ? left - right : String(left).localeCompare(String(right))
     return sort.descending ? -order : order
   })
-  return <dialog ref={dialog} className="symphonai-price-popup" aria-label="Model prices" onCancel={event => { event.preventDefault(); close() }}
-    onClick={event => { if (event.target === event.currentTarget) close() }}>
-    <div className="symphonai-price-content">
-      <header className="settings-heading"><h3>Model prices · USD per million tokens<InlineWarning message={error ? 'Prices are unavailable.' : undefined}/></h3>
-        <button type="button" aria-label="Close prices" onClick={close}>×</button></header>
-      <input aria-label="Search prices" type="search" placeholder="Search models or providers" value={search}
-        onChange={event => setSearch(event.currentTarget.value)}/>
+  return <Modal open title="Model prices · USD per million tokens" closeLabel="Close prices" onClose={close}
+    className="symphonai-settings-modal symphonai-price-popup">
+    <Input data-modal-autofocus="" aria-label="Search prices" type="search" placeholder="Search models or providers" value={search}
+      onChange={event => setSearch(event.currentTarget.value)}/>
+    {error && <SettingsWarning message="Prices are unavailable."/>}
+    <div className="settings-table-frame">
       {error ? null : !rows ? <p role="status">Loading prices…</p>
         : !visible?.length ? <p role="status">{rows.length ? 'No matching models.' : 'No models for configured API keys.'}</p>
         : <table className="settings-table"><thead><tr>{columns.map(([key, label]) =>
           <th scope="col" key={key} aria-sort={sort.key === key ? sort.descending ? 'descending' : 'ascending' : undefined}>
-            <button type="button" onClick={() => setSort({ key, descending: sort.key === key && !sort.descending })}>{label}
-              {sort.key === key && <span aria-hidden="true">{sort.descending ? ' ↓' : ' ↑'}</span>}</button></th>)}</tr></thead>
+            <Button size="sm" onClick={() => setSort({ key, descending: sort.key === key && !sort.descending })}>{label}
+              {sort.key === key && <span aria-hidden="true">{sort.descending ? ' ↓' : ' ↑'}</span>}</Button></th>)}</tr></thead>
           <tbody>{visible.map(row => <tr key={JSON.stringify([row.provider, row.model, row.tier])}>
             {columns.map(([key]) => {
               const value = cell(row, key)
@@ -74,5 +60,5 @@ export function PricePopup({ providerIds, close }: { providerIds: string[]; clos
             })}
           </tr>)}</tbody></table>}
     </div>
-  </dialog>
+  </Modal>
 }

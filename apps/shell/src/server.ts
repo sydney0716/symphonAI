@@ -1,7 +1,8 @@
 import { execFile, spawn } from 'node:child_process'
 import { createHash, createPublicKey, randomBytes, randomUUID, timingSafeEqual, X509Certificate } from 'node:crypto'
-import { chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { createServer } from 'node:net'
+import { resolve4, resolve6 } from 'node:dns/promises'
+import { access, chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { connect, createServer, isIPv4 } from 'node:net'
 import { request as httpRequest } from 'node:http'
 import { createRequire } from 'node:module'
 import { homedir, networkInterfaces } from 'node:os'
@@ -24,19 +25,26 @@ const mobilePort = async () => Number(await readFile(mobilePortFile, 'utf8'))
 const proxySecret = async () => (await readFile(mobileSecretFile, 'utf8')).trim()
 
 const phoneFile = join(state, 'phone.json')
-const tokenFile = join(state, 'duckdns.token')
+const lastPhoneFile = join(state, 'phone-last.json')
+const tokenFile = (kind: Phone['addressKind']) => join(state, kind + '.token')
+const relayKey = join(state, 'phone-relay')
+const relayKnownHosts = join(state, 'phone-relay-known-hosts')
 const ca = join(state, 'phone-ca')
 const leaves = join(ca, 'devices')
 const trustedLeaves = join(ca, 'trusted')
 const caddyRoot = join(home, 'caddy')
 const caddyVersion = 'v2.11.9'
 const duckDnsVersion = 'v0.5.0'
-const binary = join(caddyRoot, caddyVersion, 'caddy')
+const cloudflareVersion = 'v0.2.4'
+const caddyBuild = join(caddyRoot, caddyVersion + '-duckdns-' + duckDnsVersion + '-cloudflare-' + cloudflareVersion)
+const binary = join(caddyBuild, 'caddy')
 const caddyFile = join(caddyRoot, 'Caddyfile')
 const admin = join(caddyRoot, 'admin.sock')
 const curlConfig = join(state, 'duckdns.curl')
 const testIssuer = process.env.SYMPHONAI_PHONE_FIXTURE === '1'
-type Phone = { domain: string; externalPort: number; update: boolean }
+type Relay = { relayHost: string; sshUser: string }
+type Phone = { domain: string; externalPort: number; update: boolean; addressKind: 'duckdns' | 'cloudflare' } &
+  ({ route: 'direct' } | ({ route: 'relay' } & Relay))
 type Device = { id: string; name: string; expires: string; addedAt?: string }
 
 async function optional(file: string) {
@@ -45,13 +53,37 @@ async function optional(file: string) {
   })
 }
 
-function phoneConfig(value: unknown): Phone {
-  const { domain, externalPort, update } = (value ?? {}) as Partial<Phone>
-  if (typeof domain !== 'string' || !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.duckdns\.org$/.test(domain) ||
-      typeof externalPort !== 'number' || !Number.isInteger(externalPort) || externalPort < 1024 || externalPort > 65535) {
-    throw new Error('Enter a DuckDNS name and a port between 1024 and 65535.')
+function domainName(value: string) {
+  return value.length <= 253 && /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(value)
+}
+
+function relayConfig({ relayHost, sshUser, externalPort }: Record<string, unknown>) {
+  if (typeof relayHost !== 'string' || !(domainName(relayHost) || isIPv4(relayHost)) ||
+      typeof sshUser !== 'string' || !/^[a-z_][a-z0-9_-]{0,31}$/i.test(sshUser)) {
+    throw new Error('Enter a relay hostname or IPv4 address and an SSH user.')
   }
-  return { domain, externalPort, update: update !== false }
+  return { relayHost, sshUser, externalPort: phonePort(externalPort) }
+}
+
+function phonePort(value: unknown) {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1024 || value > 65535) {
+    throw new Error('Enter a port between 1024 and 65535.')
+  }
+  return value
+}
+
+function phoneConfig(value: unknown): Phone {
+  const settings = (value ?? {}) as Record<string, unknown>
+  const { domain, externalPort, update, addressKind = 'duckdns', route = 'direct' } = settings
+  if (typeof domain !== 'string' || !domainName(domain) ||
+      (addressKind === 'duckdns' && !/^[^.]+\.duckdns\.org$/.test(domain))) {
+    throw new Error(addressKind === 'duckdns' ? 'Enter a DuckDNS name.' : 'Enter a Cloudflare domain or subdomain.')
+  }
+  if (addressKind !== 'duckdns' && addressKind !== 'cloudflare') throw new Error('Choose an address provider.')
+  const base = { domain, externalPort: phonePort(externalPort), update: update !== false, addressKind } satisfies Omit<Phone, 'route'>
+  if (route === 'direct') return { ...base, route }
+  if (route === 'relay') return { ...base, route, ...relayConfig(settings) }
+  throw new Error('Choose a connection route.')
 }
 
 async function configured() {
@@ -74,7 +106,7 @@ const hashFile = async (file: string) => (await tool('/usr/bin/sha256sum', [file
 
 async function prepareCaddy() {
   await mkdir(caddyRoot, { recursive: true, mode: 0o700 })
-  const checksum = join(caddyRoot, caddyVersion, 'caddy.sha256')
+  const checksum = join(caddyBuild, 'caddy.sha256')
   const recorded = await optional(checksum)
   if (recorded !== undefined) {
     if (recorded.trim().split(/\s+/)[0] !== await hashFile(binary)) throw new Error('Caddy checksum verification failed.')
@@ -86,14 +118,17 @@ async function prepareCaddy() {
     const arch = process.arch === 'arm64' ? 'arm64' : process.arch === 'x64' ? 'amd64' : undefined
     if (!arch) throw new Error('Unsupported Caddy architecture.')
     const url = new URL('https://caddyserver.com/api/download')
-    url.search = new URLSearchParams({ os: 'linux', arch, version: caddyVersion, p: 'github.com/caddy-dns/duckdns@' + duckDnsVersion }).toString()
+    url.search = new URLSearchParams({ os: 'linux', arch, version: caddyVersion }).toString()
+    url.searchParams.append('p', 'github.com/caddy-dns/duckdns@' + duckDnsVersion)
+    url.searchParams.append('p', 'github.com/caddy-dns/cloudflare@' + cloudflareVersion)
     await tool('/usr/bin/curl', ['--proto', '=https', '--proto-redir', '=https', '-fsSL', '--max-time', '120', '-o', file, url.href])
     await chmod(file, 0o700)
     const version = (await tool(file, ['version'])).trim().split(/\s+/)[0]
     const modules = (await tool(file, ['list-modules', '--skip-standard', '--versions'])).split('\n')
-    if (version !== caddyVersion || !modules.includes('dns.providers.duckdns ' + duckDnsVersion)) throw new Error('The download did not match the pinned Caddy build.')
+    if (version !== caddyVersion || !modules.includes('dns.providers.duckdns ' + duckDnsVersion) ||
+        !modules.includes('dns.providers.cloudflare ' + cloudflareVersion)) throw new Error('The download did not match the pinned Caddy build.')
     await publish(join(staging, 'caddy.sha256'), await hashFile(file) + '  caddy\n')
-    await rename(staging, join(caddyRoot, caddyVersion))
+    await rename(staging, caddyBuild)
   } finally { await rm(staging, { recursive: true, force: true }) }
 }
 
@@ -184,12 +219,13 @@ async function forgetDevice(id: string) {
   await rm(join(leaves, id + '.json'), { force: true })
 }
 
-function caddySite(authority: string, targetPort: number, origin: string, preview = false, pairing = false) {
+function caddySite(authority: string, targetPort: number, phone: Phone, preview = false, pairing = false) {
+  const dns = phone.addressKind === 'cloudflare' ? 'dns cloudflare {env.CLOUDFLARE_API_TOKEN}' : `dns duckdns {env.DUCKDNS_API_TOKEN} {
+        override_domain ${phone.domain}
+      }`
   const issuer = testIssuer ? 'issuer internal' : `issuer acme {
       dir https://acme-v02.api.letsencrypt.org/directory
-      dns duckdns {env.DUCKDNS_API_TOKEN} {
-        override_domain ${origin}
-      }
+      ${dns}
     }`
   const proxy = (matcher = '') => `reverse_proxy ${matcher}127.0.0.1:${targetPort} {
     ${preview ? '' : `header_up X-SymphonAI-Proxy {$SYMPHONAI_PROXY_SECRET}
@@ -198,7 +234,7 @@ function caddySite(authority: string, targetPort: number, origin: string, previe
     header_up ${pairing ? 'X-SymphonAI-Pair-Source {remote_host}' : '-X-SymphonAI-Pair-Source'}`}
   }`
   return `https://${authority} {
-  ${testIssuer ? 'bind 127.0.0.1' : ''}
+  ${testIssuer || phone.route === 'relay' ? 'bind 127.0.0.1' : ''}
   tls {
     ${issuer}
     client_auth {
@@ -232,8 +268,8 @@ function renderCaddy(phone: Phone, port: number, previews: number[], pairing = f
     strict_sni_host on
   }
 }
-${caddySite(phone.domain + ':' + phone.externalPort, port, phone.domain, false, pairing)}
-${previews.map(target => caddySite(target + '.' + phone.domain + ':' + phone.externalPort, target, phone.domain, true)).join('\n')}
+${caddySite(phone.domain + ':' + phone.externalPort, port, phone, false, pairing)}
+${previews.map(target => caddySite(target + '.' + phone.domain + ':' + phone.externalPort, target, phone, true)).join('\n')}
 `
 }
 
@@ -317,14 +353,197 @@ export function syncPhonePreviews(ports: number[]) {
   return task
 }
 
+const dnsService = 'symphonai-phone-dns.service'
+const dnsTimer = 'symphonai-phone-dns.timer'
+const relayService = 'symphonai-phone-relay.service'
+const phoneUnits = join(homedir(), '.config', 'systemd', 'user')
+
+async function relayPublicKey() {
+  let publicKey = await optional(relayKey + '.pub')
+  if (publicKey === undefined) {
+    const exists = await access(relayKey).then(() => true, (error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error
+      return false
+    })
+    if (!exists) await tool('/usr/bin/ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-C', 'SymphonAI phone relay', '-f', relayKey])
+    publicKey = await readFile(relayKey + '.pub', 'utf8').catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error
+      return tool('/usr/bin/ssh-keygen', ['-y', '-f', relayKey])
+    })
+    await publish(relayKey + '.pub', publicKey.trim() + '\n')
+  }
+  if (await optional(relayKnownHosts) === undefined) await publish(relayKnownHosts, '')
+  return publicKey.trim()
+}
+
+function relayArgs(relay: Relay & { externalPort: number }, trust: boolean) {
+  return ['-F', '/dev/null', '-4', '-N', '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes',
+    '-o', 'IdentityAgent=none', '-o', 'ForwardAgent=no', '-o', 'UpdateHostKeys=no', '-o', 'ConnectTimeout=8',
+    '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3', '-o', 'ExitOnForwardFailure=yes',
+    '-o', 'GlobalKnownHostsFile=/dev/null', '-o', 'UserKnownHostsFile=' + JSON.stringify(relayKnownHosts),
+    '-o', 'StrictHostKeyChecking=' + (trust ? 'accept-new' : 'yes'),
+    '-i', relayKey, '-R', '0.0.0.0:' + relay.externalPort + ':127.0.0.1:' + relay.externalPort,
+    '-l', relay.sshUser, relay.relayHost]
+}
+
+function publicPort(host: string, port: number) {
+  return new Promise<boolean>(resolve => {
+    const socket = connect({ host, port, family: 4 })
+    const finish = (ok: boolean) => { socket.destroy(); resolve(ok) }
+    socket.once('connect', () => finish(true))
+    socket.once('error', () => finish(false))
+    socket.setTimeout(3500, () => finish(false))
+  })
+}
+
+function publicCertificate(domain: string, host: string, port: number) {
+  return new Promise<boolean>(resolve => {
+    const socket = connectTLS({ host, port, servername: domain, rejectUnauthorized: !testIssuer })
+    const finish = (ok: boolean) => { socket.destroy(); resolve(ok) }
+    socket.once('secureConnect', () => {
+      const certificate = socket.getPeerX509Certificate()
+      finish(!!certificate?.checkHost(domain) && certificate.validToDate.getTime() > Date.now())
+    })
+    socket.once('error', () => finish(false))
+    socket.setTimeout(4000, () => finish(false))
+  })
+}
+
+async function checkRelay(relay: Relay & { externalPort: number }, previous?: Phone) {
+  const hint = 'Install the public key on the relay and allow remote forwarding with GatewayPorts clientspecified.'
+  if (previous?.route === 'relay' && previous.relayHost === relay.relayHost && previous.sshUser === relay.sshUser &&
+      previous.externalPort === relay.externalPort && await systemctl('is-active', relayService).catch(() => '') === 'active\n') {
+    return await publicPort(relay.relayHost, relay.externalPort) ? {} :
+      { problem: 'The relay port is closed. Allow it in the relay server and cloud firewall.' }
+  }
+  await relayPublicKey()
+  return new Promise<{ problem?: string }>(resolve => {
+    const child = spawn('/usr/bin/ssh', ['-v', ...relayArgs(relay, true)], { stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, LC_ALL: 'C' } })
+    const lines = createInterface({ input: child.stderr })
+    let checking = false
+    let result: { problem?: string } | undefined
+    const finish = (problem?: string) => {
+      if (result) return
+      result = { problem }
+      clearTimeout(timer)
+      lines.close()
+      child.kill()
+    }
+    const timer = setTimeout(() => finish('The relay SSH check timed out. Check its address and SSH firewall.'), 14_000)
+    child.once('error', () => finish(hint))
+    child.once('close', () => { clearTimeout(timer); resolve(result ?? { problem: hint }) })
+    lines.on('line', line => {
+      if (line.includes('REMOTE HOST IDENTIFICATION HAS CHANGED')) {
+        finish('The relay SSH host key changed. Verify the server and its SSH host key.')
+      }
+      if (checking || !line.includes('remote forward success')) return
+      checking = true
+      void publicPort(relay.relayHost, relay.externalPort).then(ok => finish(ok ? undefined :
+        'The relay port is closed. Set GatewayPorts clientspecified and allow the port in the relay server and cloud firewall.'))
+    })
+  })
+}
+
+async function relayIPv4(host: string) {
+  if (isIPv4(host)) return host
+  const addresses = await resolve4(host).catch(() => [])
+  if (addresses.length !== 1) throw new Error('Give the relay a hostname with one fixed IPv4 address.')
+  return addresses[0]
+}
+
+type CloudflareRow = { id: string; content?: string; proxied?: boolean }
+async function cloudflare(path: string, token: string, method = 'GET', record?: object) {
+  const base = testIssuer ? 'http://127.0.0.1:18765/client/v4' : 'https://api.cloudflare.com/client/v4'
+  const response = await fetch(base + path, {
+    method, redirect: 'error', signal: AbortSignal.timeout(8000),
+    headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+    body: record && JSON.stringify(record),
+  })
+  const result = await response.json() as { success?: boolean; result?: CloudflareRow[] }
+  if (!response.ok || !result.success) throw new Error('Cloudflare DNS update failed. Check the token and its zone permissions.')
+  return result.result
+}
+
+async function updatePhoneDNS(phone: Phone) {
+  const token = (await readFile(tokenFile(phone.addressKind), 'utf8')).trim()
+  const address = phone.route === 'relay' ? await relayIPv4(phone.relayHost) : undefined
+  if (phone.addressKind === 'duckdns') {
+    const url = new URL(testIssuer ? 'http://127.0.0.1:18765/update' : 'https://www.duckdns.org/update')
+    url.search = new URLSearchParams({ domains: phone.domain.split('.')[0], token, ip: address ?? '' }).toString()
+    const result = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(8000) }).catch(() => undefined)
+    if (!result?.ok || (await result.text()).trim() !== 'OK') throw new Error('DuckDNS update failed. Check the name and token.')
+    return
+  }
+  try {
+    const ipSource = testIssuer ? 'http://127.0.0.1:18765/public-ip' : 'https://api.ipify.org'
+    const ipResponse = address ? undefined : await fetch(ipSource, { redirect: 'error', signal: AbortSignal.timeout(8000) })
+    const ip = address ?? (ipResponse?.ok ? (await ipResponse.text()).trim() : '')
+    if (!isIPv4(ip)) throw new Error('Could not determine the public IPv4 address.')
+    const labels = phone.domain.split('.')
+    let zone: CloudflareRow | undefined
+    for (let index = 0; index < labels.length - 1 && !zone; index++) {
+      zone = (await cloudflare('/zones?name=' + labels.slice(index).join('.'), token))?.[0]
+    }
+    if (!zone) throw new Error('Cloudflare could not find the domain. Give the token Zone Read and DNS Edit for that zone.')
+    for (const name of [phone.domain, '*.' + phone.domain]) {
+      const records = '/zones/' + encodeURIComponent(zone.id) + '/dns_records'
+      const existing = await cloudflare(records + '?' + new URLSearchParams({ type: 'A', name }), token)
+      if (!Array.isArray(existing) || existing.length > 1) throw new Error('Keep at most one Cloudflare A record for ' + name + '.')
+      const current = existing[0]
+      if (current?.content === ip && current.proxied === false) continue
+      const record = { type: 'A', name, content: ip, proxied: false, ttl: 60 }
+      if (current) await cloudflare(records + '/' + encodeURIComponent(current.id), token, 'PATCH', record)
+      else await cloudflare(records, token, 'POST', record)
+    }
+  } catch (error) {
+    if (error instanceof Error && /^(Cloudflare |Keep at most |Could not determine )/.test(error.message)) throw error
+    throw new Error('Cloudflare DNS update failed. Check the token, zone permissions, and network.')
+  }
+}
+
+async function disabledPhoneRoutes() {
+  for (const unit of [dnsTimer, 'symphonai-duckdns.timer', relayService]) {
+    if (await optional(join(phoneUnits, unit)) !== undefined) await systemctl('disable', '--now', unit)
+  }
+  for (const unit of [dnsService, 'symphonai-duckdns.service']) {
+    if (await optional(join(phoneUnits, unit)) !== undefined) await systemctl('stop', unit)
+  }
+}
+
+async function checkPhone(phone: Phone) {
+  const [addresses, ipv6] = await Promise.all([resolve4(phone.domain).catch(() => []),
+    phone.addressKind === 'cloudflare' ? resolve6(phone.domain).catch(() => []) : []])
+  if (addresses.length !== 1) {
+    return { reachable: false, problem: 'DNS check failed. Verify the name and token and wait for one IPv4 address to resolve.' }
+  }
+  if (ipv6.length) {
+    return { reachable: false, problem: 'DNS returned an IPv6 address. Remove the AAAA record so phones use the configured IPv4 route.' }
+  }
+  const router = `Forward router port ${phone.externalPort} to Ubuntu on the same port.`
+  if (phone.route === 'relay') {
+    const ip = await relayIPv4(phone.relayHost).catch(() => undefined)
+    if (addresses[0] !== ip) {
+      return { reachable: false, problem: 'DNS does not point to the relay. Verify the address and token, then wait for DNS to update.' }
+    }
+    if ((await systemctl('is-active', relayService).catch(() => '')).trim() !== 'active') {
+      return { reachable: false, problem: 'The relay tunnel is down. Open Change address and check the SSH key and server settings.' }
+    }
+  }
+  if (!await hasCertificate(phone.domain, phone.externalPort)) {
+    return { reachable: false, problem: 'The certificate is unavailable. Verify the address and token in Change address.' }
+  }
+  if (await publicCertificate(phone.domain, addresses[0], phone.externalPort)) return { reachable: true }
+  return { reachable: false, publicTLSFailed: true, problem: phone.route === 'relay' ?
+    'The public TLS check failed. Allow the phone port in the relay server and cloud firewall, then check the tunnel.' : 'Public check failed. ' + router }
+}
+
 async function reconcilePhone(phone: Phone) {
   await prepareCaddy()
   await prepareCA()
-  const service = join(homedir(), '.config', 'systemd', 'user')
-  await mkdir(service, { recursive: true, mode: 0o700 })
-  await publish(caddyFile, renderCaddy(phone, await mobilePort(), []))
+  await mkdir(phoneUnits, { recursive: true, mode: 0o700 })
   const executable = '%h/.symphonai-app/server/current/node %h/.symphonai-app/server/current/server.mjs'
-  await publish(join(service, 'symphonai-caddy.service'), `[Unit]
+  for (const [name, configuration] of Object.entries({
+    'symphonai-caddy.service': `[Unit]
 Description=SymphonAI phone access
 [Service]
 ExecStart=${executable} --run-caddy
@@ -332,45 +551,68 @@ ExecReload=${executable} --reload-caddy
 Restart=on-failure
 [Install]
 WantedBy=default.target
-`)
-  await publish(join(service, 'symphonai-duckdns.service'), `[Unit]
-Description=Update SymphonAI DuckDNS address
+`,
+    [dnsService]: `[Unit]
+Description=Update SymphonAI phone DNS
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/curl --fail --silent --output /dev/null --config %h/.symphonai-app/symphonai/duckdns.curl
-`)
-  await publish(join(service, 'symphonai-duckdns.timer'), `[Unit]
-Description=Update SymphonAI DuckDNS address every five minutes
+ExecStart=${executable} --update-phone-dns
+`,
+    [dnsTimer]: `[Unit]
+Description=Update SymphonAI phone DNS every five minutes
 [Timer]
-OnBootSec=1min
+OnActiveSec=5min
 OnUnitActiveSec=5min
 [Install]
 WantedBy=timers.target
-`)
-  const token = (await readFile(tokenFile, 'utf8')).trim()
-  const update = new URL(testIssuer ? 'http://127.0.0.1:18765/update' : 'https://www.duckdns.org/update')
-  update.search = new URLSearchParams({ domains: phone.domain.split('.')[0], token, ip: '' }).toString()
-  await publish(curlConfig, `url = "${update.href}"\nmax-time = 30\n`)
+`,
+    [relayService]: `[Unit]
+Description=SymphonAI phone relay tunnel
+[Service]
+ExecStart=${executable} --run-phone-relay
+Restart=always
+RestartSec=10s
+[Install]
+WantedBy=default.target
+`,
+  })) await publish(join(phoneUnits, name), configuration)
   await systemctl('daemon-reload')
+  await disabledPhoneRoutes()
+  await publish(caddyFile, renderCaddy(phone, await mobilePort(), []))
   await systemctl('enable', 'symphonai-caddy.service')
   await systemctl('restart', 'symphonai-caddy.service')
-  if (phone.update) await systemctl('enable', '--now', 'symphonai-duckdns.timer')
-  else await systemctl('disable', '--now', 'symphonai-duckdns.timer')
+  if (phone.route === 'relay') await systemctl('enable', '--now', relayService)
+  const updates = phone.update || phone.addressKind === 'cloudflare'
+  if (phone.route === 'relay' || updates) await updatePhoneDNS(phone)
+  if (phone.route === 'direct' && updates) await systemctl('enable', '--now', dnsTimer)
+  await rm(curlConfig, { force: true })
+}
+
+async function runRelay() {
+  const phone = await configured()
+  if (phone?.route !== 'relay') throw new Error('The relay route is disabled.')
+  const child = spawn('/usr/bin/ssh', relayArgs(phone, false), { stdio: ['ignore', 'ignore', 'ignore'] })
+  const stop = () => { child.kill('SIGTERM') }
+  process.once('SIGTERM', stop)
+  try {
+    await new Promise<void>((resolve, reject) => {
+      child.once('error', () => reject(new Error('Could not start the phone relay.')))
+      child.once('close', code => code === 0 ? resolve() : reject(new Error('The phone relay disconnected.')))
+    })
+  } finally { process.off('SIGTERM', stop) }
 }
 
 async function runCaddy(reload: boolean) {
   await prepareCaddy()
-  const token = (await readFile(tokenFile, 'utf8')).trim()
-  if (!reload) {
-    const phone = await configured()
-    if (phone) {
-      await publish(caddyFile, renderCaddy(phone, await mobilePort(), []))
-    }
-  }
+  const phone = await configured()
+  if (!phone) throw new Error('Phone access is disabled.')
+  const token = (await readFile(tokenFile(phone.addressKind), 'utf8')).trim()
+  if (!reload) await publish(caddyFile, renderCaddy(phone, await mobilePort(), []))
   const proxy = await proxySecret()
   const args = [reload ? 'reload' : 'run', '--config', caddyFile, '--adapter', 'caddyfile']
   if (reload) args.push('--address', 'unix/' + admin, '--force')
-  const child = spawn(binary, args, { env: { ...process.env, DUCKDNS_API_TOKEN: token, SYMPHONAI_PROXY_SECRET: proxy }, stdio: ['ignore', 'pipe', 'pipe'] })
+  const providerToken = phone.addressKind === 'cloudflare' ? 'CLOUDFLARE_API_TOKEN' : 'DUCKDNS_API_TOKEN'
+  const child = spawn(binary, args, { env: { ...process.env, [providerToken]: token, SYMPHONAI_PROXY_SECRET: proxy }, stdio: ['ignore', 'pipe', 'pipe'] })
   const stop = () => { child.kill('SIGTERM') }
   process.once('SIGTERM', stop)
   try {
@@ -403,7 +645,8 @@ async function phoneStatus() {
       certificate ||= 'Waiting for Caddy to obtain a certificate.'
     }
   }
-  return { ...phone, lan, enabled: !!phone, certificate, pairingId: pairing?.id, devices: await devices() }
+  const remembered = phone ?? (await optional(lastPhoneFile).then(value => value && phoneConfig(JSON.parse(value))))
+  return { ...remembered || {}, addressChoices: true, lan, enabled: !!phone, certificate, pairingId: pairing?.id, devices: await devices() }
 }
 
 type Pairing = { id: string; name: string; phone: Phone; digest: Buffer; expires: number; wrong: number; timer: NodeJS.Timeout }
@@ -487,24 +730,45 @@ export function phoneRequest(method: string, value?: Record<string, unknown>) {
     const port = Number(await readFile(join(state, 'server-port'), 'utf8'))
     if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('Invalid Harness port.')
     const previous = await configured()
+    if (value?.action === 'relay-key') return { publicKey: await relayPublicKey() }
+    if (value?.action === 'relay-check') {
+      const relay = relayConfig(value)
+      if (relay.externalPort === port || relay.externalPort === await mobilePort()) throw new Error('Choose a port different from the Harness and mobile API ports.')
+      return checkRelay(relay, previous)
+    }
+    if (value?.action === 'check') {
+      if (!previous) throw new Error('Enable phone access first.')
+      return checkPhone(previous)
+    }
     if (value?.action === 'setup') {
       const phone = phoneConfig(value)
-      const previousToken = await optional(tokenFile)
-      const token = value.token || previousToken
-      if (typeof token !== 'string' || !/^[0-9a-fA-F-]{32,64}$/.test(token.trim())) throw new Error('Enter a valid DuckDNS token.')
-      if (phone.externalPort === port || phone.externalPort === await mobilePort()) throw new Error('Choose a port different from the Harness port.')
+      const secretPath = tokenFile(phone.addressKind)
+      const previousToken = await optional(secretPath)
+      const token = (value.token || previousToken)
+      const tokenPattern = phone.addressKind === 'duckdns' ? /^[0-9a-fA-F-]{32,64}$/ : /^[a-zA-Z0-9_-]{20,128}$/
+      if (typeof token !== 'string' || !tokenPattern.test(token.trim())) {
+        throw new Error(phone.addressKind === 'duckdns' ? 'Enter a valid DuckDNS token.' : 'Enter a valid Cloudflare API token.')
+      }
+      if (phone.externalPort === port || phone.externalPort === await mobilePort()) throw new Error('Choose a port different from the Harness and mobile API ports.')
+      if (phone.route === 'relay') {
+        const result = await checkRelay(phone, previous)
+        if (result.problem) throw new Error(result.problem)
+      }
       if (pairing && previous) await closePairing(previous)
-      await publish(tokenFile, token.trim())
-      await publish(phoneFile, JSON.stringify(phone))
-      try { await reconcilePhone(phone) }
-      catch (error) {
-        if (previous && previousToken) {
-          await publish(tokenFile, previousToken)
+      try {
+        await publish(secretPath, token.trim())
+        await publish(phoneFile, JSON.stringify(phone))
+        await reconcilePhone(phone)
+      } catch (error) {
+        if (previousToken !== undefined) await publish(secretPath, previousToken)
+        else await rm(secretPath, { force: true })
+        if (previous) {
           await publish(phoneFile, JSON.stringify(previous))
           await reconcilePhone(previous).catch(() => {})
         } else {
-          await systemctl('disable', '--now', 'symphonai-caddy.service', 'symphonai-duckdns.timer').catch(() => {})
-          for (const file of [phoneFile, tokenFile, curlConfig]) await rm(file, { force: true })
+          await disabledPhoneRoutes().catch(() => {})
+          await systemctl('disable', '--now', 'symphonai-caddy.service').catch(() => {})
+          await rm(phoneFile, { force: true })
         }
         throw error
       }
@@ -513,9 +777,10 @@ export function phoneRequest(method: string, value?: Record<string, unknown>) {
     if (!previous) throw new Error('Enable phone access first.')
     if (value?.action === 'disable') {
       if (pairing) await closePairing(previous)
-      await systemctl('disable', '--now', 'symphonai-caddy.service', 'symphonai-duckdns.timer')
-      await systemctl('stop', 'symphonai-duckdns.service').catch(() => {})
-      for (const file of [phoneFile, tokenFile, curlConfig]) await rm(file, { force: true })
+      await publish(lastPhoneFile, JSON.stringify(previous))
+      await disabledPhoneRoutes()
+      await systemctl('disable', '--now', 'symphonai-caddy.service')
+      for (const file of [phoneFile, tokenFile('duckdns'), tokenFile('cloudflare'), curlConfig]) await rm(file, { force: true })
       return {}
     }
     if (value?.action === 'add') {
@@ -806,7 +1071,10 @@ if (entry === 'server.mjs' || entry === 'server.js') {
     : credentialCommands.includes(command) ? credentialCommand(command)
     : process.argv.includes('--run-caddy') ? runCaddy(false)
     : process.argv.includes('--reload-caddy') ? runCaddy(true)
-    : process.argv.includes('--prepare-caddy') ? prepareCaddy() : run()
+    : command === '--prepare-caddy' ? prepareCaddy()
+    : command === '--run-phone-relay' ? runRelay()
+    : command === '--update-phone-dns' ? configured().then(phone => phone?.route === 'direct' ? updatePhoneDNS(phone) : undefined)
+    : run()
   void task.catch(error => {
     // Never render startup URLs or arbitrary nested errors here.
     const message = error instanceof Error ? error.message : 'Unknown startup failure.'
