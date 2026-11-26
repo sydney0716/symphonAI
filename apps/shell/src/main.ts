@@ -43,8 +43,8 @@ const external = (raw: string) => {
 
 function phoneURL(raw: unknown) {
   const url = typeof raw === 'string' && raw.length < 1024 ? URL.parse(raw) : null
-  if (url?.protocol !== 'https:' || !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.duckdns\.org$/.test(url.hostname) ||
-      !url.port || Number(url.port) < 1024 || url.username || url.password || url.pathname !== '/') throw new Error('Invalid phone address.')
+  if (url?.protocol !== 'https:' || !url.port || Number(url.port) < 1024 || url.username || url.password ||
+      url.pathname !== '/' || url.search || url.hash) throw new Error('Invalid phone address.')
   return url
 }
 
@@ -634,25 +634,38 @@ async function run() {
       return copyCredentials(host.id, plan, overwrite)
     }
     if (action === 'reconnect') { source.remote.disconnect(); return }
+    if (action !== 'pairing-qr' && action !== 'check') throw new Error('Invalid phone settings request.')
+    let url: URL
+    let code: string | undefined
     if (action === 'pairing-qr') {
-      if (typeof data !== 'string' || data.length > 256) throw new Error('Invalid pairing request.')
-      const [address, code, ...extra] = data.split(' ')
-      if (!code || !/^[A-Za-z0-9_-]{22}$/.test(code) || extra.length) throw new Error('Invalid pairing request.')
-      const url = phoneURL(address)
-      if (url.search || url.hash) throw new Error('Invalid pairing address.')
-      return pairingQR(url, code)
+      if (typeof data !== 'string' || data.length > 1024) throw new Error('Invalid pairing request.')
+      const [address, pairingCode, ...extra] = data.split(' ')
+      if (!pairingCode || !/^[A-Za-z0-9_-]{22}$/.test(pairingCode) || extra.length) throw new Error('Invalid pairing request.')
+      url = phoneURL(address)
+      code = pairingCode
+    } else {
+      url = phoneURL(data)
     }
-    const url = phoneURL(data)
-    if (action === 'check' && !url.search && !url.hash) {
-      return new Promise<boolean>(resolve => {
-        const socket = connectTLS({ host: url.hostname, port: Number(url.port), servername: url.hostname })
-        const finish = (result: boolean) => { socket.destroy(); resolve(result) }
-        socket.once('secureConnect', () => finish(true))
-        socket.once('error', error => finish(/certificate required|bad certificate/i.test(error.message)))
-        socket.setTimeout(5000, () => finish(false))
-      })
+
+    const { origin, cookie, generation } = source
+    if (!origin || !cookie || source.state !== 'connected') throw new Error('Remote settings access refused.')
+    const current = selection
+    const configuration = await fetch(origin + '/symphonai/phone', {
+      headers: { Cookie: cookie }, redirect: 'error', signal: AbortSignal.timeout(5000),
+    }).then(response => response.ok ? response.json() : undefined).catch(() => undefined)
+    if (selection !== current || source.generation !== generation || source.state !== 'connected' ||
+        source.origin !== origin || !configuration || configuration.enabled !== true ||
+        configuration.domain !== url.hostname || configuration.externalPort !== Number(url.port)) {
+      throw new Error('The address does not match phone access on the connected computer.')
     }
-    throw new Error('Invalid phone settings request.')
+    if (code) return pairingQR(url, code)
+    return new Promise<boolean>(resolve => {
+      const socket = connectTLS({ host: url.hostname, port: Number(url.port), servername: url.hostname })
+      const finish = (result: boolean) => { socket.destroy(); resolve(result) }
+      socket.once('secureConnect', () => finish(true))
+      socket.once('error', error => finish(/certificate required|bad certificate/i.test(error.message)))
+      socket.setTimeout(5000, () => finish(false))
+    })
   })
 
   const sharedSettingsTimer = setInterval(() => { void syncSettings() }, 2000)

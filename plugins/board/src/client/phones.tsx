@@ -35,7 +35,7 @@ async function phoneFetch<T>(body?: Record<string, unknown>): Promise<T> {
 async function checkPublic(phone: NonNullable<PhoneBridge['phone']>, address: string, status: PhoneStatus): Promise<PublicCheck> {
   if (!status.addressChoices) return { reachable: await phone('check', address) === true }
   const result = await phoneFetch<PublicCheck>({ action: 'check' })
-  if (result.publicTLSFailed && status.addressKind === 'duckdns' && status.route === 'direct' &&
+  if (result.publicTLSFailed && status.route === 'direct' &&
       await phone('check', address).catch(() => false) === true) return { reachable: true }
   return result
 }
@@ -154,7 +154,7 @@ export function Phones() {
       token: token.current?.value ?? '' })
     setCheck(undefined)
     setStatus(await phoneFetch<PhoneStatus>())
-    setDialog(dialog === 'setup-first' && addressKind === 'duckdns' ? 'pair' : undefined)
+    setDialog(dialog === 'setup-first' ? 'pair' : undefined)
   })
   const resetRelayCheck = () => { setRelayChecked(false); setRelayProblem('') }
   const checkRelay = () => run(async () => {
@@ -216,8 +216,7 @@ export function Phones() {
         </SettingsActions>}
         <Button variant="outline" size="sm" aria-label="Add phone" title="Add phone" disabled={saving} onClick={() => {
           setMessage('')
-          if (status.enabled && status.addressKind === 'cloudflare') setMessage('Phone pairing in this app version requires a DuckDNS address.')
-          else if (status.enabled) setDialog('pair')
+          if (status.enabled) setDialog('pair')
           else edit('setup-first')
         }}>+</Button>
       </div>
@@ -274,9 +273,9 @@ export function Phones() {
         </>}
         {dialog === 'confirm-address' && <div role="status">Changing the name means phones must pair again.</div>}
         <div className="settings-form-actions"><SettingsWarning message={message || (addressKind === 'cloudflare'
-          ? 'Cloudflare requires Zone Read and DNS Edit. Pairing in this app version requires DuckDNS.' : undefined)}/>
+          ? 'Cloudflare requires Zone Read and DNS Edit.' : undefined)}/>
           <Button size="sm" onClick={close} disabled={saving}>Cancel</Button>
-          <Button size="sm" variant="primary" type="submit" disabled={saving}>{dialog === 'setup-first' && addressKind === 'duckdns' ? 'Continue' : 'Save'}</Button>
+          <Button size="sm" variant="primary" type="submit" disabled={saving}>{dialog === 'setup-first' ? 'Continue' : 'Save'}</Button>
         </div>
       </form>
     </Modal>}

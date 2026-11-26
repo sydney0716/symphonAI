@@ -52,6 +52,17 @@ private fun Preview.url(server: HttpUrl?): HttpUrl? {
     return url.takeIf { it.host == "$port.${server.host}" && it.port == server.port }
 }
 
+private fun HttpUrl.acceptsPreviewCertificate(hostname: String, requestPort: Int): Boolean {
+    if (requestPort != port) return false
+    val name = hostname.lowercase()
+    if (name == host) return true
+    val suffix = ".$host"
+    if (!name.endsWith(suffix)) return false
+    val label = name.removeSuffix(suffix)
+    val previewPort = label.toIntOrNull() ?: return false
+    return previewPort in 1..65535 && label == previewPort.toString()
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable internal fun PreviewScreen(state: MobileState, computer: String, close: () -> Unit) {
     val server = remember(state.address) { runCatching { serverUrl(state.address) }.getOrNull() }
@@ -68,7 +79,7 @@ private fun Preview.url(server: HttpUrl?): HttpUrl? {
     if (chosen != null && url != null && server != null && alias != null) {
         if (!state.active) return
         val material = remember(alias) { runCatching { state.keys.material(alias) }.getOrNull() }
-        WebPreview(chosen, current?.state, !state.isOnline(computer), url, server.host, material, back = { selection = null }, close)
+        WebPreview(chosen, current?.state, !state.isOnline(computer), url, server, material, back = { selection = null }, close)
         return
     }
     BackHandler(onBack = close)
@@ -94,12 +105,12 @@ private fun Preview.url(server: HttpUrl?): HttpUrl? {
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable private fun WebPreview(target: Preview, state: String?, offline: Boolean, url: HttpUrl, domain: String,
+@Composable private fun WebPreview(target: Preview, state: String?, offline: Boolean, url: HttpUrl, server: HttpUrl,
     material: KeyMaterial?, back: () -> Unit, close: () -> Unit,
 ) {
     val context = LocalContext.current
     var tlsFailed by remember(url) { mutableStateOf(false) }
-    val view = remember(url, material) {
+    val view = remember(url, server, material) {
         WebView(context).apply {
             // Preview apps run in a separate browser context and need script and DOM storage.
             @Suppress("SetJavaScriptEnabled")
@@ -115,7 +126,7 @@ private fun Preview.url(server: HttpUrl?): HttpUrl? {
                     request.url.scheme != "https" && request.url.scheme != "http"
 
                 override fun onReceivedClientCertRequest(view: WebView, request: ClientCertRequest) {
-                    val allowed = request.host.lowercase().endsWith(".$domain") && request.port == url.port
+                    val allowed = server.acceptsPreviewCertificate(request.host, request.port)
                     if (allowed && material != null) request.proceed(material.key, material.chain) else request.cancel()
                 }
 

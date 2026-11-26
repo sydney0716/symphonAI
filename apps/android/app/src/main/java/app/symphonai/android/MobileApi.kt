@@ -52,12 +52,14 @@ import java.util.concurrent.TimeUnit
 internal class ApiError(val status: Int, message: String) : IOException(message)
 internal class CertificateError(message: String) : IOException(message)
 internal val wire = Json { ignoreUnknownKeys = true; explicitNulls = false }
+private val dnsName = Regex("(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?")
 
 internal fun serverUrl(value: String): HttpUrl {
     val url = value.trim().toHttpUrlOrNull() ?: throw ApiError(400, "Enter the HTTPS server address.")
     if (!url.isHttps || url.username.isNotEmpty() || url.password.isNotEmpty() || url.encodedPath != "/" ||
-        url.query != null || url.fragment != null || url.port < 1024 || !Regex("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.duckdns\\.org").matches(url.host)) {
-        throw ApiError(400, "Enter the HTTPS DuckDNS address shown on your Mac.")
+        url.query != null || url.fragment != null || url.port < 1024 || url.host.length > 253 ||
+        !dnsName.matches(url.host) || url.host.endsWith(".localhost") || url.host.endsWith(".local")) {
+        throw ApiError(400, "Enter the HTTPS server address shown on your Mac.")
     }
     return url
 }
