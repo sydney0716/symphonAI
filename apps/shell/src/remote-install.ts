@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
 import { exportedModelRows } from './model-settings.js'
-import { credentialDocument, referenceName, ubuntuCredentialError } from './server.js'
+import { credentialDocument, inferenceReference, referenceName, ubuntuCredentialError } from './server.js'
 
 interface Version { version: string; commit: string; content: string; dsh: string }
 export interface RemoteServer {
@@ -241,18 +241,28 @@ function macAnchor() {
 
 async function macCredentials() {
   const refs = new Map<string, string>()
-  for (const directory of ['.symphonai-app', '.dsh']) {
-    const file = join(homedir(), directory, '.credentials.yaml')
-    const raw = await readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== 'ENOENT') throw new Error('Could not read this Mac’s credential file.')
-    })
-    if (raw === undefined) continue
-    try {
-      const local = credentialDocument(macAnchor(), raw).refs
-      for (const [name, value] of Object.entries(local)) if (!refs.has(name)) refs.set(name, value)
-    } catch { throw new Error('This Mac’s credential file could not be parsed.') }
-  }
+  const file = join(process.env.DSH_HOME || join(homedir(), '.symphonai-app'), '.credentials.yaml')
+  const raw = await readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw new Error('Could not read this Mac’s credential file.')
+  })
+  if (raw === undefined) return refs
+  try {
+    for (const [name, value] of Object.entries(credentialDocument(macAnchor(), raw).refs)) {
+      if (inferenceReference(name)) refs.set(name, value)
+    }
+  } catch { throw new Error('This Mac’s credential file could not be parsed.') }
   return refs
+}
+
+export async function macCredentialSnapshot(names: unknown) {
+  const allowed = new Set(credentialNames(names).filter(inferenceReference))
+  const refs = [...await macCredentials()].filter(([name]) => allowed.has(name))
+  return JSON.stringify({ refs: Object.fromEntries(refs.sort(([left], [right]) => left.localeCompare(right))) })
+}
+
+export async function syncCredentials(host: string, snapshot: string) {
+  const raw = await sshRead(host, credentialRemote('--sync-credentials'), 'Could not sync API keys to Ubuntu.', snapshot)
+  return credentialNames(credentialReply(raw).replaced)
 }
 
 type CredentialPlan = { added: string[]; replace: string[] }
@@ -315,17 +325,12 @@ export async function ensureServer(sshHost: string, progress: Progress = () => {
   let archive = ''
   let digest = ''
   let rows: Awaited<ReturnType<typeof exportedModelRows>> = []
-  let refs: Record<string, string> = {}
   if (!states.includes(key)) {
     progress('Updating server')
     const file = join(folder, platform + '.tar.gz')
     if (!states.includes('models-transferred')) {
       const local = process.env.DSH_HOME || join(homedir(), '.symphonai-app')
       rows = await exportedModelRows(join(local, 'profiles', 'symphonai', 'cordis.patch.yml'), macAnchor())
-    }
-    if (!states.some(state => installation.test(state))) {
-      try { refs = Object.fromEntries(await macCredentials()) }
-      catch { progress('Could not read this Mac’s API keys. Retry in Settings after Ubuntu connects.') }
     }
     const hash = createHash('sha256')
     try { for await (const part of createReadStream(file)) hash.update(part) }
@@ -334,10 +339,7 @@ export async function ensureServer(sshHost: string, progress: Progress = () => {
     archive = '.upload-' + randomUUID() + '.tar.gz'
     await upload(sshHost, file, archive)
   }
-  const output = await sshRead(sshHost, scriptCommand(install, [key, archive, digest]), 'Server install failed.', JSON.stringify({ rows, refs }), 300_000)
-  if (output.split('\n').some(line => line.startsWith('{"error":'))) {
-    progress('Ubuntu API keys could not be copied. Open Settings to check the credential file.')
-  }
+  const output = await sshRead(sshHost, scriptCommand(install, [key, archive, digest]), 'Server install failed.', JSON.stringify({ rows }), 300_000)
   const linger = /^linger:([a-zA-Z0-9_-]+)$/m.exec(output)?.[1]
   if (linger) progress('To keep the server running after logout, run on Ubuntu: sudo loginctl enable-linger ' + linger)
   progress('Starting')

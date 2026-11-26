@@ -848,6 +848,7 @@ export function credentialDocument(anchor: string, text: string) {
       createNode(value: unknown): { comment?: string; commentBefore?: string }
       set(key: string, value: unknown): void
       setIn(path: string[], value: string): void
+      deleteIn(path: string[]): boolean
       toString(options: object): string
     }
   }
@@ -871,7 +872,10 @@ async function ubuntuCredentials() {
   catch { throw new Error(ubuntuCredentialError) }
 }
 
-async function mergeCredentials(incoming: CredentialRefs, allowed: string[]) {
+export const inferenceReference = (name: string) => referenceName.test(name) &&
+  !/(?:^|_)(?:ADMIN|BILLING|MANAGEMENT)(?:_|$)/iu.test(name)
+
+async function mergeCredentials(incoming: CredentialRefs, allowed: string[], synchronize = false) {
   const { withFileLock, writeFileAtomic } = credentialPackages(anchor)('@deepseek-ai/dsh-atomic-write') as {
     withFileLock<T>(file: string, action: () => Promise<T>, options: { waitMs: number }): Promise<T>
     writeFileAtomic(file: string, content: string, options: { mode: number; dirMode: number }): Promise<void>
@@ -880,9 +884,23 @@ async function mergeCredentials(incoming: CredentialRefs, allowed: string[]) {
     const { doc, refs, refsMap } = await ubuntuCredentials()
     let hasRefsMap = refsMap
     const overwrite = new Set(allowed)
-    const result = { added: [] as string[], replaced: [] as string[], skipped: [] as string[] }
+    const result = { added: [] as string[], replaced: [] as string[], skipped: [] as string[], removed: [] as string[] }
+    const managedFile = join(state, 'mac-credential-names.json')
+    if (synchronize) {
+      await mkdir(state, { recursive: true, mode: 0o700 })
+      const previous: unknown = JSON.parse(await optional(managedFile) ?? '[]')
+      if (!Array.isArray(previous) || previous.some(name => typeof name !== 'string' || !inferenceReference(name))) {
+        throw new Error('Invalid managed credential names.')
+      }
+      const managed = new Set<string>([...previous, ...Object.keys(incoming)])
+      if (managed.size !== previous.length) await publish(managedFile, JSON.stringify([...managed].sort()))
+      for (const name of previous) {
+        if (!Object.hasOwn(incoming, name) && doc.deleteIn(['refs', name])) result.removed.push(name)
+      }
+    }
     for (const [name, value] of Object.entries(incoming)) {
       const existing = Object.hasOwn(refs, name)
+      if (synchronize && existing && refs[name] === value) continue
       if (existing && !overwrite.has(name)) {
         result.skipped.push(name)
         continue
@@ -900,9 +918,10 @@ async function mergeCredentials(incoming: CredentialRefs, allowed: string[]) {
       const changed = existing ? result.replaced : result.added
       changed.push(name)
     }
-    if (result.added.length || result.replaced.length) {
+    if (result.added.length || result.replaced.length || result.removed.length) {
       await writeFileAtomic(credentialFile, doc.toString({ lineWidth: 0 }), { mode: 0o600, dirMode: 0o700 })
     }
+    if (synchronize) await publish(managedFile, JSON.stringify(Object.keys(incoming).sort()))
     return result
   }, { waitMs: 10_000 })
 }
@@ -928,6 +947,11 @@ async function credentialCommand(command: string) {
     }
     const input = await readCredentialInput()
     const refs = referenceMap(input.refs ?? {})
+    if (command === '--sync-credentials') {
+      if (Object.keys(refs).some(name => !inferenceReference(name))) throw new Error('Invalid credential transfer.')
+      console.log(JSON.stringify(await mergeCredentials(refs, Object.keys(refs), true)))
+      return
+    }
     if (command === '--import-install-state') {
       if (Array.isArray(input.rows) && input.rows.length) {
         await publish(join(state, '.incoming-model-rows.json'), JSON.stringify(input.rows))
@@ -1066,7 +1090,7 @@ async function leaseMac() {
 const entry = basename(process.argv[1] ?? '')
 if (entry === 'server.mjs' || entry === 'server.js') {
   const command = process.argv[2] ?? ''
-  const credentialCommands = ['--credential-names', '--merge-credentials', '--import-install-state']
+  const credentialCommands = ['--credential-names', '--merge-credentials', '--sync-credentials', '--import-install-state']
   const task = command === '--mobile-relay' ? relayMac()
     : credentialCommands.includes(command) ? credentialCommand(command)
     : process.argv.includes('--run-caddy') ? runCaddy(false)

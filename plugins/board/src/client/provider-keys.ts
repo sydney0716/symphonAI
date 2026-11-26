@@ -124,11 +124,8 @@ export function providerKeys(ctx: Context, settings: SettingsDescribeFace) {
   }
   const write = async (provider: KeyProvider, value?: string) => {
     if (!provider.ref || !provider.credential?.writable) throw new Error('Credential is read-only.')
-    const remoteView = remoteSettings()
-    if (value !== undefined && remoteView && provider.needsProfile && !provider.credential.configured) {
-      throw new Error('Change this on This Mac.')
-    }
-    if (value !== undefined && !remoteView && provider.needsProfile && provider.profile && provider.revision !== undefined) {
+    if (remoteSettings()) throw new Error('Change this on This Mac.')
+    if (value !== undefined && provider.needsProfile && provider.profile && provider.revision !== undefined) {
       const profile = provider.profile
       const response = await remote.settings.mutate(profile.settingsNs, [
         { op: 'set', path: [...profile.settingsPath, 'apiKeyEnv'], value: provider.ref },

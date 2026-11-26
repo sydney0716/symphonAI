@@ -64,5 +64,5 @@ export interface ComputersBridge {
   rename(computerId: string, label: string): Promise<void>
   remove(computerId: string): Promise<void>
   makeDefault(computerId: string): Promise<void>
-  copyProviderKey(computerId: string, provider: string): Promise<'copied' | 'canceled' | 'missing'>
+  providerBilling(): Promise<unknown>
 }

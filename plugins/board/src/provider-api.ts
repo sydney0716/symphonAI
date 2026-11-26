@@ -55,13 +55,14 @@ const anthPage = z.object({
 })
 const openPage = z.object({
   data: z.array(z.object({ start_time: z.number(), results: z.array(z.object({
+    api_key_id: z.string().nullish(),
     amount: z.object({ value: z.number(), currency: z.string().refine(value => value.toUpperCase() === 'USD') }),
   })) })),
   has_more: z.boolean(), next_page: z.string().nullable(), data_refreshed_at: date.nullish(),
 })
 const xaiPage = z.object({ timeSeries: z.array(z.object({
-  dataPoints: z.array(z.object({ timestamp: date, values: z.array(z.number()).min(1) })),
-})).default([]), data_refreshed_at: date.nullish() })
+  group: z.array(z.string()).optional(), dataPoints: z.array(z.object({ timestamp: date, values: z.array(z.number()).min(1) })),
+})).default([]), limitReached: z.boolean().optional(), data_refreshed_at: date.nullish() })
 
 async function paginated<T extends { has_more: boolean; next_page: string | null; data_refreshed_at?: string | null }>(
   fetcher: typeof fetch, url: URL, schema: z.ZodType<T>, init: RequestInit, pointsOf: (page: T) => CostPoint[],
@@ -80,7 +81,7 @@ async function paginated<T extends { has_more: boolean; next_page: string | null
   }
 }
 
-async function dailyCosts(fetcher: typeof fetch, id: 'anthropic' | 'openai', key: string, month: number, entry: number | undefined, now: number, signal: AbortSignal): Promise<Costs> {
+async function dailyCosts(fetcher: typeof fetch, id: 'anthropic' | 'openai', key: string, month: number, entry: number | undefined, now: number, signal: AbortSignal, keyId?: string): Promise<Costs> {
   // Both cost reports return UTC-day buckets. Omit the day that straddles a manual balance entry.
   const since = entry === undefined ? undefined : Math.ceil(entry / day) * day
   const start = Math.min(month, since ?? month)
@@ -95,8 +96,13 @@ async function dailyCosts(fetcher: typeof fetch, id: 'anthropic' | 'openai', key
   } else {
     const url = new URL('https://api.openai.com/v1/organization/costs')
     url.search = new URLSearchParams({ start_time: String(start / 1000), end_time: String(Math.floor(now / 1000)), bucket_width: '1d', limit: '31' }).toString()
-    value = await paginated(fetcher, url, openPage, { signal, headers: bearer(key) },
-      page => page.data.flatMap(bucket => bucket.results.map(result => ({ at: bucket.start_time * 1000, amount: result.amount.value }))))
+    if (keyId) {
+      url.searchParams.append('api_key_ids[]', keyId)
+      url.searchParams.append('group_by[]', 'api_key_id')
+    }
+    value = await paginated(fetcher, url, openPage, { signal, headers: bearer(key) }, page =>
+      page.data.flatMap(bucket => bucket.results.filter(result => !keyId || result.api_key_id === keyId)
+        .map(result => ({ at: bucket.start_time * 1000, amount: result.amount.value }))))
   }
   return {
     month: sum(value.points, month), sinceEntry: since === undefined ? undefined : sum(value.points, since),
@@ -107,9 +113,9 @@ async function dailyCosts(fetcher: typeof fetch, id: 'anthropic' | 'openai', key
 
 export async function readCosts(
   fetcher: typeof fetch, id: 'anthropic' | 'openai' | 'xai', key: string, team: string | undefined,
-  month: number, entry: number | undefined, now: number, signal: AbortSignal,
+  month: number, entry: number | undefined, now: number, signal: AbortSignal, keyId?: string,
 ): Promise<Costs> {
-  if (id !== 'xai') return dailyCosts(fetcher, id, key, month, entry, now, signal)
+  if (id !== 'xai') return dailyCosts(fetcher, id, key, month, entry, now, signal, keyId)
   if (!team) throw new Error('Missing team')
   const url = new URL(`https://management-api.x.ai/v1/billing/teams/${encodeURIComponent(team)}/usage`)
   const time = (at: number) => iso(at).slice(0, 19).replace('T', ' ')
@@ -119,8 +125,10 @@ export async function readCosts(
       ...bearer(key), 'Content-Type': 'application/json',
     }, body: JSON.stringify({ analyticsRequest: {
       timeRange: { startTime: time(start), endTime: time(now), timezone: 'Etc/UTC' },
+      ...(keyId ? { filters: ['api_key_id:' + keyId], groupBy: ['api_key_id'] } : {}),
       timeUnit: 'TIME_UNIT_DAY', values: [{ name: 'usd', aggregation: 'AGGREGATION_SUM' }],
     } }) })
+    if (page.limitReached || keyId && page.timeSeries.some(series => series.group?.[0] !== keyId)) throw new Error('Unexpected billing series')
     return {
       amount: page.timeSeries.reduce((total, series) => total + series.dataPoints.reduce((value, point) => value + point.values[0], 0), 0),
       refreshedAt: page.data_refreshed_at ?? undefined,
@@ -128,4 +136,85 @@ export async function readCosts(
   }
   const [monthly, manual] = await Promise.all([read(month), entry === undefined ? undefined : read(entry)])
   return { month: monthly.amount, sinceEntry: manual?.amount, refreshedAt: monthly.refreshedAt }
+}
+
+type BilledProvider = 'anthropic' | 'openai' | 'xai'
+const identity = z.object({ id: z.string().min(1), name: z.string().optional() })
+const anthKey = identity.extend({ partial_key_hint: z.string() })
+const openKey = identity.extend({ redacted_value: z.string() })
+const xaiKey = z.object({ apiKeyId: z.string().min(1), name: z.string().optional(), redactedApiKey: z.string() })
+const listPage = <T>(item: z.ZodType<T>) => z.object({
+  data: z.array(item), has_more: z.boolean(), last_id: z.string().nullish(),
+})
+
+async function listKeys<T>(fetcher: typeof fetch, url: URL, item: z.ZodType<T>, init: RequestInit, cursor = 'after') {
+  const seen = new Set<string>()
+  const rows: T[] = []
+  for (;;) {
+    const page = await request(fetcher, url, listPage(item), init)
+    rows.push(...page.data)
+    if (!page.has_more) return rows
+    if (!page.last_id || seen.has(page.last_id)) throw new Error('Incomplete API key list')
+    seen.add(page.last_id)
+    url.searchParams.set(cursor, page.last_id)
+  }
+}
+
+const anthHeaders = (key: string) => ({ 'x-api-key': key, 'anthropic-version': '2026-10-21' })
+
+export async function readKeyHints(fetcher: typeof fetch, id: BilledProvider, key: string, team: string | undefined, signal: AbortSignal) {
+  if (id === 'anthropic') {
+    const rows = await listKeys(fetcher, new URL('https://api.anthropic.com/v1/organizations/api_keys'), anthKey,
+      { signal, headers: anthHeaders(key) }, 'after_id')
+    return rows.map(row => ({ id: row.id, name: row.name, hint: row.partial_key_hint }))
+  }
+  const init = { signal, headers: bearer(key) }
+  if (id === 'openai') {
+    const root = 'https://api.openai.com/v1/organization/projects'
+    const projects = await listKeys(fetcher, new URL(root), identity, init)
+    const rows = []
+    for (const project of projects) {
+      const keys = await listKeys(fetcher, new URL(root + '/' + encodeURIComponent(project.id) + '/api_keys'), openKey, init)
+      rows.push(...keys)
+    }
+    return rows.map(row => ({ id: row.id, name: row.name, hint: row.redacted_value }))
+  }
+  if (!team) throw new Error('Missing team')
+  const url = new URL('https://management-api.x.ai/auth/teams/' + encodeURIComponent(team) + '/api-keys')
+  const schema = z.object({ apiKeys: z.array(xaiKey).default([]), paginationToken: z.string().nullish() })
+  const rows: z.infer<typeof xaiKey>[] = []
+  const cursors = new Set<string>()
+  for (;;) {
+    const page = await request(fetcher, url, schema, init)
+    rows.push(...page.apiKeys)
+    if (!page.paginationToken) break
+    if (cursors.has(page.paginationToken)) throw new Error('Incomplete API key list')
+    cursors.add(page.paginationToken)
+    url.searchParams.set('paginationToken', page.paginationToken)
+  }
+  return rows.map(row => ({ id: row.apiKeyId, name: row.name, hint: row.redactedApiKey }))
+}
+
+export function matchesKeyHint(key: string, hint: string) {
+  const parts = hint.split(/\.{2,}|…|\*{2,}/u)
+  return parts.length === 2 && !!parts[0] && !!parts[1] &&
+    key.length > parts[0].length + parts[1].length && key.startsWith(parts[0]) && key.endsWith(parts[1])
+}
+
+export async function readKeySpend(fetcher: typeof fetch, id: BilledProvider, key: string, team: string | undefined,
+  keyId: string, month: number, now: number, signal: AbortSignal) {
+  if (id !== 'anthropic') return readCosts(fetcher, id, key, team, month, undefined, now, signal, keyId)
+  const url = new URL('https://api.anthropic.com/v1/organizations/analytics/cost')
+  url.search = new URLSearchParams({
+    starting_at: iso(month), ending_at: iso(now), 'api_key_ids[]': keyId, 'group_by[]': 'api_key_id',
+  }).toString()
+  const schema = z.object({
+    data: z.array(z.object({ group: z.object({ api_key_id: z.string().nullable() }),
+      cost: z.object({ amount: numeric, currency: z.literal('USD') }) })),
+    has_more: z.boolean(), next_page: z.string().nullable(), data_refreshed_at: date.nullish(),
+  })
+  const { points, refreshedAt } = await paginated(fetcher, url, schema, { signal, headers: {
+    ...anthHeaders(key), 'anthropic-beta': 'analytics-usage-cost-2026-08-24',
+  } }, page => page.data.filter(row => row.group.api_key_id === keyId).map(row => ({ at: month, amount: row.cost.amount / 100 })))
+  return { month: sum(points, month), refreshedAt }
 }

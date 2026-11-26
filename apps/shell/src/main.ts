@@ -12,17 +12,13 @@ import { Harness } from './harness.js'
 import { HomeMigrationError } from './home-data.js'
 import { localComputer, readComputers, saveComputers, sshAliases, type Computers } from './computers.js'
 import { freeLocalPort, RemoteConnection, type Computer } from './remote-connection.js'
-import { copyCredentials, planCredentialCopy, RemoteError, sshArguments } from './remote-install.js'
+import { copyCredentials, macCredentialSnapshot, planCredentialCopy, RemoteError, syncCredentials, sshArguments } from './remote-install.js'
 
 app.setName('SymphonAI')
 const actionScheme = 'symphonai-computer:'
-const providerKeys = new Map<string, readonly string[]>([
-  ['deepseek', ['DEEPSEEK_API_KEY']],
-  ['moonshot', ['MOONSHOT_API_KEY', 'KIMI_API_KEY', 'MOONSHOT_CN_API_KEY']],
-  ['anthropic', ['ANTHROPIC_API_KEY']],
-  ['openai', ['OPENAI_API_KEY']],
-  ['xai', ['XAI_API_KEY']],
-])
+const billedProviders = [
+  'deepseek', 'moonshot', 'anthropic', 'openai', 'xai',
+]
 const html = (text: string) => text.replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]!)
 const page = (content: string) => 'data:text/html;charset=utf-8,' + encodeURIComponent(`<!doctype html>
 <meta charset="utf-8"><meta name="color-scheme" content="light dark">
@@ -91,6 +87,9 @@ type Machine = {
   conversationIds?: ReadonlySet<string>
   socketError?: string
   settingsError?: string
+  credentialAttempt?: string
+  credentialError?: string
+  credentialReplacement?: string
   sharedSettings?: string
   command?: string
   generation: number
@@ -154,7 +153,7 @@ async function run() {
         ungrouped: machine.catalog.ungrouped.filter(visible),
       }
       return { ...machine.computer, state: machine.state, catalog,
-        error: machine.socketError, settingsError: machine.settingsError, canCopy: !!machine.command, collapsed: computers.collapsed?.[machine.computer.id] === true }
+        error: machine.socketError, settingsError: [machine.settingsError, machine.credentialError, machine.credentialReplacement].filter(Boolean).join(' · ') || undefined, canCopy: !!machine.command, collapsed: computers.collapsed?.[machine.computer.id] === true }
     }) }
   }
 
@@ -269,7 +268,7 @@ async function run() {
       const data = await response.json() as NonNullable<ComputerEstimate['estimate']>
       if (!Number.isSafeInteger(data.month) || typeof data.partial !== 'boolean' || !data.amounts) return result
       const amounts: Record<string, number | null> = {}
-      for (const id of providerKeys.keys()) {
+      for (const id of billedProviders) {
         const amount = data.amounts[id]
         if (amount !== null && !(typeof amount === 'number' && Number.isFinite(amount))) return result
         amounts[id] = amount
@@ -334,11 +333,47 @@ async function run() {
     finally { syncing = false }
   }
 
+  let syncingCredentials = false
+  async function syncApiKeys() {
+    if (syncingCredentials || quitting || localMachine.state !== 'connected' || !localMachine.origin || !localMachine.cookie) return
+    const peers = [...machines.values()].filter(peer => peer.remote && peer.state === 'connected')
+    if (!peers.length) return
+    syncingCredentials = true
+    try {
+      const response = await fetch(localMachine.origin + '/symphonai/inference-references', {
+        headers: { Cookie: localMachine.cookie }, redirect: 'error', signal: AbortSignal.timeout(5000),
+      })
+      if (!response.ok) throw new Error('This Mac’s provider key names are unavailable.')
+      const snapshot = await macCredentialSnapshot(await response.json())
+      const revision = createHash('sha256').update(snapshot).digest('hex')
+      await Promise.all(peers.map(async peer => {
+        if (peer.state !== 'connected' || peer.credentialAttempt === revision) return
+        const generation = peer.generation
+        peer.credentialAttempt = revision
+        try {
+          const replaced = await syncCredentials(peer.computer.id, snapshot)
+          if (peer.generation !== generation || peer.state !== 'connected') return
+          peer.credentialError = undefined
+          if (replaced.length) peer.credentialReplacement = 'Replaced with the Mac’s API keys: ' + replaced.join(', ')
+        } catch (error) {
+          if (peer.generation !== generation || peer.state !== 'connected') return
+          peer.credentialError = error instanceof Error ? error.message : 'Could not sync API keys to Ubuntu.'
+        }
+        publish()
+      }))
+    } catch (error) {
+      for (const peer of peers) peer.credentialError = error instanceof Error ? error.message : 'Could not read this Mac’s API keys.'
+      publish()
+    } finally { syncingCredentials = false }
+  }
+
   function linked(machine: Machine, url: URL, cookie: string) {
     const view = configureView(machine, url.origin)
     machine.state = 'connected'
     machine.cookie = cookie
     machine.sharedSettings = undefined
+    machine.credentialAttempt = undefined
+    machine.credentialReplacement = undefined
     machine.command = undefined
     machine.socketError = undefined
     machine.retries = 0
@@ -350,6 +385,7 @@ async function run() {
     publish()
     void fetchCatalog(machine)
     void syncSettings()
+    void syncApiKeys()
   }
 
   function retry(machine: Machine, install: boolean, immediate = false) {
@@ -528,6 +564,14 @@ async function run() {
       })
       return
     }
+    if (action === 'provider-billing') {
+      if (!localMachine.origin || !localMachine.cookie) throw new Error('Mac billing is unavailable.')
+      const response = await fetch(localMachine.origin + '/symphonai/providers', {
+        headers: { Cookie: localMachine.cookie }, redirect: 'error', signal: AbortSignal.timeout(60_000),
+      })
+      if (!response.ok) throw new Error('Mac billing is unavailable.')
+      return response.json()
+    }
     if (action === 'provider-estimates') {
       const current = selection
       const reports = await Promise.all([...machines.values()].map(fetchProviderEstimate))
@@ -536,29 +580,6 @@ async function run() {
     if (action === 'add') { await addComputer(); return }
     const machine = typeof id === 'string' ? machines.get(id) : undefined
     if (!machine) throw new Error('Computer is unavailable.')
-    if (action === 'provider-copy') {
-      const names = typeof value === 'string' ? providerKeys.get(value) : undefined
-      if (!names || !machine.computer.remote || machine.state !== 'connected') throw new Error('Computer is unavailable.')
-      const current = selection
-      const plan = await planCredentialCopy(machine.computer.id, names)
-      if (!plan.added.length && !plan.replace.length) return 'missing'
-      if (selection !== current) throw new Error('The selected computer changed.')
-      const detail = [
-        plan.added.length ? `Add: ${plan.added.join(', ')}` : '',
-        plan.replace.length ? `Replace: ${plan.replace.join(', ')}` : '',
-      ].filter(Boolean).join('\n')
-      const buttons = plan.replace.length ? ['Cancel', 'Copy and replace'] : ['Cancel', 'Copy']
-      if (plan.added.length && plan.replace.length) buttons.push('Copy new only')
-      const answer = await dialog.showMessageBox(window, {
-        type: 'question', message: `Copy API key to ${machine.computer.label}?`, detail, buttons, defaultId: 0, cancelId: 0,
-      })
-      if (answer.response !== 1 && !(answer.response === 2 && buttons.length === 3)) return 'canceled'
-      if (selection !== current || machine.state !== 'connected' || !machines.has(machine.computer.id)) {
-        throw new Error('The connected computer changed.')
-      }
-      const copied = await copyCredentials(machine.computer.id, plan, answer.response === 1 && plan.replace.length > 0)
-      return copied.added.length || copied.replaced.length ? 'copied' : 'missing'
-    }
     if (action === 'open') {
       if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{1,200}$/.test(value)) throw new Error('Invalid conversation.')
       open(machine, { type: 'open', sessionId: value })
@@ -668,7 +689,7 @@ async function run() {
     })
   })
 
-  const sharedSettingsTimer = setInterval(() => { void syncSettings() }, 2000)
+  const sharedSettingsTimer = setInterval(() => { void syncSettings(); void syncApiKeys() }, 2000)
   window.on('focus', () => { void poll() })
   window.on('blur', () => { clearTimeout(pollTimer) })
   void poll()

@@ -22,14 +22,14 @@ export type ProviderEstimates = { month: number; amounts: Record<Provider, numbe
 export type Money = { amount: number; currency: 'USD' | 'CNY' }
 export interface ProviderRow {
   id: Provider
-  copyable: boolean
   billingKey: boolean
   manualBalance?: boolean
   team?: string
   balance?: Money & { source: 'provider' | 'entry'; at: number }
   spent?: Money & { source: 'billed' | 'balance'; since?: number }
   refreshedAt?: string
-  estimate: number | null
+  keyId?: string
+  keyChoices?: { id: string; name: string }[]
   note?: string
   error?: string
 }

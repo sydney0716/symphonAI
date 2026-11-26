@@ -93,7 +93,7 @@ export function apply(ctx: Context, config: Config): void {
   })
   registerSharedSettings(ctx)
   registerMobile(ctx)
-  ctx.inject(['webServer', 'connection', 'credentials'], scope => {
+  ctx.inject(['webServer', 'connection', 'credentials', 'settings'], scope => {
     const billing = createBilling(scope, () => ({
       apiKeyId: config.billing.get().apiKeyId,
       overrides: config.prices.get().overrides,

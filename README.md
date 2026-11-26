@@ -471,7 +471,7 @@ change them or run **Check now**.
   verifies phone certificates. The relay forwards encrypted traffic, and
   all relayed pairing attempts share one per-address limit.
 
-The current Mac QR generator and Android app accept DuckDNS addresses.
+The Mac QR generator and Android app accept DuckDNS and Cloudflare addresses.
 Choose **+**, enter a phone name, then tap **Scan pairing code** in the Android
 app or scan the QR with your phone’s camera. Confirm the address on the
 phone. The code works from anywhere the address is reachable and
@@ -537,5 +537,5 @@ available in the Mac app.
 
 Open **Preview** from the Ubuntu computer menu or an Ubuntu conversation’s
 top bar. The app uses the device certificate for published Ubuntu preview
-hosts under the configured DuckDNS name. Preview pages open inside the app.
+hosts under the configured DuckDNS or Cloudflare name. Preview pages open inside the app.
 Element picking remains in the Mac app.
