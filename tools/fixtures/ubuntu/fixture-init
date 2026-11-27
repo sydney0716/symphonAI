@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+install -d -m 0700 -o fixture -g fixture /home/fixture/.ssh
+install -m 0600 -o fixture -g fixture /run/fixture-authorized.pub /home/fixture/.ssh/authorized_keys
+mkdir -p /run/sshd
+printf '%s\n' 'PasswordAuthentication no' 'KbdInteractiveAuthentication no' 'PermitRootLogin no' > /etc/ssh/sshd_config.d/fixture.conf
+ssh-keygen -A
+exec /sbin/init
