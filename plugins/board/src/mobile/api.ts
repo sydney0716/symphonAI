@@ -1,8 +1,9 @@
-import { timingSafeEqual } from 'node:crypto'
+import { randomUUID, timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { createRequire } from 'node:module'
 import { realpathSync } from 'node:fs'
-import { isAbsolute } from 'node:path'
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { dirname, isAbsolute } from 'node:path'
 import { isIP } from 'node:net'
 import type { Duplex } from 'node:stream'
 
@@ -31,6 +32,7 @@ export type MobileConfig = {
   device?(fingerprint: string): Promise<string | undefined>
   mac?(): Relay | undefined
   enrolled?(): Promise<boolean>
+  registryFile?: string
 }
 
 type Relay = { port: number; secret: string }
@@ -77,6 +79,23 @@ const matches = (supplied: unknown, expected: string) => typeof supplied === 'st
   Buffer.byteLength(supplied) === Buffer.byteLength(expected) && timingSafeEqual(Buffer.from(supplied), Buffer.from(expected))
 const number = (value: string | null) => value !== null && /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : undefined
 
+type CachedConversation = { id: string; title: string; updatedAt: number; waiting: boolean }
+type CachedWorkspace = { id: string; title: string; conversations: CachedConversation[] }
+function registryRows(value: unknown): CachedWorkspace[] {
+  const root = value as { workspaces?: CachedWorkspace[] } | undefined
+  if (!Array.isArray(root?.workspaces)) throw new Error('Invalid session registry.')
+  return root.workspaces.map(workspace => {
+    if (!workspace || typeof workspace.id !== 'string' || !validId.test(workspace.id) ||
+        typeof workspace.title !== 'string' || !Array.isArray(workspace.conversations)) throw new Error('Invalid workspace.')
+    const conversations = workspace.conversations.map(row => {
+      if (!row || typeof row.id !== 'string' || !validId.test(row.id) || typeof row.title !== 'string' ||
+          !Number.isFinite(row.updatedAt) || typeof row.waiting !== 'boolean') throw new Error('Invalid session.')
+      return { id: row.id, title: row.title, updatedAt: row.updatedAt, waiting: row.waiting }
+    })
+    return { id: workspace.id, title: workspace.title, conversations }
+  })
+}
+
 function json(response: ServerResponse, status: number, value: unknown) {
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' })
   response.end(JSON.stringify(value))
@@ -122,6 +141,12 @@ export function startMobile(config: MobileConfig, data: MobileData) {
   const sends = new Map<string, number[]>()
   const known = new Map<string, number>()
   let macOnline = false
+  const cacheFile = config.computer === 'ubuntu' ? config.registryFile : undefined
+  let registry: CachedWorkspace[] = []
+  const cached = cacheFile ? readFile(cacheFile, 'utf8').then(value => { registry = registryRows(JSON.parse(value)) }).catch(() => {}) : Promise.resolve()
+  let refreshingRegistry = false
+  let registryDirty = true
+  let cachedRelay: Relay | undefined
   const device = async (request: IncomingMessage) => {
     if (!matches(request.headers['x-symphonai-proxy'], config.secret)) return undefined
     if (config.computer === 'mac') return 'relay'
@@ -141,17 +166,42 @@ export function startMobile(config: MobileConfig, data: MobileData) {
   const unsubscribe = data.subscribe(emit)
   const forward = async (url: URL, method = 'GET', body?: Record<string, unknown>, signal?: AbortSignal) => {
     const relay = currentRelay()
-    if (!relay || !Number.isInteger(relay.port) || relay.port < 1 || relay.port > 65535) throw new MobileError(503, 'Mac is offline.')
+    if (!relay || !Number.isInteger(relay.port) || relay.port < 1 || relay.port > 65535) throw new MobileError(503, 'This Mac is offline')
     try {
+      const timeout = AbortSignal.timeout(url.pathname === '/v1/computers/mac/registry' ? 15_000 : 4000)
       return await fetch(`http://127.0.0.1:${relay.port}${url.pathname}${url.search}`, {
         method, redirect: 'error', headers: { 'X-SymphonAI-Proxy': relay.secret, 'Content-Type': 'application/json' },
-        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(4000)]) : AbortSignal.timeout(4000),
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
         body: body === undefined ? undefined : JSON.stringify(body),
       })
-    } catch { throw new MobileError(503, 'Mac is offline.') }
+    } catch { throw new MobileError(503, 'This Mac is offline') }
+  }
+  function syncRegistry() {
+    const relay = currentRelay()
+    if (!cacheFile || !relay || refreshingRegistry || (!registryDirty && relay === cachedRelay)) return
+    refreshingRegistry = true
+    registryDirty = false
+    void (async () => {
+      await cached
+      const response = await forward(new URL('http://localhost/v1/computers/mac/registry'))
+      if (!response.ok) throw new Error()
+      const next = registryRows(await response.json())
+      if (relay !== currentRelay()) return
+      if (JSON.stringify(next) !== JSON.stringify(registry)) {
+        await mkdir(dirname(cacheFile), { recursive: true, mode: 0o700 })
+        const staging = cacheFile + '.' + randomUUID()
+        try {
+          await writeFile(staging, JSON.stringify({ workspaces: next }), { mode: 0o600, flag: 'wx' })
+          await rename(staging, cacheFile)
+        } finally { await rm(staging, { force: true }) }
+        registry = next
+      }
+      cachedRelay = relay
+    })().catch(() => { registryDirty = true }).finally(() => { refreshingRegistry = false })
   }
   function syncRelay() {
     if (config.computer !== 'ubuntu' || refreshing) return
+    syncRegistry()
     refreshing = true
     void (async () => {
       const relay = currentRelay()
@@ -187,6 +237,10 @@ export function startMobile(config: MobileConfig, data: MobileData) {
           if (event.type === 'resync') emit({ type: 'computer.changed', computer: 'mac' })
           else if (['conversation.changed', 'list.changed', 'decision.changed', 'agents.changed'].includes(event.type)) {
             emit({ type: event.type, computer: 'mac', session: typeof event.session === 'string' ? event.session : undefined })
+          }
+          if (['resync', 'conversation.changed', 'list.changed', 'decision.changed'].includes(event.type)) {
+            registryDirty = true
+            syncRegistry()
           }
           relaySequence = seq
         } catch { /* Discard malformed relay frames. */ }
@@ -284,8 +338,25 @@ export function startMobile(config: MobileConfig, data: MobileData) {
       }
       if (route[1] === config.computer) return json(response, 200, await data.request({ method, path, query: url.searchParams, body, signal: abort.signal }))
       if (route[1] !== 'mac' || config.computer !== 'ubuntu') throw new MobileError(404, 'Computer not found.')
-      const result = await forward(url, method, body, abort.signal)
-      return json(response, result.status, await result.json())
+      try {
+        const result = await forward(url, method, body, abort.signal)
+        if (result.status === 503 && !currentRelay()) throw new MobileError(503, 'This Mac is offline')
+        return json(response, result.status, await result.json())
+      } catch (error) {
+        if (!(error instanceof MobileError) || error.status !== 503 || method !== 'GET') throw error
+        await cached
+        if (path[0] === 'workspaces' && path.length === 1) {
+          return json(response, 200, { workspaces: registry.map(({ id, title }) => ({ id, title, available: false })) })
+        }
+        if (path[0] === 'workspaces' && path[2] === 'conversations' && path.length === 3) {
+          const workspace = registry.find(row => row.id === path[1])
+          return json(response, 200, { conversations: (workspace?.conversations ?? []).map(row => ({
+            ...row, running: false, available: false,
+          })) })
+        }
+        if (path[0] === 'decisions' && path.length === 1) return json(response, 200, { decisions: [] })
+        throw error
+      }
     })().catch(error => {
       if (!response.headersSent && !response.destroyed) json(response, error instanceof MobileError ? error.status : 503,
         { error: error instanceof MobileError ? error.message : 'Request unavailable.' })

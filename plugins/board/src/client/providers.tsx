@@ -1,4 +1,4 @@
-import { macSettingsHint, remoteSettings } from './shared-settings.js'
+import { hubSettings, useHubSettings } from './hub-settings.js'
 import { Button, Input, Modal, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import { useEffect, useRef, useState } from 'react'
 import { billingRef, providerIds, providers, type Money, type Provider, type ProviderRow } from '../providers.js'
@@ -19,9 +19,9 @@ function apiKeys(row: TableRow): KeyProvider[] {
   return [...unique.values()]
 }
 
-const addableRoute = (row: TableRow) => row.routes.find(route => route.ref && route.credential?.writable && !remoteSettings())
+const addableRoute = (row: TableRow) => row.routes.find(route => route.ref && route.credential?.writable)
 const labels: Record<Change, string> = { balance: 'Edit balance', 'set-key': 'Edit billing key', 'api-key': 'Edit API key' }
-const url = () => new URL('symphonai/providers', document.baseURI)
+const url = '/symphonai/providers'
 const money = (value: Money) => new Intl.NumberFormat(undefined, {
   style: 'currency', currency: value.currency, maximumFractionDigits: 4,
 }).format(value.amount)
@@ -34,6 +34,7 @@ function Amount({ text, detail }: { text: string; detail?: string }) {
 }
 
 export function ProvidersSettings({ keys }: { keys: ProviderKeys }) {
+  const hub = useHubSettings()
   const [directory, setDirectory] = useState<KeyProvider[]>()
   const [keyError, setKeyError] = useState(false)
   const [showPrices, setShowPrices] = useState(false)
@@ -51,18 +52,8 @@ export function ProvidersSettings({ keys }: { keys: ProviderKeys }) {
     void loadKeys()
     const stop = keys.subscribe(() => { void loadKeys() })
     return () => { keyRevision.current++; stop?.() }
-  }, [keys])
-  const bridge = computerBridge()
-  const remote = remoteSettings()
-  const fetchRows = async (signal?: AbortSignal): Promise<ProviderRow[]> => {
-    if (remote) {
-      if (!bridge?.providerBilling) throw new Error('Mac billing is unavailable.')
-      return await bridge.providerBilling() as ProviderRow[]
-    }
-    const response = await fetch(url(), { cache: 'no-store', signal })
-    if (!response.ok) throw new Error()
-    return await response.json() as ProviderRow[]
-  }
+  }, [keys, hub.id, hub.unavailable])
+  const fetchRows = (signal?: AbortSignal) => hubSettings<ProviderRow[]>(url, undefined, signal)
   const [rows, setRows] = useState<ProviderRow[]>()
   const [error, setError] = useState('')
   const [rowMessage, setRowMessage] = useState<{ id: string; text: string }>()
@@ -86,7 +77,7 @@ export function ProvidersSettings({ keys }: { keys: ProviderKeys }) {
     void load()
     const interval = setInterval(() => { void load() }, 15 * 60000)
     return () => { clearInterval(interval); controller.abort() }
-  }, [])
+  }, [hub.id, hub.unavailable])
 
   const editApiKey = (row: TableRow, authentication: KeyProvider) => {
     setRowMessage(undefined)
@@ -100,10 +91,7 @@ export function ProvidersSettings({ keys }: { keys: ProviderKeys }) {
     setBusy(true)
     setRowMessage(undefined)
     try {
-      const response = await fetch(url(), { method: 'POST', cache: 'no-store',
-        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: row.billingId, action, ...values }) })
-      if (!response.ok) throw new Error()
-      const next = await response.json() as ProviderRow[]
+      const next = await hubSettings<ProviderRow[]>(url, { id: row.billingId, action, ...values })
       setRows(next)
       const updated = next.find(item => item.id === row.billingId)
       setEditor(action === 'set-key' && updated?.keyChoices?.length
@@ -124,10 +112,8 @@ export function ProvidersSettings({ keys }: { keys: ProviderKeys }) {
       setEditor(undefined)
       void loadKeys()
       const attempt = ++revision.current
-      const next = row.billingId ? await fetch(url(), { method: 'POST', cache: 'no-store',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: row.billingId, action: 'api-key-changed' }),
-      }).then(async response => response.ok ? await response.json() as ProviderRow[] : fetchRows()) : await fetchRows()
+      const next = !computerBridge() && row.billingId
+        ? await hubSettings<ProviderRow[]>(url, { id: row.billingId, action: 'api-key-changed' }) : await fetchRows()
       if (revision.current === attempt) setRows(next)
     } catch { setRowMessage({ id: row.id, text: 'Could not change the API key.' }) }
     finally { setBusy(false) }
@@ -157,16 +143,16 @@ export function ProvidersSettings({ keys }: { keys: ProviderKeys }) {
     const preferred = row.id === 'deepseek' ? 'deepseek-official' : row.id === 'moonshot' ? 'moonshotai' : row.id
     row.routes.sort((a, b) => Number(b.id === preferred) - Number(a.id === preferred) || a.id.localeCompare(b.id))
   }
-  const keyed = (row: TableRow) => row.billingKey || apiKeys(row).length > 0 || remote && !!(row.balance || row.spent)
+  const keyed = (row: TableRow) => row.billingKey || apiKeys(row).length > 0 || !!(row.balance || row.spent)
   const query = search.trim().toLocaleLowerCase()
   const choices = table.filter(row => !keyed(row) && row.name.toLocaleLowerCase().includes(query))
-  const warning = [keyError && 'Provider directory unavailable.', error].filter(Boolean).join(' · ')
+  const warning = [hub.unavailable && 'Home is offline', keyError && 'Provider directory unavailable.', error].filter(Boolean).join(' · ')
 
   return <section aria-labelledby="symphonai-providers">
     <header className="settings-heading"><h2 id="symphonai-providers">Providers<InlineWarning message={warning}/></h2>
       <div className="settings-provider-actions">
         <Button size="sm" variant="outline" onClick={() => setShowPrices(true)}>Prices</Button>
-        <Button size="sm" variant="outline" aria-label="Add provider" disabled={remote || busy || !directory || (!rows && !error)} title={remote ? macSettingsHint : "Add provider"}
+        <Button size="sm" variant="outline" aria-label="Add provider" disabled={hub.unavailable || busy || !directory || (!rows && !error)} title={hub.unavailable ? 'Home is offline' : 'Add provider'}
           onClick={() => { setSearch(''); setShowPicker(true) }}>+</Button>
       </div>
     </header>
@@ -184,7 +170,7 @@ export function ProvidersSettings({ keys }: { keys: ProviderKeys }) {
           const configured = apiKeys(row)
           const addable = addableRoute(row)
           const editable = configured.find(route => route.credential?.writable) ?? addable
-          const actions = !remote && (editable || row.billingId)
+          const actions = !hub.unavailable && (editable || row.billingId)
           const balanceSource = row.balance?.source === 'provider' ? `From ${row.name}`
             : row.balance ? `Your entry · ${date(row.balance.at)}` : ''
           const spendSource = row.spent?.source === 'billed'
@@ -204,14 +190,14 @@ export function ProvidersSettings({ keys }: { keys: ProviderKeys }) {
               : row.id === 'google' ? <a href="https://aistudio.google.com/" target="_blank" rel="noreferrer">AI Studio ↗</a> : '—'}</td>
             <td><Amount text={row.spent ? money(row.spent) : '—'} detail={spendSource}/></td>
             <td className="settings-action-cell">{actions && <SettingsActions label={`Actions for ${name}`}>
-              {row.manualBalance && <SettingsMenuItem disabled={busy} onClick={() => {
+              {row.manualBalance && <SettingsMenuItem disabled={busy || hub.unavailable} onClick={() => {
                 setCurrency(row.balance?.currency ?? 'USD'); setRowMessage(undefined); setEditor({ row, action: 'balance' })
               }}>Edit balance</SettingsMenuItem>}
-              {editable && <SettingsMenuItem disabled={busy} onClick={() => editApiKey(row, editable)}>Edit API key</SettingsMenuItem>}
-              {key && <SettingsMenuItem disabled={busy} onClick={() => {
+              {editable && <SettingsMenuItem disabled={busy || hub.unavailable} onClick={() => editApiKey(row, editable)}>Edit API key</SettingsMenuItem>}
+              {key && <SettingsMenuItem disabled={busy || hub.unavailable} onClick={() => {
                 setRowMessage(undefined); setEditor({ row, action: 'set-key' })
               }}>Edit billing key</SettingsMenuItem>}
-              {row.billingId && <SettingsMenuItem disabled={busy} onClick={() => { void operate(row, 'refresh') }}>Refresh</SettingsMenuItem>}
+              {row.billingId && <SettingsMenuItem disabled={busy || hub.unavailable} onClick={() => { void operate(row, 'refresh') }}>Refresh</SettingsMenuItem>}
             </SettingsActions>}</td>
           </tr>
         })}
@@ -223,7 +209,7 @@ export function ProvidersSettings({ keys }: { keys: ProviderKeys }) {
           onChange={event => setSearch(event.target.value)}/>
         {choices.length ? <ul>{choices.map(row => {
           const route = addableRoute(row)
-          return <li key={row.id}><Button size="sm" disabled={!route} title={route ? undefined : remoteSettings() ? macSettingsHint : 'API key setup is unavailable for this provider'}
+          return <li key={row.id}><Button size="sm" disabled={!route} title={route ? undefined : 'API key setup is unavailable for this provider'}
             onClick={() => { if (route) editApiKey(row, route) }}>{row.name}</Button></li>
         })}</ul> : <p role="status">No matching providers.</p>}
       </div>
@@ -276,7 +262,7 @@ export function ProvidersSettings({ keys }: { keys: ProviderKeys }) {
         </>}
         <div className="settings-form-actions">
           {(editor.action === 'api-key' && editor.authentication?.credential?.source === 'file' || editor.action === 'set-key' && editor.row.billingKey) &&
-            <Button size="sm" disabled={busy} style={{ marginInlineEnd: 'auto' }} onClick={() => {
+            <Button size="sm" disabled={busy || hub.unavailable} style={{ marginInlineEnd: 'auto' }} onClick={() => {
               const api = editor.action === 'api-key'
               setConfirmation({ title: `Remove the ${editor.row.name} ${api ? 'API' : 'billing'} key?`, remove: () => {
                 if (api && editor.authentication) void changeApiKey(editor.row, editor.authentication)
@@ -285,7 +271,7 @@ export function ProvidersSettings({ keys }: { keys: ProviderKeys }) {
             }}>Remove key</Button>}
           <InlineWarning message={rowMessage?.id === editor.row.id ? rowMessage.text : undefined}/>
           <Button size="sm" disabled={busy} onClick={() => setEditor(undefined)}>Cancel</Button>
-          <Button size="sm" variant="primary" type="submit" disabled={busy}>Save</Button>
+          <Button size="sm" variant="primary" type="submit" disabled={busy || hub.unavailable}>Save</Button>
         </div>
       </form>
     </Modal>}

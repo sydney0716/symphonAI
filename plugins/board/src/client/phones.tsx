@@ -1,3 +1,4 @@
+import { hubSettings, useHubSettings } from './hub-settings.js'
 import { useEffect, useRef, useState } from 'react'
 import { Button, Input, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
 import { SettingsActions, SettingsMenuItem, SettingsSelect, SettingsWarning } from './settings-controls.js'
@@ -24,12 +25,7 @@ const addressOptions = [{ id: 'duckdns', label: 'DuckDNS' }, { id: 'cloudflare',
 const routeOptions = [{ id: 'direct', label: 'Direct' }, { id: 'relay', label: 'Relay server' }]
 
 async function phoneFetch<T>(body?: Record<string, unknown>): Promise<T> {
-  const response = await fetch(new URL('symphonai/phone', document.baseURI), body ? {
-    method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-  } : { cache: 'no-store' })
-  const data = await response.json()
-  if (!response.ok) throw new Error(data.error ?? 'Phone access is unavailable.')
-  return data as T
+  return hubSettings<T>('/symphonai/phone', body)
 }
 
 async function checkPublic(phone: NonNullable<PhoneBridge['phone']>, address: string, status: PhoneStatus): Promise<PublicCheck> {
@@ -41,6 +37,7 @@ async function checkPublic(phone: NonNullable<PhoneBridge['phone']>, address: st
 }
 
 export function Phones() {
+  const hub = useHubSettings()
   const phone = (window.symphonaiShell as PhoneBridge | undefined)?.phone
   const [status, setStatus] = useState<PhoneStatus>()
   const [dialog, setDialog] = useState<Dialog>()
@@ -84,7 +81,7 @@ export function Phones() {
     }
     void load()
     return () => { active = false; clearTimeout(timer) }
-  }, [phone])
+  }, [phone, hub.id, hub.unavailable])
 
   useEffect(() => {
     if (!address || !phone || !status) return
@@ -127,6 +124,7 @@ export function Phones() {
 
   if (!status || !phone) return null
   const run = async (operation: () => Promise<void>, deviceId?: string) => {
+    if (hub.unavailable) return
     setSaving(true)
     setMessage('')
     setFailedDevice(undefined)
@@ -206,15 +204,15 @@ export function Phones() {
   return <section aria-labelledby="symphonai-phones">
     <header className="settings-heading"><h3 id="symphonai-phones">Phones<SettingsWarning message={warning}/></h3>
       <div className="settings-provider-actions">
-        {status.enabled && <SettingsActions label="Phone access actions">
-          {status.addressChoices && address && <SettingsMenuItem disabled={saving} onClick={() => void run(async () => {
+        {status.enabled && !hub.unavailable && <SettingsActions label="Phone access actions">
+          {status.addressChoices && address && <SettingsMenuItem disabled={saving || hub.unavailable} onClick={() => void run(async () => {
             const result = await checkPublic(phone, address, status)
             setCheck({ ...result, address })
           })}>Check now</SettingsMenuItem>}
-          <SettingsMenuItem disabled={saving} onClick={() => edit('change')}>Change address</SettingsMenuItem>
-          <SettingsMenuItem disabled={saving} onClick={() => { setMessage(''); setDialog('disable') }}>Turn off phone access</SettingsMenuItem>
+          <SettingsMenuItem disabled={saving || hub.unavailable} onClick={() => edit('change')}>Change address</SettingsMenuItem>
+          <SettingsMenuItem disabled={saving || hub.unavailable} onClick={() => { setMessage(''); setDialog('disable') }}>Turn off phone access</SettingsMenuItem>
         </SettingsActions>}
-        <Button variant="outline" size="sm" aria-label="Add phone" title="Add phone" disabled={saving} onClick={() => {
+        <Button variant="outline" size="sm" aria-label="Add phone" title="Add phone" disabled={saving || hub.unavailable} onClick={() => {
           setMessage('')
           if (status.enabled) setDialog('pair')
           else edit('setup-first')
@@ -227,9 +225,9 @@ export function Phones() {
         <th scope="row">{device.name}<SettingsWarning message={failedDevice === device.id ? message : undefined}/></th>
         <td>{device.addedAt ? new Date(device.addedAt).toLocaleDateString() : '–'}</td>
         <td>{new Date(device.expires).toLocaleDateString()}</td>
-        <td className="settings-action-cell"><SettingsActions label={`Actions for ${device.name}`}>
-          <SettingsMenuItem disabled={saving} onClick={() => { setMessage(''); setRemove(device) }}>Remove</SettingsMenuItem>
-        </SettingsActions></td>
+        <td className="settings-action-cell">{!hub.unavailable && <SettingsActions label={`Actions for ${device.name}`}>
+          <SettingsMenuItem disabled={saving || hub.unavailable} onClick={() => { setMessage(''); setRemove(device) }}>Remove</SettingsMenuItem>
+        </SettingsActions>}</td>
       </tr>)}</tbody>
     </table></div>
     {editing && <Modal open title="Phone access" onClose={close} closeLabel="Cancel" className="symphonai-settings-modal">
@@ -241,7 +239,7 @@ export function Phones() {
         }
         void submitAddress()
       }}>
-        <div className="settings-form-status">Address <SettingsSelect label="Address" value={addressKind} items={addressOptions} disabled={saving}
+        <div className="settings-form-status">Address <SettingsSelect label="Address" value={addressKind} items={addressOptions} disabled={saving || hub.unavailable}
           onSelect={id => {
             if (id === addressKind) return
             setAddressKind(id)
@@ -249,7 +247,7 @@ export function Phones() {
             if (dialog === 'confirm-address') setDialog('change')
             setMessage('')
           }}/></div>
-        <div className="settings-form-status">Route <SettingsSelect label="Route" value={route} items={routeOptions} disabled={saving}
+        <div className="settings-form-status">Route <SettingsSelect label="Route" value={route} items={routeOptions} disabled={saving || hub.unavailable}
           onSelect={id => { setRoute(id); resetRelayCheck() }}/></div>
         <label>{addressKind === 'duckdns' ? 'DuckDNS name' : 'Domain or subdomain'}
           <Input key={addressKind} data-modal-autofocus="" required placeholder={addressKind === 'duckdns' ? 'name.duckdns.org' : 'phone.example.com'}
@@ -274,8 +272,8 @@ export function Phones() {
         {dialog === 'confirm-address' && <div role="status">Changing the name means phones must pair again.</div>}
         <div className="settings-form-actions"><SettingsWarning message={message || (addressKind === 'cloudflare'
           ? 'Cloudflare requires Zone Read and DNS Edit.' : undefined)}/>
-          <Button size="sm" onClick={close} disabled={saving}>Cancel</Button>
-          <Button size="sm" variant="primary" type="submit" disabled={saving}>{dialog === 'setup-first' ? 'Continue' : 'Save'}</Button>
+          <Button size="sm" onClick={close} disabled={saving || hub.unavailable}>Cancel</Button>
+          <Button size="sm" variant="primary" type="submit" disabled={saving || hub.unavailable}>{dialog === 'setup-first' ? 'Continue' : 'Save'}</Button>
         </div>
       </form>
     </Modal>}
@@ -289,14 +287,14 @@ export function Phones() {
         <label>Phone name<Input data-modal-autofocus="" required maxLength={64} value={name} onChange={event => setName(event.target.value)}/></label>
         <div className="settings-form-actions"><SettingsWarning message={message}/>
           <Button size="sm" onClick={close}>Cancel</Button>
-          <Button size="sm" variant="primary" type="submit" disabled={saving}>Show QR code</Button>
+          <Button size="sm" variant="primary" type="submit" disabled={saving || hub.unavailable}>Show QR code</Button>
         </div>
       </form>}
     </Modal>}
     {(remove || dialog === 'disable') && <Modal open title={remove ? `Remove ${remove.name}?` : 'Turn off phone access?'}
       onClose={() => { if (!saving) { setRemove(undefined); setDialog(undefined) } }} closeLabel="Cancel"
-      footer={<><SettingsWarning message={message}/><Button disabled={saving} onClick={() => { setRemove(undefined); setDialog(undefined) }}>Cancel</Button>
-        <Button variant="primary" disabled={saving} onClick={() => {
+      footer={<><SettingsWarning message={message}/><Button disabled={saving || hub.unavailable} onClick={() => { setRemove(undefined); setDialog(undefined) }}>Cancel</Button>
+        <Button variant="primary" disabled={saving || hub.unavailable} onClick={() => {
           void run(async () => {
             await phoneFetch(remove ? { action: 'remove', id: remove.id } : { action: 'disable' })
             setStatus(await phoneFetch<PhoneStatus>())

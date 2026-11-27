@@ -142,10 +142,21 @@ export function mobileData(ctx: Context, previews: () => Promise<Preview[]>, dec
     if (!/^[a-z0-9_-]{1,100}$/i.test(requestId)) throw new MobileError(400, 'Invalid request identity.')
     return ctx.sessionController.prompt({ sessionId: id, requestId, mode: 'queue', content: [{ type: 'text', text }] }, signal)
   }
-  async function request(input: MobileRequest) {
+  async function request(input: MobileRequest, catalog?: Awaited<ReturnType<typeof summaries>>): Promise<unknown> {
     const { method, path, query, signal, body = {} } = input
     const [area, target, action] = path
     if (method === 'GET') {
+      if (area === 'registry' && path.length === 1) {
+        const workspaces = [...registry.list().map(workspace => ({ id: workspace.id, title: workspace.title })),
+          { id: ungrouped, title: 'Without a workspace' }]
+        const entries = []
+        const all = await summaries(signal)
+        for (const workspace of workspaces) {
+          const listed = await request({ ...input, path: ['workspaces', workspace.id, 'conversations'] }, all) as { conversations: unknown[] }
+          entries.push({ ...workspace, conversations: listed.conversations })
+        }
+        return { workspaces: entries }
+      }
       if (area === 'workspaces' && path.length === 1) {
         return { workspaces: [...registry.list().map(workspace => ({ id: workspace.id, title: workspace.title })), { id: ungrouped, title: 'Without a workspace' }] }
       }
@@ -155,7 +166,7 @@ export function mobileData(ctx: Context, previews: () => Promise<Preview[]>, dec
         if (!workspace && target !== ungrouped) throw new MobileError(404, 'Workspace not found.')
         const assigned = new Set(workspace?.sessionIds ?? workspaces.flatMap(row => [...row.sessionIds]))
         const hidden = new Set(registry.archivedSessionIds)
-        const all = await summaries(signal)
+        const all = catalog ?? await summaries(signal)
         const owner = conversationOwner(all, hidden)
         const rows = all.filter(row => row.origin !== 'subagent' && !hidden.has(row.sessionId) &&
           (workspace ? assigned.has(row.sessionId) : !assigned.has(row.sessionId)))

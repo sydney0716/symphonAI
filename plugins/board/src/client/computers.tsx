@@ -120,7 +120,6 @@ function ComputerTree({ bridge, useSessions, useSessionStatus, useWorkspaces, us
   const statuses = useSessionStatus(state => state)
   const { bindScrollerRef } = useSectionScroller()
   const [failure, setFailure] = useState<{ id?: string; text: string }>()
-  useEffect(() => { void bridge.ready().catch(() => {}) }, [bridge])
   const run = (action: Promise<unknown>, id: string) => {
     setFailure(undefined)
     void action.catch(() => setFailure({ id, text: 'Could not complete the computer action.' }))
@@ -139,14 +138,20 @@ function ComputerTree({ bridge, useSessions, useSessionStatus, useWorkspaces, us
     ungrouped: list.ids.filter(id => !group.has(id)).flatMap(row),
   } satisfies ComputerCatalog
   const selectedConversation = list.ids.find(id => (list.byId[id]?.retainedBy.mainView ?? 0) > 0)
+  const selectedItem = selectedConversation && list.byId[selectedConversation]
+  useEffect(() => {
+    if (selectedItem && !selectedItem.blank) {
+      void bridge.activeConversation(selectedConversation!, selectedItem.displayTitle).catch(() => {})
+    }
+  }, [bridge, ownComputer, selectedConversation, selectedItem && selectedItem.displayTitle, snapshot?.selected])
   const renderRows = (computerId: string, rows: ConversationRow[], active: boolean, disabled: boolean) => <ul>
     {[...rows].sort((a, b) => b.updatedAt - a.updatedAt).map(item => {
       const current = active && item.id === selectedConversation
       return <li key={item.id}>
-        <button type="button" className="conversation-row" disabled={disabled} aria-current={current ? 'page' : undefined}
+        <button type="button" className="conversation-row" aria-current={current ? 'page' : undefined}
           onClick={() => run(bridge.openConversation(computerId, item.id), computerId)}>
           <span className="conversation-title">{item.title}</span>
-          {item.waiting ? <small aria-label="Waiting">Waiting</small> : item.running ? <small aria-label="Running">Running</small> : null}
+          {!disabled && item.waiting ? <small aria-label="Waiting">Waiting</small> : !disabled && item.running ? <small aria-label="Running">Running</small> : null}
           <small title={item.updatedAt ? new Date(item.updatedAt).toLocaleString() : undefined}>{timeLabel(item.updatedAt)}</small>
         </button>
       </li>
@@ -158,14 +163,13 @@ function ComputerTree({ bridge, useSessions, useSessionStatus, useWorkspaces, us
     {snapshot?.computers.map(computer => {
       const active = computer.id === snapshot.selected
       const disabled = computer.state !== 'connected'
-      const catalog = computer.id === ownComputer ? own : computer.catalog
+      const catalog = computer.id === ownComputer && !disabled ? own : computer.catalog
       return <details key={computer.id} open={!computer.collapsed} onToggle={event => {
         const closed = !event.currentTarget.open
         if (closed !== computer.collapsed) run(bridge.setCollapsed(computer.id, closed), computer.id)
       }}>
         <summary data-state={computer.state}><span className="computer-dot" role="img" aria-label={computer.state} title={computer.state}/>
-          <button type="button" disabled={disabled} aria-current={active ? 'true' : undefined}
-            onClick={event => { event.preventDefault(); run(bridge.activate(computer.id), computer.id) }}>{computer.label}</button>
+          <strong>{computer.label}</strong>
           <InlineWarning message={[computer.error, (failure?.id ? failure.id === computer.id : active) ? failure?.text : undefined].filter(Boolean).join(' · ')}/>
         </summary>
         <div className={disabled ? 'computer-offline' : undefined}>

@@ -171,6 +171,7 @@ export function createBilling(ctx: Context, settings: () => { apiKeyId: string; 
   let inFlight: Promise<void> | undefined
   let local: { key: string; time: number; value: ReturnType<typeof estimateDays> } | undefined
   const describe = async () => {
+    if (process.env.SYMPHONAI_BILLING_MANAGED === '1') return { configured: false, writable: false }
     const state = await ctx.credentials.describe(admin)
     // Local managed credentials are 'file'. Exclude the provider's inherited
     // environment and dotenv sources from billing.

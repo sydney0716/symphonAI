@@ -1,4 +1,5 @@
-import { remoteSettings } from './shared-settings.js'
+import { hubSettings } from './hub-settings.js'
+import { computerBridge } from './computers.js'
 import type { Context } from '@deepseek-ai/cordis'
 import type { LlmConfigurableProvider, LlmProviderInfo } from '@deepseek-ai/dsh-llm'
 import type { SettingsDescribeFace } from '@deepseek-ai/dsh-client-ui-settings/client'
@@ -82,6 +83,7 @@ export function providerKeys(ctx: Context, settings: SettingsDescribeFace) {
   // Browser Remote contracts from the pinned Models page. No credential value is returned by describe.
   const remote = ctx.get('remote') as ProviderRemote
   const load = async (): Promise<KeyProvider[]> => {
+    if (computerBridge()?.hubSettings) return hubSettings<KeyProvider[]>('/symphonai/provider-keys')
     const [active, declared] = await Promise.all([
       remote.llm.listProviders(), remote.llm.listConfigurableProviders(), settings.ensure(),
     ])
@@ -124,7 +126,10 @@ export function providerKeys(ctx: Context, settings: SettingsDescribeFace) {
   }
   const write = async (provider: KeyProvider, value?: string) => {
     if (!provider.ref || !provider.credential?.writable) throw new Error('Credential is read-only.')
-    if (remoteSettings()) throw new Error('Change this on This Mac.')
+    if (computerBridge()?.hubSettings) {
+      await hubSettings('/symphonai/provider-keys', { id: provider.id, ref: provider.ref, value })
+      return
+    }
     if (value !== undefined && provider.needsProfile && provider.profile && provider.revision !== undefined) {
       const profile = provider.profile
       const response = await remote.settings.mutate(profile.settingsNs, [

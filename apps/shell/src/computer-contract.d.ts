@@ -53,6 +53,7 @@ export interface ComputersBridge {
   subscribe(listener: () => void): () => void
   receive(listener: (action: ComputerAction) => void): () => void
   ready(): Promise<void>
+  activeConversation(id: string, title: string): Promise<void>
   openConfiguration(): Promise<void>
   openConversation(computerId: string, sessionId: string): Promise<void>
   activate(computerId: string): Promise<void>
@@ -65,4 +66,5 @@ export interface ComputersBridge {
   remove(computerId: string): Promise<void>
   makeDefault(computerId: string): Promise<void>
   providerBilling(): Promise<unknown>
+  hubSettings(path: string, body?: unknown): Promise<unknown>
 }

@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { connect as connectTLS } from 'node:tls'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, powerMonitor, shell, WebContentsView, type IpcMainInvokeEvent, type WebContents } from 'electron'
@@ -12,7 +12,7 @@ import { Harness } from './harness.js'
 import { HomeMigrationError } from './home-data.js'
 import { localComputer, readComputers, saveComputers, sshAliases, type Computers } from './computers.js'
 import { freeLocalPort, RemoteConnection, type Computer } from './remote-connection.js'
-import { copyCredentials, macCredentialSnapshot, planCredentialCopy, RemoteError, syncCredentials, sshArguments } from './remote-install.js'
+import { copyCredentials, clearMacBilling, migrateHubCredentials, planCredentialCopy, pullHubCredentials, RemoteError, sshArguments } from './remote-install.js'
 
 app.setName('SymphonAI')
 const actionScheme = 'symphonai-computer:'
@@ -24,7 +24,6 @@ const page = (content: string) => 'data:text/html;charset=utf-8,' + encodeURICom
 <meta charset="utf-8"><meta name="color-scheme" content="light dark">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; form-action symphonai-computer:">
 <title>SymphonAI</title><style>body{font:menu;display:grid;place-content:center;min-height:85vh;padding:12px}a{color:inherit;margin-right:1em}input{min-width:16em}</style>${content}`)
-const statusPage = (message: string) => page(`<h1>${html(message)}</h1>`)
 const preload = fileURLToPath(new URL('./preload.cjs', import.meta.url))
 const allowedPermission = (name: string) => ['clipboard-read', 'clipboard-sanitized-write', 'notifications'].includes(name)
 const originOf = (raw: string) => {
@@ -99,12 +98,22 @@ type Machine = {
   connecting?: boolean
   startupUnavailable?: boolean
   pending?: ComputerAction
+  sessionTitle?: string
+  expectedOpen?: string
 }
 
 async function run() {
   const computerFile = join(app.getPath('userData'), 'computers.json')
   let computers = await readComputers(computerFile)
-  const window = new BrowserWindow({ width: 1400, height: 900, title: 'SymphonAI — This Mac',
+  const catalogFile = join(app.getPath('userData'), 'session-catalog.json')
+  const catalogCache: Record<string, ComputerCatalog> = await readFile(catalogFile, 'utf8').then(JSON.parse).catch(() => ({}))
+  let catalogWrites = Promise.resolve()
+  const lastFile = join(app.getPath('userData'), 'last-conversation.json')
+  const saved = await readFile(lastFile, 'utf8').then(JSON.parse).catch(() => undefined) as { owner?: unknown; id?: unknown } | undefined
+  const last = typeof saved?.owner === 'string' && typeof saved.id === 'string' && /^[A-Za-z0-9_-]{1,200}$/.test(saved.id) &&
+    (saved.owner === 'local' || computers.hosts.some(host => host.id === saved.owner))
+    ? { owner: saved.owner, id: saved.id } : undefined
+  const window = new BrowserWindow({ width: 1400, height: 900, title: 'SymphonAI',
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } })
   const machines = new Map<string, Machine>()
   const senderMachine = new Map<WebContents, Machine>()
@@ -112,11 +121,20 @@ async function run() {
   const mobileDirectory = await mkdtemp(join(tmpdir(), 'symphonai-mobile-'))
   const secretFile = join(mobileDirectory, 'secret')
   await writeFile(secretFile, mobile.secret, { mode: 0o600, flag: 'wx' })
+  if (computers.defaultId !== 'local') process.env.SYMPHONAI_BILLING_MANAGED = '1'
   process.env.SYMPHONAI_MOBILE = JSON.stringify({ port: mobile.port, secretFile, computer: 'mac', version: app.getVersion() })
   const local = new Harness(app.isPackaged ? process.resourcesPath : undefined)
   let addWindow: BrowserWindow | undefined
-  let selected = 'local'
-  let startup: string | undefined = computers.defaultId
+  let selected = ''
+  let startup: string | undefined = last?.owner ?? computers.defaultId
+  let startupAction: ComputerAction | undefined = last ? { type: 'open', sessionId: last.id } : { type: 'new', draft: '' }
+  let conversationWrites = Promise.resolve()
+  let lastRecorded = last
+  let switchTarget: Machine | undefined
+  let switchTimer: ReturnType<typeof setTimeout> | undefined
+  let offlineTarget: string | undefined
+  let missingSession = false
+  let basePage: string | undefined
   let selection = 0
   let keyPlan: { selection: number; plan: Awaited<ReturnType<typeof planCredentialCopy>> } | undefined
   let quitting = false
@@ -128,15 +146,63 @@ async function run() {
   const catalogInterval = 4750
 
   Menu.setApplicationMenu(Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }]))
-  void window.loadURL(statusPage('Starting Harness…')).catch(() => {})
   registerPreviewIpc(contents => senderMachine.get(contents)?.preview)
 
   function publish() {
+    if (offlineTarget || startup) showOffline()
     for (const machine of machines.values()) {
       const contents = machine.view?.webContents
       if (contents && !contents.isDestroyed()) contents.send('symphonai:computers-change')
     }
   }
+
+  function showOffline() {
+    const id = offlineTarget || startup
+    const owner = id && machines.get(id)
+    if (!owner) return
+    const targetId = owner.computer.id
+    const render = snapshot().computers.map(computer => {
+      const link = (row: ComputerCatalog['ungrouped'][number]) => {
+        const url = new URL(actionScheme + '//session/')
+        url.searchParams.set('owner', computer.id)
+        url.searchParams.set('id', row.id)
+        return `<li><a href="${html(url.href)}">${html(row.title)}</a></li>`
+      }
+      return `<details ${computer.collapsed ? '' : 'open'} class="${computer.state === 'connected' ? '' : 'offline'}"><summary>${html(computer.label)}</summary>
+        ${computer.catalog?.workspaces.map(workspace => workspace.conversations.length ?
+          `<details open><summary>${html(workspace.title)}</summary><ul>${workspace.conversations.map(link).join('')}</ul></details>` : '').join('') ?? ''}
+        <ul>${computer.catalog?.ungrouped.map(link).join('') ?? ''}</ul></details>`
+    }).join('')
+    const reconnect = new URL(actionScheme + '//retry/')
+    reconnect.searchParams.set('owner', targetId)
+    const label = missingSession ? 'Conversation is unavailable' :
+      offlineTarget ? (targetId === computers.defaultId ? 'Home' : owner.computer.label) + ' is offline' : 'Loading…'
+    const next = page(`<style>body{margin:0;display:grid;grid-template-columns:minmax(190px,260px) 1fr;place-content:stretch;padding:0;min-height:100vh}
+      aside{padding:20px 12px;border-inline-end:1px solid color-mix(in srgb,currentColor 18%,transparent);overflow:auto}
+      section{display:grid;place-content:center;text-align:center} ul{list-style:none;margin:0;padding:0 0 0 18px}
+      summary,li{padding:4px;cursor:pointer} summary+details{margin-left:12px}.offline ul{opacity:.55}</style>
+      <aside aria-label="Computers"><strong>SymphonAI</strong>${render}</aside><section><h1>${html(label)}</h1>
+      ${offlineTarget && !missingSession ? `<a href="${html(reconnect.href)}">Reconnect</a>` : ''}</section>`)
+    if (basePage !== next) {
+      basePage = next
+      void window.loadURL(next).catch(() => {})
+    }
+    for (const machine of machines.values()) machine.view?.setVisible(false)
+  }
+
+  window.webContents.on('will-navigate', event => {
+    event.preventDefault()
+    const url = URL.parse(event.url)
+    if (url?.protocol !== actionScheme) return
+    const target = machines.get(url.searchParams.get('owner') ?? '')
+    if (!target) return
+    if (url.hostname === 'retry' && target.state === 'offline') {
+      if (target.remote) void connect(target, true)
+      else void startLocal()
+    }
+    const id = url.searchParams.get('id')
+    if (url.hostname === 'session' && id && /^[A-Za-z0-9_-]{1,200}$/.test(id)) open(target, { type: 'open', sessionId: id })
+  })
 
   function checkSender(event: IpcMainInvokeEvent) {
     const machine = senderMachine.get(event.sender)
@@ -147,8 +213,8 @@ async function run() {
 
   function snapshot(): ComputerSnapshot {
     return { selected, defaultId: computers.defaultId, computers: [...machines.values()].map(machine => {
-      const visible = (row: { id: string }) => machine.conversationIds?.has(row.id) === true
-      const catalog = machine.catalog && {
+      const visible = (row: { id: string }) => machine.conversationIds?.has(row.id) ?? true
+      const catalog = !machine.conversationIds ? catalogCache[machine.computer.id] : machine.catalog && {
         workspaces: machine.catalog.workspaces.map(workspace => ({ ...workspace, conversations: workspace.conversations.filter(visible) })),
         ungrouped: machine.catalog.ungrouped.filter(visible),
       }
@@ -164,13 +230,18 @@ async function run() {
   window.on('resize', resize)
 
   function choose(machine: Machine) {
-    if (!machine.view) return
+    if (!machine.view || !machine.ready) return
+    startup = undefined
+    offlineTarget = undefined
+    missingSession = false
+    switchTarget = undefined
+    clearTimeout(switchTimer)
     if (selected !== machine.computer.id) {
       selected = machine.computer.id
       selection++
       keyPlan = undefined
     }
-    window.setTitle('SymphonAI — ' + machine.computer.label)
+    window.setTitle(machine.sessionTitle ?? 'SymphonAI')
     for (const view of machines.values()) view.view?.setVisible(view === machine)
     machine.view.webContents.focus()
     publish()
@@ -192,7 +263,7 @@ async function run() {
     detach(machine)
     const partition = createHash('sha256').update(machine.computer.id).digest('hex').slice(0, 20)
     const view = new WebContentsView({ webPreferences: {
-      contextIsolation: true, sandbox: true, nodeIntegration: false, webviewTag: true, preload,
+      contextIsolation: true, sandbox: true, nodeIntegration: false, webviewTag: true, backgroundThrottling: false, preload,
       partition: 'persist:symphonai-host-' + partition,
       additionalArguments: ['--symphonai-host-origin=' + origin, '--symphonai-computer=' + JSON.stringify(machine.computer)],
     } })
@@ -219,7 +290,7 @@ async function run() {
     })
     window.contentView.addChildView(view)
     resize()
-    view.setVisible(selected === machine.computer.id)
+    view.setVisible(!offlineTarget && selected === machine.computer.id)
     return view
   }
 
@@ -231,11 +302,59 @@ async function run() {
   }
 
   function open(machine: Machine, command?: ComputerAction) {
-    if (machine.state !== 'connected' || !machine.view) return
+    const waitingForStartup = startup === machine.computer.id && selected === ''
+    missingSession = false
+    if (command) {
+      machine.pending = command
+      machine.expectedOpen = command.type === 'open' ? command.sessionId : undefined
+      machine.sessionTitle = command.type === 'open' ? (machine.catalog?.ungrouped.find(row => row.id === command.sessionId) ??
+        machine.catalog?.workspaces.flatMap(workspace => workspace.conversations).find(row => row.id === command.sessionId))?.title : undefined
+    }
     startup = undefined
-    if (command) machine.pending = command
+    startupAction = undefined
+    if (machine.state !== 'connected' || !machine.view) {
+      offlineTarget = machine.computer.id
+      showOffline()
+      return
+    }
+    if (!machine.ready) {
+      startup = machine.computer.id
+      showOffline()
+      return
+    }
+    if (command?.type === 'open') {
+      if (waitingForStartup) startup = machine.computer.id
+      switchTarget = machine
+      clearTimeout(switchTimer)
+      deliver(machine)
+      switchTimer = setTimeout(() => {
+        if (switchTarget !== machine) return
+        offlineTarget = machine.computer.id
+        missingSession = machine.state === 'connected'
+        showOffline()
+      }, 3000)
+      return
+    }
     choose(machine)
     deliver(machine)
+  }
+
+  function rememberCatalog(machine: Machine) {
+    const { computer, catalog, conversationIds } = machine
+    if (!catalog || !conversationIds) return
+    const visible = (row: ComputerCatalog['ungrouped'][number]) => conversationIds.has(row.id)
+    const next = {
+      workspaces: catalog.workspaces.map(workspace => ({ ...workspace, conversations: workspace.conversations.filter(visible) })),
+      ungrouped: catalog.ungrouped.filter(visible),
+    }
+    if (JSON.stringify(catalogCache[computer.id]) === JSON.stringify(next)) return
+    catalogCache[computer.id] = next
+    catalogWrites = catalogWrites.catch(() => {}).then(async () => {
+      const staged = catalogFile + '.pending'
+      await writeFile(staged, JSON.stringify(catalogCache), { mode: 0o600 })
+      try { await rename(staged, catalogFile) } finally { await rm(staged, { force: true }) }
+    })
+    void catalogWrites.catch(() => {})
   }
 
   async function fetchCatalog(machine: Machine) {
@@ -250,6 +369,7 @@ async function run() {
       if (Array.isArray(data.workspaces) && Array.isArray(data.ungrouped) && machine.generation === generation &&
           machine.state === 'connected' && JSON.stringify(data) !== JSON.stringify(machine.catalog)) {
         machine.catalog = data
+        rememberCatalog(machine)
         publish()
       }
     } catch { /* Retain the last catalogue during transport failures. */ }
@@ -298,73 +418,98 @@ async function run() {
   }
 
   const settingsURL = '/symphonai/shared-settings'
+  const migrationFile = join(app.getPath('userData'), 'hub-migration.json')
+  const migrated: Record<string, string[]> = await readFile(migrationFile, 'utf8').then(JSON.parse).catch(() => ({}))
+  const cacheFile = join(app.getPath('userData'), 'hub-settings-cache.json')
+  const cached: Record<string, unknown> = await readFile(cacheFile, 'utf8').then(JSON.parse).catch(() => ({}))
+  const hubCache = new Map(Object.entries(cached))
+  let cacheUpdates = Promise.resolve()
+  function rememberHubValue(key: string, result: unknown) {
+    if (JSON.stringify(hubCache.get(key)) === JSON.stringify(result)) return
+    hubCache.set(key, result)
+    cacheUpdates = cacheUpdates.catch(() => {}).then(async () => {
+      const staged = cacheFile + '.pending'
+      await writeFile(staged, JSON.stringify(Object.fromEntries(hubCache)), { mode: 0o600 })
+      await rename(staged, cacheFile)
+    })
+    void cacheUpdates.catch(() => {})
+  }
+  const hub = () => machines.get(computers.defaultId)
+  const request = async (machine: Machine, path: string, body?: unknown) => {
+    if (machine.state !== 'connected' || !machine.origin || !machine.cookie) throw new Error('Home is offline')
+    const response = await fetch(machine.origin + path, {
+      method: body === undefined ? 'GET' : 'POST', headers: { Cookie: machine.cookie, 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body), redirect: 'error', signal: AbortSignal.timeout(60_000),
+    })
+    if (!response.ok) throw new Error('Could not update settings on ' + machine.computer.label + '.')
+    return response.status === 204 ? undefined : response.json()
+  }
   let syncing = false
+  let billingMode: string | undefined
+  let cleanedFor: string | undefined
   async function syncSettings() {
-    if (syncing || quitting || localMachine.state !== 'connected' || !localMachine.origin || !localMachine.cookie) return
-    const peers = [...machines.values()].filter(peer => peer.remote && peer.state === 'connected' && peer.origin && peer.cookie)
-    if (!peers.length) return
+    const source = hub()
+    if (syncing || quitting || localMachine.state !== 'connected' || !source) return
     syncing = true
     try {
-      const source = await fetch(localMachine.origin + settingsURL, {
-        headers: { Cookie: localMachine.cookie }, redirect: 'error', signal: AbortSignal.timeout(3500),
-      })
-      if (!source.ok) return
-      const body = JSON.stringify(await source.json())
-      await Promise.all(peers.map(async peer => {
-        if (peer.sharedSettings === body || peer.state !== 'connected' || !peer.origin || !peer.cookie) return
-        const generation = peer.generation
-        const update = async () => {
-          try {
-            const response = await fetch(peer.origin + settingsURL, {
-              method: 'POST', headers: { Cookie: peer.cookie!, 'Content-Type': 'application/json' },
-              body, redirect: 'error', signal: AbortSignal.timeout(12000),
-            })
-            if (response.ok) return
-            const result = await response.json().catch(() => undefined) as { error?: unknown } | undefined
-            return typeof result?.error === 'string' ? result.error.slice(0, 500) : 'The remote rejected shared settings.'
-          } catch { return 'The remote could not receive shared settings.' }
-        }
-        const error = await update()
-        if (generation !== peer.generation || peer.state !== 'connected') return
-        if (!error) peer.sharedSettings = body
-        if (error !== peer.settingsError) { peer.settingsError = error; publish() }
-      }))
-    } catch { /* The next poll reads the Mac's current profile again. */ }
-    finally { syncing = false }
-  }
-
-  let syncingCredentials = false
-  async function syncApiKeys() {
-    if (syncingCredentials || quitting || localMachine.state !== 'connected' || !localMachine.origin || !localMachine.cookie) return
-    const peers = [...machines.values()].filter(peer => peer.remote && peer.state === 'connected')
-    if (!peers.length) return
-    syncingCredentials = true
-    try {
-      const response = await fetch(localMachine.origin + '/symphonai/inference-references', {
-        headers: { Cookie: localMachine.cookie }, redirect: 'error', signal: AbortSignal.timeout(5000),
-      })
-      if (!response.ok) throw new Error('This Mac’s provider key names are unavailable.')
-      const snapshot = await macCredentialSnapshot(await response.json())
-      const revision = createHash('sha256').update(snapshot).digest('hex')
-      await Promise.all(peers.map(async peer => {
-        if (peer.state !== 'connected' || peer.credentialAttempt === revision) return
-        const generation = peer.generation
-        peer.credentialAttempt = revision
-        try {
-          const replaced = await syncCredentials(peer.computer.id, snapshot)
-          if (peer.generation !== generation || peer.state !== 'connected') return
-          peer.credentialError = undefined
-          if (replaced.length) peer.credentialReplacement = 'Replaced with the Mac’s API keys: ' + replaced.join(', ')
-        } catch (error) {
-          if (peer.generation !== generation || peer.state !== 'connected') return
-          peer.credentialError = error instanceof Error ? error.message : 'Could not sync API keys to Ubuntu.'
-        }
+      const manageBilling = source !== localMachine
+      const mode = localMachine.generation + ':' + manageBilling
+      if (mode !== billingMode) {
+        await request(localMachine, '/symphonai/billing-owner?managed=' + manageBilling, {})
+        billingMode = mode
+      }
+      if (!manageBilling || source.state !== 'connected') return
+      const generation = source.generation
+      const localGeneration = localMachine.generation
+      const current = () => hub() === source && source.generation === generation &&
+        localMachine.generation === localGeneration && source.state === 'connected'
+      if (!Object.hasOwn(migrated, source.computer.id)) {
+        const [names, localSettings] = await Promise.all([
+          request(localMachine, '/symphonai/inference-references'),
+          request(localMachine, settingsURL + '?mode=migration'),
+        ])
+        if (!current()) return
+        const credentials = await migrateHubCredentials(source.computer.id, names)
+        const settings = await request(source, settingsURL + '?mode=fill', localSettings)
+        if (!current()) return
+        const kept = [...(Array.isArray(credentials.kept) ? credentials.kept : []), ...(Array.isArray(settings.kept) ? settings.kept : [])]
+          .filter((name): name is string => typeof name === 'string' && /^[A-Za-z0-9_ -]{1,128}$/.test(name))
+        const next = { ...migrated, [source.computer.id]: kept }
+        const staged = migrationFile + '.pending'
+        await writeFile(staged, JSON.stringify(next), { mode: 0o600 })
+        await rename(staged, migrationFile)
+        Object.assign(migrated, next)
+        source.credentialReplacement = kept.length ? 'Home kept its existing values: ' + kept.join(', ') : undefined
         publish()
-      }))
+      }
+      const transfer = source.computer.id + ':' + source.generation + ':' + localGeneration
+      if (cleanedFor !== transfer) {
+        await clearMacBilling()
+        if (!current()) return
+        cleanedFor = transfer
+      }
+      const [settings, references] = await Promise.all([
+        request(source, settingsURL), request(source, '/symphonai/inference-references?revision'),
+      ])
+      if (!current()) return
+      const serialized = JSON.stringify(settings)
+      if (localMachine.sharedSettings !== serialized) {
+        await request(localMachine, settingsURL, settings)
+        if (current()) localMachine.sharedSettings = serialized
+      }
+      if (!current()) return
+      if (typeof references?.revision !== 'string' || !Array.isArray(references.names)) throw new Error('Home’s API key names are unavailable.')
+      const credentialVersion = transfer + ':' + references.revision + ':' + JSON.stringify(references.names)
+      if (localMachine.credentialAttempt !== credentialVersion) {
+        await pullHubCredentials(source.computer.id, references.names)
+        if (!current()) return
+        localMachine.credentialAttempt = credentialVersion
+      }
+      if (localMachine.settingsError) { localMachine.settingsError = undefined; publish() }
     } catch (error) {
-      for (const peer of peers) peer.credentialError = error instanceof Error ? error.message : 'Could not read this Mac’s API keys.'
-      publish()
-    } finally { syncingCredentials = false }
+      const message = error instanceof Error ? error.message : 'Home settings could not be applied.'
+      if (localMachine.settingsError !== message) { localMachine.settingsError = message; publish() }
+    } finally { syncing = false }
   }
 
   function linked(machine: Machine, url: URL, cookie: string) {
@@ -380,12 +525,9 @@ async function run() {
     machine.startupUnavailable = false
     machine.ready = false
     void view.webContents.loadURL(url.href).catch(() => {})
-    if (startup === machine.computer.id || selected === machine.computer.id) choose(machine)
-    if (startup === machine.computer.id) startup = undefined
     publish()
     void fetchCatalog(machine)
     void syncSettings()
-    void syncApiKeys()
   }
 
   function retry(machine: Machine, install: boolean, immediate = false) {
@@ -415,12 +557,13 @@ async function run() {
       if (linger) void dialog.showMessageBox(window, { type: 'info', message: linger })
       void host.closed.then(() => {
         if (generation !== machine.generation || quitting) return
+        if (selected === machine.computer.id) offlineTarget = machine.computer.id
         retry(machine, false)
       })
     } catch (error) {
       if (quitting || generation !== machine.generation) return
-      if (startup === machine.computer.id) {
-        startup = undefined
+      if (startup === machine.computer.id || selected === machine.computer.id) {
+        offlineTarget = machine.computer.id
         machine.startupUnavailable = true
       }
       machine.socketError = error instanceof Error ? error.message : 'Remote connection failed.'
@@ -445,7 +588,7 @@ async function run() {
 
   function addRemote(computer: Computer) {
     const machine: Machine = { computer, remote: new RemoteConnection(computer, mobile), generation: 0,
-      retries: 0, ready: false, state: 'reconnecting' }
+      retries: 0, ready: false, state: 'reconnecting', catalog: catalogCache[computer.id] }
     machines.set(computer.id, machine)
     void connect(machine, true)
   }
@@ -470,12 +613,13 @@ async function run() {
       if (quitting) return
       localMachine.state = 'offline'
       localMachine.socketError = error instanceof HomeMigrationError ? error.message : 'The local Harness host could not start.'
-      void window.loadURL(statusPage(localMachine.socketError)).catch(() => {})
+      if (startup === 'local' || selected === 'local') offlineTarget = 'local'
       publish()
     }
   }
   void startLocal()
   for (const computer of computers.hosts) addRemote(computer)
+  showOffline()
 
   let storeWrites = Promise.resolve()
   function changeComputers(update: (current: Computers) => Computers) {
@@ -539,7 +683,33 @@ async function run() {
   ipcMain.handle('symphonai:computers', async (event, action: unknown, id: unknown, value: unknown) => {
     const source = checkSender(event)
     if (action === 'snapshot') return snapshot()
-    if (action === 'ready') { source.ready = true; deliver(source); return }
+    if (action === 'ready') {
+      source.ready = true
+      if (startup === source.computer.id && startupAction) {
+        open(source, startupAction)
+      } else if (startup === source.computer.id || selected === source.computer.id || offlineTarget === source.computer.id) {
+        if (source.pending) open(source, source.pending)
+        else choose(source)
+      }
+      return
+    }
+    if (action === 'active-conversation') {
+      if (source.computer.id !== selected && source !== switchTarget || typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,200}$/.test(id) ||
+          typeof value !== 'string' || value.length > 4096 || source.expectedOpen && source.expectedOpen !== id) return
+      source.expectedOpen = undefined
+      source.sessionTitle = value || 'SymphonAI'
+      if (source === switchTarget) choose(source)
+      window.setTitle(source.sessionTitle)
+      if (lastRecorded?.owner === source.computer.id && lastRecorded.id === id) return
+      lastRecorded = { owner: source.computer.id, id }
+      const body = JSON.stringify(lastRecorded)
+      conversationWrites = conversationWrites.catch(() => {}).then(async () => {
+        const staged = lastFile + '.pending'
+        await writeFile(staged, body, { mode: 0o600 })
+        await rename(staged, lastFile)
+      })
+      return conversationWrites
+    }
     if (action === 'conversation-ids') {
       if (!Array.isArray(id) || id.some(item => typeof item !== 'string')) {
         throw new Error('Invalid conversation list.')
@@ -547,6 +717,7 @@ async function run() {
       const ids = new Set<string>(id)
       if (source.conversationIds?.size === ids.size && [...ids].every(item => source.conversationIds?.has(item))) return
       source.conversationIds = ids
+      rememberCatalog(source)
       publish()
       return
     }
@@ -564,13 +735,27 @@ async function run() {
       })
       return
     }
-    if (action === 'provider-billing') {
-      if (!localMachine.origin || !localMachine.cookie) throw new Error('Mac billing is unavailable.')
-      const response = await fetch(localMachine.origin + '/symphonai/providers', {
-        headers: { Cookie: localMachine.cookie }, redirect: 'error', signal: AbortSignal.timeout(60_000),
-      })
-      if (!response.ok) throw new Error('Mac billing is unavailable.')
-      return response.json()
+    if (action === 'hub-settings' || action === 'provider-billing') {
+      const path = action === 'provider-billing' ? '/symphonai/providers' : id
+      if (typeof path !== 'string' || path.length > 4096) throw new Error('Invalid settings route.')
+      const target = new URL(path, 'http://localhost')
+      const reads = ['/symphonai/providers', '/symphonai/provider-keys', '/symphonai/shared-settings',
+        '/symphonai/models', '/symphonai/prices', '/symphonai/phone', '/symphonai/billing']
+      const writes = ['/symphonai/providers', '/symphonai/provider-keys', '/symphonai/phone', '/symphonai/billing']
+      if (target.origin !== 'http://localhost' || !(value === undefined ? reads.includes(target.pathname) :
+        writes.includes(target.pathname) || target.pathname === settingsURL && target.search === '?mode=roles')) {
+        throw new Error('Invalid settings route.')
+      }
+      const key = computers.defaultId + target.pathname + target.search
+      const source = hub()
+      if (source?.state !== 'connected') {
+        if (value === undefined && hubCache.has(key)) return hubCache.get(key)
+        throw new Error('Home is offline')
+      }
+      const result = await request(source, target.pathname + target.search, value)
+      if (value === undefined) rememberHubValue(key, result)
+      else void syncSettings()
+      return result
     }
     if (action === 'provider-estimates') {
       const current = selection
@@ -587,7 +772,7 @@ async function run() {
       if (machine.state !== 'connected' || !machine.view) throw new Error('Computer is unavailable.')
       if (typeof value !== 'string' || value.length > 1_000_000) throw new Error('Invalid conversation draft.')
       open(machine, { type: 'new', draft: value })
-    } else if (action === 'activate') open(machine)
+    } else if (action === 'activate') return
     else if (action === 'copy' && machine.command) clipboard.writeText(machine.command)
     else if (action === 'retry' && machine.remote && machine.state !== 'connected') {
       machine.retries = 0
@@ -597,13 +782,15 @@ async function run() {
       publish()
     } else if (action === 'default') {
       await changeComputers(current => ({ ...current, defaultId: machine.computer.id }))
+      localMachine.sharedSettings = undefined
+      localMachine.credentialAttempt = undefined
+      void syncSettings()
       publish()
     } else if (action === 'rename' && machine.remote && typeof value === 'string' && value.trim() && value.trim().length <= 80) {
       const label = value.trim()
       await changeComputers(current => ({ ...current, hosts: current.hosts.map(host =>
         host.id === machine.computer.id ? { ...host, label } : host) }))
       machine.computer = { ...machine.computer, label }
-      if (selected === machine.computer.id) window.setTitle('SymphonAI — ' + label)
       publish()
     } else if (action === 'remove' && machine.remote) {
       await changeComputers(current => ({ ...current, hosts: current.hosts.filter(host => host.id !== machine.computer.id),
@@ -624,8 +811,10 @@ async function run() {
   })
 
   ipcMain.handle('symphonai:phone', async (event, action: unknown, data: unknown) => {
-    const source = checkSender(event)
-    if (!source.remote || source.computer.id !== selected) throw new Error('Remote settings access refused.')
+    const sender = checkSender(event)
+    if (sender.computer.id !== selected) throw new Error('Remote settings access refused.')
+    const source = hub()
+    if (!source?.remote) throw new Error('Remote settings access refused.')
     if (action === 'keys-plan') {
       const current = selection
       keyPlan = undefined
@@ -674,7 +863,7 @@ async function run() {
     const configuration = await fetch(origin + '/symphonai/phone', {
       headers: { Cookie: cookie }, redirect: 'error', signal: AbortSignal.timeout(5000),
     }).then(response => response.ok ? response.json() : undefined).catch(() => undefined)
-    if (selection !== current || source.generation !== generation || source.state !== 'connected' ||
+    if (selection !== current || hub() !== source || source.generation !== generation || source.state !== 'connected' ||
         source.origin !== origin || !configuration || configuration.enabled !== true ||
         configuration.domain !== url.hostname || configuration.externalPort !== Number(url.port)) {
       throw new Error('The address does not match phone access on the connected computer.')
@@ -689,7 +878,7 @@ async function run() {
     })
   })
 
-  const sharedSettingsTimer = setInterval(() => { void syncSettings(); void syncApiKeys() }, 2000)
+  const sharedSettingsTimer = setInterval(() => { void syncSettings() }, 2000)
   window.on('focus', () => { void poll() })
   window.on('blur', () => { clearTimeout(pollTimer) })
   void poll()

@@ -1,3 +1,4 @@
+import { hubSettings } from './hub-settings.js'
 import { InlineWarning } from './inline-warning.js'
 import { useEffect, useRef, useState } from 'react'
 import type { BillingView } from '../billing.js'
@@ -40,10 +41,8 @@ export function BillingPanel() {
       active = controller
       setBusy(true)
       setMessage('')
-      void fetch(billingUrl(), { method: refresh ? 'POST' : 'GET', credentials: 'same-origin', cache: 'no-store', signal: controller.signal })
-        .then(async response => {
-          if (!response.ok) throw new Error('Billing unavailable.')
-          const value = await response.json() as BillingView
+      void hubSettings<BillingView>('/symphonai/billing', refresh ? {} : undefined, controller.signal)
+        .then(value => {
           if (!controller.signal.aborted) setView(value)
         })
         .catch(() => { if (!controller.signal.aborted) setMessage('Billing data could not be loaded.') })

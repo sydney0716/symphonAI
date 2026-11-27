@@ -35,9 +35,9 @@ import java.util.concurrent.TimeUnit
 
 @Serializable internal data class Computer(val id: String, val title: String, val state: String)
 @Serializable internal data class Info(val apiVersion: Int, val serverVersion: String = "", val computers: List<Computer> = emptyList())
-@Serializable internal data class Workspace(val id: String, val title: String)
+@Serializable internal data class Workspace(val id: String, val title: String, val available: Boolean = true)
 @Serializable internal data class Workspaces(val workspaces: List<Workspace>)
-@Serializable internal data class Conversation(val id: String, val title: String, val running: Boolean = false, val waiting: Boolean = false, val updatedAt: Long = 0)
+@Serializable internal data class Conversation(val id: String, val title: String, val running: Boolean = false, val waiting: Boolean = false, val updatedAt: Long = 0, val available: Boolean = true)
 @Serializable internal data class Conversations(val conversations: List<Conversation>)
 @Serializable internal data class TranscriptItem(val id: String, val time: Long, val kind: String, val text: String? = null,
     val name: String? = null, val summary: String? = null, val state: String? = null, val excerpt: String? = null)

@@ -67,9 +67,13 @@ export function registerSharedSettings(ctx: Context) {
         }
         const denied = scope.connection.requestRejection(request)
         if (denied !== undefined) return send({ error: 'Access refused.' }, denied)
+        const mode = new URL(request.url ?? '/', 'http://localhost').searchParams.get('mode')
         const names = Object.keys(policies) as (keyof typeof policies)[]
         if (request.method === 'GET') {
           const view = describe()
+          if (mode === 'migration') {
+            return send({ 'symphonai-board': pick(view.get('symphonai-board')?.user, ['roles', 'prices']) })
+          }
           return send(Object.fromEntries(names.flatMap(ns => view.has(ns) ? [[ns, project(ns, view.get(ns)?.value)]] : [])))
         }
         if (request.method !== 'POST') return send({ error: 'Method not allowed.' }, 405)
@@ -93,6 +97,7 @@ export function registerSharedSettings(ctx: Context) {
           const before = describe()
           const completed: { ns: keyof typeof policies; revision: number; undo: SettingsPathOp[] }[] = []
           let active = ''
+          const kept: string[] = []
           try {
             for (const ns of names) {
               if (!Object.hasOwn(input, ns)) continue
@@ -100,7 +105,20 @@ export function registerSharedSettings(ctx: Context) {
               const current = before.get(ns)
               if (!current) throw new Error('Settings namespace is unavailable.')
               const old = object(current.value)
-              const next = project(ns, input[ns])
+              let next = project(ns, input[ns])
+              if (mode === 'fill' || mode === 'roles') {
+                if (ns !== 'symphonai-board') continue
+                next = { ...project(ns, old) }
+                const user = object(current.user)
+                for (const field of mode === 'roles' ? ['roles'] : ['roles', 'prices']) {
+                  const proposed = object(input[ns])[field]
+                  if (proposed === undefined) continue
+                  const existing = user[field]
+                  if (mode === 'fill' && (Array.isArray(existing) ? existing.length : Object.keys(object(existing)).length)) {
+                    if (!isDeepStrictEqual(existing, proposed)) kept.push(field)
+                  } else next[field] = proposed
+                }
+              }
               const ops = operations(ns, old, next)
               if (!ops.length) continue
               await scope.settings.mutate(ns, ops, current.revision)
@@ -112,7 +130,7 @@ export function registerSharedSettings(ctx: Context) {
               })
               completed.push({ ns, revision: changed.revision, undo })
             }
-            return { ok: true as const }
+            return { ok: true as const, kept }
           } catch (error) {
             let rollbackFailed = false
             for (const { ns, revision, undo } of completed.reverse()) {

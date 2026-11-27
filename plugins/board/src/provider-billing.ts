@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import type { IncomingMessage } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
@@ -108,7 +108,18 @@ export function createProviderBilling(ctx: Context, overrides: () => readonly Pr
   const choices = new Map<Provider, { id: string; name: string }[]>()
   const inferenceRevisions = new Map<Provider, string>()
   const attributionErrors = new Map<Provider, string>()
-  const ubuntu = process.env.SYMPHONAI_UBUNTU_SERVER === '1'
+  let managedByHub = process.env.SYMPHONAI_BILLING_MANAGED === '1'
+  let ledgerModified: number | undefined
+  const reloadLedger = async () => {
+    await queue
+    const info = await stat(file).catch(() => undefined)
+    if (!info) { state = {}; ledgerModified = undefined; return }
+    if (info.mtimeMs === ledgerModified) return
+    const parsed = disk.safeParse(JSON.parse(await readFile(file, 'utf8')))
+    if (!parsed.success) throw new Error('Invalid billing ledger.')
+    state = parsed.data
+    ledgerModified = info.mtimeMs
+  }
   let estimate: { at: number; month: number; prices: string; result: ReturnType<typeof estimateProviders> } | undefined
   const transaction = (id: Provider, update: (current: Ledger) => Ledger) => {
     const work = queue.then(async () => {
@@ -142,7 +153,7 @@ export function createProviderBilling(ctx: Context, overrides: () => readonly Pr
     const keyName = billingRef(id)
     const [api, billing] = await Promise.all([
       inferenceKey(id),
-      keyName && !ubuntu ? ctx.credentials.describe(credentialRef(keyName)) : undefined,
+      keyName && !managedByHub ? ctx.credentials.describe(credentialRef(keyName)) : undefined,
     ])
     return { api, managed: !!billing?.configured && billing.source === 'file' }
   }
@@ -159,7 +170,7 @@ export function createProviderBilling(ctx: Context, overrides: () => readonly Pr
     xaiBalanceRequest = (async () => {
       await queue
       const team = state.xai?.team
-      if (!team || ubuntu) return
+      if (!team || managedByHub) return
       try {
         const secret = await ctx.credentials.resolve(credentialRef(billingRef('xai')!))
         if (secret?.source !== 'file') return
@@ -265,8 +276,9 @@ export function createProviderBilling(ctx: Context, overrides: () => readonly Pr
   }
 
   const rows = async (force?: Provider) => {
+    if (managedByHub) return []
     const now = Date.now(), month = firstOfMonth(now)
-    await queue
+    await reloadLedger()
     const credentials = await Promise.all(providerIds.map(async id => [id, await metadata(id)] as const))
     const chosen = credentials.filter(([id, key]) => key.api || key.managed || state[id]?.entries.length)
     await Promise.all(chosen.map(([id]) => refresh(id, now, id === force)))
@@ -306,7 +318,7 @@ export function createProviderBilling(ctx: Context, overrides: () => readonly Pr
 
   const operate = async (body: z.infer<typeof action>) => {
     const { id } = body
-    if (ubuntu) throw new Error('Edit billing on This Mac.')
+    if (managedByHub) throw new Error('Managed by Home.')
     if (body.action === 'refresh') { await refresh(id, Date.now(), true); return }
     await running.get(id)
     if (id === 'xai') await xaiBalanceRequest
@@ -357,8 +369,9 @@ export function createProviderBilling(ctx: Context, overrides: () => readonly Pr
     lastAttempt.delete(id)
   }
   return {
-    rows, operate, monthlyEstimate,
+    rows, operate, monthlyEstimate, setManaged: (value: boolean) => { managedByHub = value },
     background: () => {
+      if (managedByHub) return Promise.resolve([])
       const now = Date.now()
       return Promise.all([...providerIds.filter(isBalanceProvider).map(id => refresh(id, now, false, hour)),
         refreshXaiBalance(now, hour, false)])
@@ -395,6 +408,9 @@ async function readAction(request: IncomingMessage) {
 
 export function registerProviderBilling(ctx: Context, overrides: () => readonly PriceOverride[]) {
   const billing = createProviderBilling(ctx, overrides)
+  const credentialEpoch = randomUUID()
+  let credentialRevision = 0
+  ctx.on('credentials/reference-updated', () => { credentialRevision++ })
   registerPriceFeed(ctx, () => Object.values(ctx.symphonaiBoard.roles.settings()).flatMap(role => role.model || []), overrides)
   ctx.effect(() => {
     const update = () => { void billing.background() }
@@ -403,13 +419,83 @@ export function registerProviderBilling(ctx: Context, overrides: () => readonly 
     return () => clearInterval(timer)
   })
   ctx.effect(() => ctx.webServer.register({
+    kind: 'exact', path: '/symphonai/provider-keys',
+    async handler(request, response) {
+      const send = (value: unknown, status = 200) => {
+        response.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+        response.end(JSON.stringify(value))
+      }
+      const denied = ctx.connection.requestRejection(request)
+      if (denied !== undefined) return send({}, denied)
+      try {
+        const directory = ctx.llm.listConfigurableProviders()
+        const refs = inferenceReferences(ctx)
+        const views = ctx.settings.describe({ redactSecrets: true })
+        const available = await Promise.all(directory.map(async profile => {
+          const section = views.find(row => row.ns === profile.settingsNs)
+          const candidates = refs.get(profile.provider) ?? []
+          const described = await Promise.all(candidates.map(async name => ({
+            name, info: await ctx.credentials.describe(credentialRef(name)),
+          })))
+          const selected = described.find(row => row.info.configured) ?? described[0]
+          const profileValue = profile.settingsPath.reduce<unknown>((value, field) =>
+            value && typeof value === 'object' && Object.hasOwn(value, field) ? (value as Record<string, unknown>)[field] : undefined, section?.value)
+          return { id: profile.provider, name: profile.displayName, ref: selected?.name,
+            credential: selected && { configured: selected.info.configured, writable: selected.info.writable, source: selected.info.source },
+            priceConfigured: described.some(row => row.info.configured), profile, revision: section?.revision,
+            needsProfile: !!section && profile.settingsNs === 'llm-pi-ai' && !(profileValue as { apiKeyEnv?: string } | undefined)?.apiKeyEnv }
+        }))
+        if (request.method === 'GET') {
+          const rows = ctx.llm.listProviders().filter(row => !available.some(item => item.id === row.id))
+            .map(row => ({ id: row.id, name: row.name, needsProfile: false, priceConfigured: false }))
+          return send([...available, ...rows])
+        }
+        if (request.method !== 'POST' || request.headers['content-type'] !== 'application/json') return send({}, 405)
+        const chunks: Buffer[] = []
+        let size = 0
+        for await (const data of request.iterator({ destroyOnReturn: false })) {
+          const chunk = Buffer.from(data)
+          size += chunk.length
+          if (size > 8192) { request.resume(); return send({}, 413) }
+          chunks.push(chunk)
+        }
+        const body = z.object({ id: z.string(), ref: z.string(), value: z.string().min(1).max(4096).optional() })
+          .parse(JSON.parse(Buffer.concat(chunks).toString('utf8')))
+        const provider = available.find(row => row.id === body.id && row.ref === body.ref)
+        if (!provider?.credential?.writable) return send({}, 400)
+        if (body.value !== undefined && provider.needsProfile && provider.revision !== undefined) {
+          await ctx.settings.mutate(provider.profile.settingsNs, [
+            { op: 'set', path: [...provider.profile.settingsPath, 'apiKeyEnv'], value: body.ref },
+          ], provider.revision)
+        }
+        if (body.value === undefined) await ctx.credentials.unset(credentialRef(body.ref))
+        else await ctx.credentials.set(credentialRef(body.ref), body.value)
+        const id = providerFor(body.id)
+        if (id) await billing.operate({ action: 'api-key-changed', id })
+        return send({})
+      } catch { return send({ error: 'Provider credentials are unavailable.' }, 503) }
+    },
+  }))
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact', path: '/symphonai/billing-owner',
+    async handler(request, response) {
+      const rejection = ctx.connection.requestRejection(request)
+      if (rejection !== undefined || request.method !== 'POST') { response.writeHead(rejection ?? 405).end(); return }
+      const managed = new URL(request.url ?? '/', 'http://localhost').searchParams.get('managed') === 'true'
+      billing.setManaged(managed)
+      process.env.SYMPHONAI_BILLING_MANAGED = managed ? '1' : '0'
+      response.writeHead(204).end()
+    },
+  }))
+  ctx.effect(() => ctx.webServer.register({
     kind: 'exact', path: '/symphonai/inference-references',
     async resource(request) {
       const rejection = ctx.connection.requestRejection(request)
       if (rejection !== undefined) return new Response(null, { status: rejection })
       const names = [...new Set([...providerIds.flatMap(id => [...providers[id].apiKeys]),
         ...[...inferenceReferences(ctx).values()].flat()])]
-      return Response.json(names, { headers: { 'Cache-Control': 'no-store' } })
+      const revision = new URL(request.url ?? '/', 'http://localhost').searchParams.has('revision')
+      return Response.json(revision ? { names, revision: credentialEpoch + ':' + credentialRevision } : names, { headers: { 'Cache-Control': 'no-store' } })
     },
   }))
   ctx.effect(() => ctx.webServer.register({

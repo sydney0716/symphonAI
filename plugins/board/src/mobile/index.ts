@@ -2,6 +2,7 @@ import { X509Certificate } from 'node:crypto'
 import { access, readFile, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
+import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import { startMobile } from './api.js'
 import { mobileData, type Preview } from './adapter.js'
 import { handleDecisions } from './decisions.js'
@@ -41,7 +42,8 @@ export function registerMobile(ctx: Context) {
         close = decisions.close
         const previews = async () => raw.computer === 'ubuntu'
           ? (scope.get('symphonaiMobilePreviews') as (() => Preview[]) | undefined)?.() ?? [] : []
-        const listener = startMobile({ computer: raw.computer, port: raw.port, version: raw.version, secret, enrolled, device },
+        const listener = startMobile({ computer: raw.computer, port: raw.port, version: raw.version, secret, enrolled, device,
+          registryFile: raw.computer === 'ubuntu' ? dshHomePath('symphonai', 'mac-session-registry.json') : undefined },
           mobileData(scope, previews, decisions))
         close = () => { listener.close(); decisions.close() }
         await listener.ready

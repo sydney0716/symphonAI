@@ -34,6 +34,7 @@ if (process.isMainFrame && origin && window.location.origin === origin) {
       return () => { ipcRenderer.off('symphonai:computer-action', relay) }
     },
     ready: () => command('ready'),
+    activeConversation: (id, title) => command('active-conversation', id, title),
     openConfiguration: () => command('open-configuration'),
     openConversation: (id, sessionId) => command('open', id, sessionId),
     activate: id => command('activate', id),
@@ -45,6 +46,7 @@ if (process.isMainFrame && origin && window.location.origin === origin) {
     rename: (id, label) => command('rename', id, label),
     remove: id => command('remove', id),
     makeDefault: id => command('default', id),
+    hubSettings: (path, body) => ipcRenderer.invoke('symphonai:computers', 'hub-settings', path, body),
     providerBilling: () => command('provider-billing'),
   }
   electron.contextBridge.exposeInMainWorld('symphonaiShell', Object.freeze({

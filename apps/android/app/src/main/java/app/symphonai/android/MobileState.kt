@@ -38,7 +38,7 @@ internal class MobileState(context: Context, private val scope: CoroutineScope) 
     val previews = mutableStateMapOf<String, List<Preview>>()
     var previewLoading by mutableStateOf(false); private set
     private var previewComputer: String? = null
-    val waiting get() = decisions.flatMap { (computer, values) -> values.map { Pending(computer, it) } }
+    val waiting get() = decisions.filterKeys(::isOnline).flatMap { (computer, values) -> values.map { Pending(computer, it) } }
         .filter { answers[it.key]?.error != "Answered on the Mac" }.sortedByDescending { it.decision.time }
     val trees = mutableStateMapOf<String, List<WorkspaceTree>>()
     var route by mutableStateOf(prefs.getString("last-conversation", null)?.let { wire.decodeFromStringOrNull<Route>(it) }); private set
@@ -242,7 +242,7 @@ internal class MobileState(context: Context, private val scope: CoroutineScope) 
                     if (client !== source || !active) return@launch
                     computerInfo = info
                     coroutineScope {
-                        for (computer in info.computers.filter { it.state == "connected" }) launch {
+                        for (computer in info.computers) launch {
                             safely {
                                 val rows = source.workspaces(computer.id)
                                 val tree = rows.map { workspace ->
@@ -255,7 +255,7 @@ internal class MobileState(context: Context, private val scope: CoroutineScope) 
                             safely { loadDecisions(source, computer.id) }
                             if (computer.id == "ubuntu") loadPreviews(source, computer.id)
                         }
-                        route?.let { current -> launch { loadNewest(source, current) } }
+                        route?.takeIf { isOnline(it.computer) }?.let { current -> launch { loadNewest(source, current) } }
                         agentRoute?.let { current -> launch { loadAgents(source, current) } }
                     }
                 } catch (cancel: CancellationException) { throw cancel }
@@ -351,7 +351,7 @@ internal class MobileState(context: Context, private val scope: CoroutineScope) 
         error = null
         draft = prefs.getString(draftKey(next), "").orEmpty()
         if (remember) prefs.edit().putString("last-conversation", wire.encodeToString(next)).apply()
-        client?.let { source -> selectedLoad = scope.launch { loadNewest(source, next) } }
+        if (isOnline(next.computer)) client?.let { source -> selectedLoad = scope.launch { loadNewest(source, next) } }
     }
     fun older() {
         val current = route ?: return

@@ -1,3 +1,4 @@
+import { hubSettings } from './hub-settings.js'
 import { Button, Input, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
 import { SettingsWarning } from './settings-controls.js'
 import { useEffect, useState } from 'react'
@@ -23,9 +24,7 @@ export function PricePopup({ providerIds, close }: { providerIds: string[]; clos
     for (const id of JSON.parse(selection) as string[]) url.searchParams.append('provider', id)
     setRows(undefined)
     setError(false)
-    void fetch(url, { cache: 'no-store', signal: controller.signal }).then(async response => {
-      if (!response.ok) throw new Error('Prices unavailable.')
-      const next = await response.json() as PriceTableRow[]
+    void hubSettings<PriceTableRow[]>(url.pathname + url.search, undefined, controller.signal).then(next => {
       if (!controller.signal.aborted) setRows(next)
     }).catch(() => { if (!controller.signal.aborted) setError(true) })
     return () => controller.abort()

@@ -137,15 +137,29 @@ export function registerSessionPickers(ctx: Context) {
   }
   ctx.effect(() => {
     const stopActions = bridge.receive(action => {
-      if (action.type === 'open') ctx.uiWorkspace.openSession(action.sessionId as SessionId)
-      else {
+      if (action.type === 'open') {
+        const id = action.sessionId as SessionId
+        if (mainSession() === id) {
+          const row = sessions.list.getSnapshot().byId[id]
+          if (row && !row.blank) void bridge.activeConversation(id, row.displayTitle).catch(() => {})
+        }
+        ctx.uiWorkspace.openSession(id)
+      } else {
         if (action.draft) pendingDraft = action.draft
         pendingNewSession = true
         startIncoming()
       }
     })
-    const stopWorkspaces = ctx.workspaces.list.subscribe(startIncoming)
-    return () => { stopActions(); stopWorkspaces() }
+    let announced = false
+    const ready = () => {
+      if (announced || ctx.workspaces.list.getSnapshot().phase !== 'ready' || sessions.list.getSnapshot().phase !== 'ready') return
+      announced = true
+      void bridge.ready().catch(() => {})
+    }
+    const stopWorkspaces = ctx.workspaces.list.subscribe(() => { startIncoming(); ready() })
+    const stopSessions = sessions.list.subscribe(ready)
+    ready()
+    return () => { stopActions(); stopWorkspaces(); stopSessions() }
   })
   ctx.slots.inject('conversation.hero.workspace', () => ctx.slots.register({
     name: 'conversation.hero.workspace', priority: -10,

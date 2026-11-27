@@ -4,7 +4,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { computerBridge } from './computers.js'
 import { InlineWarning } from './inline-warning.js'
 
-export const macSettingsHint = 'Change this on This Mac.'
+const homeSettingsHint = 'Managed by Home'
 export const remoteSettings = () => window.symphonaiShell?.computer?.remote === true
 
 function OpenMacConfiguration() {
@@ -23,8 +23,9 @@ function OpenMacConfiguration() {
 }
 
 export function registerRemoteSettings(ctx: Context) {
-  if (!remoteSettings()) return
-  ctx.slots.inject('settings.action', () => ctx.slots.register({
+  const bridge = computerBridge()
+  if (!bridge) return
+  if (remoteSettings()) ctx.slots.inject('settings.action', () => ctx.slots.register({
     name: 'settings.action', id: 'open-document', order: 0, priority: -10,
   }, OpenMacConfiguration))
   ctx.effect(() => {
@@ -34,20 +35,35 @@ export function registerRemoteSettings(ctx: Context) {
     document.head.append(style)
     return () => style.remove()
   })
-  ctx.slots.inject('settings.section', () => {
-    const original = ctx.slots.entriesOfSlot('settings.section').find(entry => entry.options.id === 'models')
-    if (!original) return () => {}
-    const Stock = original.component as ComponentType<Record<string, unknown>>
-    return ctx.slots.register({
-      name: 'settings.section', id: 'models', order: original.options.order ?? 10, label: '',
-      priority: -10,
-      inject: () => original.inject?.() ?? {},
-    }, (props: Record<string, unknown>) => <Tooltip label={macSettingsHint} side="bottom">
-      <div title={macSettingsHint} tabIndex={0}>
-        <fieldset disabled style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}>
-          <Stock {...props} renderSlot={() => null}/>
-        </fieldset>
-      </div>
-    </Tooltip>)
+  ctx.effect(() => {
+    let dispose: (() => void) | undefined
+    let revision = 0
+    const refresh = () => {
+      const attempt = ++revision
+      void bridge.snapshot().then(snapshot => {
+        if (attempt !== revision) return
+        const managed = snapshot.defaultId !== window.symphonaiShell?.computer?.id
+        if (managed && !dispose) {
+          dispose = ctx.slots.inject('settings.section', () => {
+            const original = ctx.slots.entriesOfSlot('settings.section').find(entry => entry.options.id === 'models')
+            if (!original) return () => {}
+            const Stock = original.component as ComponentType<Record<string, unknown>>
+            return ctx.slots.register({
+              name: 'settings.section', id: 'models', order: original.options.order ?? 10, label: '',
+              priority: -10, inject: () => original.inject?.() ?? {},
+            }, (props: Record<string, unknown>) => <Tooltip label={homeSettingsHint} side="bottom">
+              <div title={homeSettingsHint} tabIndex={0}>
+                <fieldset disabled style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}>
+                  <Stock {...props} renderSlot={() => null}/>
+                </fieldset>
+              </div>
+            </Tooltip>)
+          })
+        } else if (!managed && dispose) { dispose(); dispose = undefined }
+      }).catch(() => {})
+    }
+    const unsubscribe = bridge.subscribe(refresh)
+    refresh()
+    return () => { revision++; unsubscribe(); dispose?.() }
   })
 }

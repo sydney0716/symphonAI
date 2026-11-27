@@ -289,12 +289,12 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 items(tree.conversations, key = { "conversation:${computer.id}:${tree.workspace.id}:${it.id}" }) { item ->
-                    val available = state.isOnline(computer.id)
-                    Column(Modifier.padding(start = 20.dp).fillMaxWidth().clickable(enabled = available) { onOpen(Route(computer.id, item.id, item.title)) }
+                    val available = item.available && state.isOnline(computer.id)
+                    Column(Modifier.padding(start = 20.dp).fillMaxWidth().clickable { onOpen(Route(computer.id, item.id, item.title)) }
                         .padding(vertical = 9.dp)) {
-                        Text(item.title, color = if (available) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(item.title, color = if (available) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f))
                         val activity = item.updatedAt.takeIf { it > 0 }?.let { DateUtils.getRelativeTimeSpanString(it).toString() }
-                        val marker = if (item.waiting) "Waiting" else if (item.running) "Running" else null
+                        val marker = if (available && item.waiting) "Waiting" else if (available && item.running) "Running" else null
                         val description = listOfNotNull(marker, activity).joinToString(" · ")
                         if (description.isNotEmpty()) Text(description, style = MaterialTheme.typography.labelSmall)
                     }
@@ -329,9 +329,10 @@ class MainActivity : ComponentActivity() {
 @Composable private fun ConversationScreen(state: MobileState, current: Route) {
     val page = state.transcript
     val rows = page?.items.orEmpty()
+    val online = state.isOnline(current.computer)
     val scroll = rememberLazyListState()
     var followLatest by remember { mutableStateOf(true) }
-    if (!state.isOnline(current.computer) && state.connection == Connection.CONNECTED) StatusBar("Offline on ${state.computerInfo?.computers?.firstOrNull { it.id == current.computer }?.title ?: current.computer}")
+    if (!online && state.connection == Connection.CONNECTED) StatusBar(if (current.computer == "mac") "This Mac is offline" else "Ubuntu is offline")
     LaunchedEffect(scroll) {
         scroll.interactionSource.interactions.collectLatest { interaction ->
             when (interaction) {
@@ -369,8 +370,8 @@ class MainActivity : ComponentActivity() {
                     Text(if (state.loadingOlder) "Loading…" else "Load earlier messages")
                 }
             }
-            if (page == null) item { Text("Loading conversation…", Modifier.padding(16.dp)) }
-            else if (rows.isEmpty()) item { Text("No messages yet", Modifier.padding(16.dp)) }
+            if (page == null && online) item { Text("Loading conversation…", Modifier.padding(16.dp)) }
+            if (page != null && rows.isEmpty()) item { Text("No messages yet", Modifier.padding(16.dp)) }
             items(rows, key = { it.id }) { item -> TranscriptRow(item) }
         }
         if (current.parent == null) {
@@ -379,9 +380,9 @@ class MainActivity : ComponentActivity() {
                 waiting.forEach { pending -> key(pending.key) { DecisionCard(state, pending) } }
             }
             state.error?.let { StatusBar(it) }
-            val online = state.isOnline(current.computer)
             Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
-                OutlinedTextField(state.draft, state::editDraft, label = { Text("Message") }, modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 5)
+                OutlinedTextField(state.draft, state::editDraft, label = { Text("Message") }, enabled = online,
+                    modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 5)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.align(Alignment.End)) {
                     if (page?.running == true) TextButton(enabled = online && !state.actionBusy, onClick = state::stop) { Text("Stop") }
                     Button(enabled = online && !state.actionBusy && state.draft.isNotBlank(), onClick = {

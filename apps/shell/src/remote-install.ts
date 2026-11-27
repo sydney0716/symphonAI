@@ -273,6 +273,54 @@ root="$home/server/current"
 DSH_HOME="$home" "$root/node" "$root/server.mjs" "$1"
 `, [option])
 
+function credentialProcess(host: string | undefined, command: string) {
+  const env = { ...process.env, ELECTRON_RUN_AS_NODE: '1',
+    DSH_HOME: process.env.DSH_HOME || join(homedir(), '.symphonai-app'),
+    SYMPHONAI_CREDENTIAL_ANCHOR: macAnchor() }
+  return host
+    ? spawn('/usr/bin/ssh', [...sshArguments(host), credentialRemote(command)], { stdio: ['pipe', 'pipe', 'ignore'] })
+    : spawn(process.execPath, [fileURLToPath(new URL('./server.js', import.meta.url)), command], { env, stdio: ['pipe', 'pipe', 'ignore'] })
+}
+
+async function transferCredentials(host: string, names: unknown, migrate: boolean) {
+  const allowed = credentialNames(names).filter(inferenceReference)
+  const from = credentialProcess(migrate ? undefined : host, migrate ? '--export-hub-state' : '--export-inference')
+  const to = credentialProcess(migrate ? host : undefined, migrate ? '--import-hub-state' : '--sync-credentials')
+  const complete = (child: typeof from) => new Promise<void>((resolve, reject) => {
+    child.once('error', reject)
+    child.once('close', code => code === 0 ? resolve() : reject(new Error('Credential process failed.')))
+  })
+  const timeout = setTimeout(() => { from.kill(); to.kill() }, 30_000)
+  try {
+    from.stdin.on('error', () => {})
+    from.stdin.end(JSON.stringify({ names: allowed }))
+    const result = (async () => {
+      let reply = ''
+      for await (const chunk of to.stdout) {
+        reply += chunk
+        if (reply.length > 256 * 1024) throw new Error('Credential response is too large.')
+      }
+      return credentialReply(reply)
+    })()
+    const [reply] = await Promise.all([result, pipeline(from.stdout, to.stdin), complete(from), complete(to)])
+    return reply
+  } catch { throw new Error('Could not transfer API keys between Home and This Mac.') }
+  finally { clearTimeout(timeout); from.kill(); to.kill() }
+}
+
+export const pullHubCredentials = (host: string, names: unknown) => transferCredentials(host, names, false)
+export const migrateHubCredentials = (host: string, names: unknown) => transferCredentials(host, names, true)
+
+export async function clearMacBilling() {
+  const child = credentialProcess(undefined, '--strip-local-billing')
+  child.stdin.end('{}')
+  const exited = new Promise<number | null>((resolve, reject) => { child.once('error', reject); child.once('close', resolve) })
+  let result = ''
+  for await (const chunk of child.stdout) result += chunk
+  if (await exited !== 0) throw new Error('Could not remove local billing.')
+  credentialReply(result)
+}
+
 function credentialReply(raw: string): Record<string, unknown> {
   let reply
   try { reply = JSON.parse(raw) }

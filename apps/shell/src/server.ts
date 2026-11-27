@@ -865,7 +865,7 @@ export function credentialDocument(anchor: string, text: string) {
 
 const credentialFile = join(home, '.credentials.yaml')
 export const ubuntuCredentialError = 'Ubuntu’s credential file could not be parsed. No API keys were written.'
-const anchor = join(runtime, 'package.json')
+const anchor = process.env.SYMPHONAI_CREDENTIAL_ANCHOR ?? join(runtime, 'package.json')
 
 async function ubuntuCredentials() {
   try { return credentialDocument(anchor, (await optional(credentialFile)) ?? '') }
@@ -875,7 +875,7 @@ async function ubuntuCredentials() {
 export const inferenceReference = (name: string) => referenceName.test(name) &&
   !/(?:^|_)(?:ADMIN|BILLING|MANAGEMENT)(?:_|$)/iu.test(name)
 
-async function mergeCredentials(incoming: CredentialRefs, allowed: string[], synchronize = false) {
+async function mergeCredentials(incoming: CredentialRefs, allowed: string[], synchronize = false, deleteNames: readonly string[] = []) {
   const { withFileLock, writeFileAtomic } = credentialPackages(anchor)('@deepseek-ai/dsh-atomic-write') as {
     withFileLock<T>(file: string, action: () => Promise<T>, options: { waitMs: number }): Promise<T>
     writeFileAtomic(file: string, content: string, options: { mode: number; dirMode: number }): Promise<void>
@@ -898,11 +898,14 @@ async function mergeCredentials(incoming: CredentialRefs, allowed: string[], syn
         if (!Object.hasOwn(incoming, name) && doc.deleteIn(['refs', name])) result.removed.push(name)
       }
     }
+    for (const name of deleteNames) {
+      if (doc.deleteIn(['refs', name])) result.removed.push(name)
+    }
     for (const [name, value] of Object.entries(incoming)) {
       const existing = Object.hasOwn(refs, name)
       if (synchronize && existing && refs[name] === value) continue
       if (existing && !overwrite.has(name)) {
-        result.skipped.push(name)
+        if (refs[name] !== value) result.skipped.push(name)
         continue
       }
       if (doc.get('version') === undefined) doc.set('version', 1)
@@ -934,8 +937,39 @@ async function readCredentialInput() {
     if (bytes > 4 * 1024 * 1024) throw new Error('Credential transfer is too large.')
     chunks.push(chunk)
   }
-  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')) as { rows?: unknown; refs?: unknown; replace?: unknown } }
+  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')) as { rows?: unknown; refs?: unknown; replace?: unknown; names?: unknown; ledger?: unknown } }
   catch { throw new Error('Invalid credential transfer.') }
+}
+
+const billingNames = ['SYMPHONAI_ANTHROPIC_ADMIN_KEY', 'SYMPHONAI_OPENAI_ADMIN_KEY', 'SYMPHONAI_XAI_MANAGEMENT_KEY']
+const billingLedger = join(state, 'billing', 'providers.json')
+
+function inferenceNames(input: unknown) {
+  if (!Array.isArray(input) || input.some(name => typeof name !== 'string' || !inferenceReference(name))) {
+    throw new Error('Invalid inference references.')
+  }
+  return input as string[]
+}
+
+async function mergeBillingLedger(value: unknown) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid billing ledger.')
+  const current = JSON.parse(await optional(billingLedger) ?? '{}') as Record<string, Record<string, unknown>>
+  const conflicts: string[] = []
+  for (const provider of ['anthropic', 'openai', 'deepseek', 'moonshot', 'xai']) {
+    if (!Object.hasOwn(value, provider)) continue
+    const incoming = (value as Record<string, Record<string, unknown>>)[provider]
+    if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) throw new Error('Invalid billing ledger.')
+    const entry = current[provider] ?? {}
+    for (const key of ['entries', 'drops', 'sample', 'since', 'team', 'keyId']) {
+      if (!Object.hasOwn(incoming, key)) continue
+      if (entry[key] === undefined || Array.isArray(entry[key]) && !(entry[key] as unknown[]).length) entry[key] = incoming[key]
+      else if (JSON.stringify(entry[key]) !== JSON.stringify(incoming[key])) conflicts.push(provider + ' ' + key)
+    }
+    current[provider] = entry
+  }
+  await mkdir(join(state, 'billing'), { recursive: true, mode: 0o700 })
+  await publish(billingLedger, JSON.stringify(current))
+  return conflicts
 }
 
 async function credentialCommand(command: string) {
@@ -946,7 +980,31 @@ async function credentialCommand(command: string) {
       return
     }
     const input = await readCredentialInput()
+    if (command === '--export-inference' || command === '--export-hub-state') {
+      const { refs } = await ubuntuCredentials()
+      const names = inferenceNames(input.names)
+      const migrate = command === '--export-hub-state'
+      const allowed = new Set(migrate ? [...names, ...billingNames] : names)
+      process.stdout.write(JSON.stringify({ refs: Object.fromEntries(Object.entries(refs).filter(([name]) => allowed.has(name))),
+        ...(migrate ? { ledger: JSON.parse(await optional(billingLedger) ?? '{}') } : {}) }))
+      return
+    }
+    if (command === '--strip-local-billing') {
+      await mergeCredentials({}, [], false, billingNames)
+      await rm(billingLedger, { force: true })
+      console.log('{}')
+      return
+    }
+    if ((command === '--sync-credentials' || command === '--import-hub-state') && input.refs === undefined) {
+      throw new Error('Credential export failed.')
+    }
     const refs = referenceMap(input.refs ?? {})
+    if (command === '--import-hub-state') {
+      if (Object.keys(refs).some(name => !inferenceReference(name) && !billingNames.includes(name))) throw new Error('Invalid credential transfer.')
+      const result = await mergeCredentials(refs, [])
+      console.log(JSON.stringify({ kept: [...result.skipped, ...await mergeBillingLedger(input.ledger)] }))
+      return
+    }
     if (command === '--sync-credentials') {
       if (Object.keys(refs).some(name => !inferenceReference(name))) throw new Error('Invalid credential transfer.')
       console.log(JSON.stringify(await mergeCredentials(refs, Object.keys(refs), true)))
@@ -1090,7 +1148,7 @@ async function leaseMac() {
 const entry = basename(process.argv[1] ?? '')
 if (entry === 'server.mjs' || entry === 'server.js') {
   const command = process.argv[2] ?? ''
-  const credentialCommands = ['--credential-names', '--merge-credentials', '--sync-credentials', '--import-install-state']
+  const credentialCommands = ['--credential-names', '--merge-credentials', '--sync-credentials', '--import-install-state', '--export-inference', '--export-hub-state', '--import-hub-state', '--strip-local-billing']
   const task = command === '--mobile-relay' ? relayMac()
     : credentialCommands.includes(command) ? credentialCommand(command)
     : process.argv.includes('--run-caddy') ? runCaddy(false)

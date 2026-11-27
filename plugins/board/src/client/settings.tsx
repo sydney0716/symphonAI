@@ -1,4 +1,5 @@
-import { macSettingsHint, registerRemoteSettings, remoteSettings } from './shared-settings.js'
+import { hubSettings, useHubSettings } from './hub-settings.js'
+import { registerRemoteSettings, remoteSettings } from './shared-settings.js'
 import { Button, Input } from '@deepseek-ai/dsh-client-ui-primitives'
 import { Phones } from './phones.js'
 import { SettingsActions, SettingsMenuItem, SettingsSelect, SettingsWarning as InlineWarning, settingsTableStyles } from './settings-controls.js'
@@ -57,6 +58,7 @@ function ComputerSettings() {
 }
 
 function SymphonAISettings({ form }: { form: RolesForm }) {
+  const hub = useHubSettings()
   const [harnessVersion, setHarnessVersion] = useState<string>()
   useEffect(() => {
     if (!window.symphonaiShell) return
@@ -73,14 +75,17 @@ function SymphonAISettings({ form }: { form: RolesForm }) {
   }, [])
   return <div className="symphonai-settings" aria-label="SymphonAI settings">
     <style>{settingsTableStyles}</style>
-    <header className="settings-heading"><h2>SymphonAI</h2>
+    <header className="settings-heading"><h2>SymphonAI<InlineWarning message={hub.unavailable ? 'Home is offline' : undefined}/></h2>
       {harnessVersion && <span>Harness {harnessVersion}</span>}
     </header>
-    {remoteSettings() ? <><Phones/><AwakeSetting/></> : <><ComputerSettings/><RolesSettings form={form}/></>}
+    {<ComputerSettings/>}<RolesSettings form={form}/>{hub.remote && <Phones/>}{remoteSettings() && <AwakeSetting/>}
   </div>
 }
 
 function RolesSettings({ form }: { form: RolesForm }) {
+  const hub = useHubSettings()
+  const bridged = !!computerBridge()
+  const [hubRoles, setHubRoles] = useState<RoleSettings>()
   const state = useSyncExternalStore(listener => form.subscribe(listener), () => form.getSnapshot(), () => form.getSnapshot())
   const writing = useRef(false)
   const [saving, setSaving] = useState<string>()
@@ -92,9 +97,11 @@ function RolesSettings({ form }: { form: RolesForm }) {
     let timer: ReturnType<typeof setTimeout>
     const load = async () => {
       try {
-        const response = await fetch(new URL('symphonai/models', document.baseURI), { credentials: 'same-origin', cache: 'no-store', signal: controller.signal })
-        if (!response.ok) throw new Error('Models unavailable')
-        const value = await response.json() as { models: CatalogModel[]; partial: boolean }
+        const [value, settings] = await Promise.all([
+          hubSettings<{ models: CatalogModel[]; partial: boolean }>('/symphonai/models', undefined, controller.signal),
+          bridged ? hubSettings<{ 'symphonai-board'?: Settings }>('/symphonai/shared-settings', undefined, controller.signal) : undefined,
+        ])
+        if (!controller.signal.aborted && settings) setHubRoles(settings['symphonai-board']?.roles ?? roleDefaults())
         if (!Array.isArray(value.models)) throw new Error('Invalid models')
         if (!controller.signal.aborted) { setDirectory(value); setCatalogFailed(false) }
       } catch { if (!controller.signal.aborted) setCatalogFailed(true) }
@@ -102,8 +109,8 @@ function RolesSettings({ form }: { form: RolesForm }) {
     }
     void load()
     return () => { controller.abort(); clearTimeout(timer) }
-  }, [])
-  const values = state.value?.roles ?? roleDefaults()
+  }, [hub.id, hub.unavailable, bridged])
+  const values = hubRoles ?? state.value?.roles ?? roleDefaults()
   const catalog = new Map(directory?.models.map(model => [modelKey(model), model]))
   useEffect(() => {
     if (!feedback || feedback.failed) return
@@ -111,9 +118,9 @@ function RolesSettings({ form }: { form: RolesForm }) {
     return () => clearTimeout(timer)
   }, [feedback])
   const save = async (control: string, op: Parameters<RolesForm['mutate']>[0][number]) => {
-    if (writing.current || remoteSettings()) return false
+    if (writing.current || hub.unavailable) return false
     const current = form.getSnapshot()
-    if (current.status !== 'ready' || !current.writable || current.revision !== state.revision) {
+    if (!bridged && (current.status !== 'ready' || !current.writable || current.revision !== state.revision)) {
       setFeedback({ control, text: 'Settings changed or are read-only. Try again.', failed: true })
       return false
     }
@@ -121,6 +128,15 @@ function RolesSettings({ form }: { form: RolesForm }) {
     setSaving(control)
     setFeedback(undefined)
     try {
+      if (bridged) {
+        const [, role, field] = op.path
+        if (!roles.some(item => item === role) || (field !== 'model' && field !== 'limit') || op.op !== 'set') return false
+        const updated = { ...values, [role]: { ...values[role as keyof RoleSettings], [field]: op.value } }
+        await hubSettings('/symphonai/shared-settings?mode=roles', { 'symphonai-board': { roles: updated } })
+        setHubRoles(updated)
+        setFeedback({ control, text: 'Saved' })
+        return true
+      }
       if (await form.mutate([op], state.revision)) {
         setFeedback({ control, text: 'Saved' })
         return true
@@ -137,8 +153,8 @@ function RolesSettings({ form }: { form: RolesForm }) {
   }
   const result = (control: string): ReactNode => feedback?.control === control
     ? feedback.failed ? <InlineWarning message={feedback.text}/> : <span role="status">Saved</span> : null
-  const shared = remoteSettings()
-  const disabled = shared || !!saving || state.status !== 'ready' || !state.writable
+  const disabled = hub.unavailable || !!saving || (bridged ? !hubRoles : state.status !== 'ready' || !state.writable)
+  const reason = hub.unavailable ? (hub.remote && !remoteSettings() ? 'Managed by Home · Home is offline' : 'Home is offline') : hub.remote && !remoteSettings() ? 'Managed by Home' : undefined
       return <section aria-labelledby="symphonai-settings-roles">
         <header className="settings-heading"><h3 id="symphonai-settings-roles">Roles{state.status === 'loading' && <span role="status"> · Loading…</span>}
           <InlineWarning message={state.status !== 'ready' && state.status !== 'loading' ? 'Settings are unavailable.'
@@ -157,7 +173,7 @@ function RolesSettings({ form }: { form: RolesForm }) {
             const limitControl = role + '-limit'
             return <tr key={role}><th scope="row">{label}</th>
               <td><div className="settings-cell"><SettingsSelect label={label + ' model'} disabled={disabled} value={key}
-                reason={shared ? macSettingsHint : undefined}
+                reason={reason}
                 items={[
                   { id: '', label: 'Same as Orchestration' },
                   ...(missing ? [{ id: key, label: modelLabel, disabled: true }] : []),
@@ -169,7 +185,7 @@ function RolesSettings({ form }: { form: RolesForm }) {
                     value: selected ? { provider: selected.provider, model: selected.model } : '' })
                 }}/>{result(modelControl)}</div></td>
               <td><div className="settings-cell"><SettingsSelect label={label + ' limit'} disabled={disabled} value={String(values[role].limit)}
-                reason={shared ? macSettingsHint : undefined} items={['1', '2', '3'].map(id => ({ id, label: id }))}
+                reason={reason} items={['1', '2', '3'].map(id => ({ id, label: id }))}
                 onSelect={id => { void save(limitControl, { op: 'set', path: ['roles', role, 'limit'], value: Number(id) }) }}/>
                 {result(limitControl)}</div></td>
             </tr>
