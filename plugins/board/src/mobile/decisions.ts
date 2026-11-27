@@ -3,12 +3,8 @@ import type { Context } from '@deepseek-ai/cordis'
 import { pendingFor } from '../decide.js'
 import { MobileError } from './api.js'
 
-export type PhoneDecision = {
-  id: string; session: string; time: number; kind: 'question' | 'tool'; title: string
-  options: { label: string; description?: string }[]; custom: boolean; multi: boolean
-  detail?: string; tool?: string; reason?: string; summary?: string
-}
-type Answer = { selected: string[]; custom?: string }
+import type { Answer, PhoneDecision } from './protocol.js'
+
 type Entry = { row: PhoneDecision; apply(answer: Answer): void }
 
 function readAnswer(input: unknown, row: PhoneDecision): Answer {

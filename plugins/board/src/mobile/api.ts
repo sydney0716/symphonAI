@@ -7,12 +7,9 @@ import { dirname, isAbsolute } from 'node:path'
 import { isIP } from 'node:net'
 import type { Duplex } from 'node:stream'
 
-export type Computer = 'ubuntu' | 'mac'
-export type MobileChange = {
-  type: 'conversation.changed' | 'list.changed' | 'decision.changed' | 'agents.changed' | 'computer.changed' | 'previews.changed'
-  computer?: Computer
-  session?: string
-}
+import type { Computer, Device, EventFrame, Info, MobileChange } from './protocol.js'
+export type { Computer, MobileChange } from './protocol.js'
+
 export type MobileRequest = {
   method: 'GET' | 'POST'
   path: string[]
@@ -136,7 +133,7 @@ export function startMobile(config: MobileConfig, data: MobileData) {
   let refreshing = false
   const currentRelay = () => [...registrations.values()].at(-1) ?? config.mac?.()
   let sequence = Date.now() * 1000
-  const history: { event: MobileChange; seq: number }[] = []
+  const history: EventFrame[] = []
   const peers = new Map<Peer, string | undefined>()
   const sends = new Map<string, number[]>()
   const known = new Map<string, number>()
@@ -273,7 +270,7 @@ export function startMobile(config: MobileConfig, data: MobileData) {
     pairAttempts.set(source, { count: 1, until: now + 60_000 })
     return true
   }
-  const computers = () => config.computer === 'mac'
+  const computers = (): Device[] => config.computer === 'mac'
     ? [{ id: 'mac', title: 'This Mac', state: 'connected' }]
     : [{ id: 'ubuntu', title: 'Ubuntu', state: 'connected' }, { id: 'mac', title: 'This Mac', state: macOnline ? 'connected' : 'offline' }]
   const checkMac = async () => {
@@ -318,7 +315,7 @@ export function startMobile(config: MobileConfig, data: MobileData) {
       if (!name) return json(response, 401, { error: 'Unauthorized.' })
       if (request.method === 'GET' && url.pathname === '/v1/info') {
         if (config.computer === 'ubuntu') await checkMac()
-        return json(response, 200, { apiVersion: 1, serverVersion: config.version, computers: computers() })
+        return json(response, 200, { apiVersion: 1, serverVersion: config.version, computers: computers() } satisfies Info)
       }
       const route = /^\/v1\/computers\/(mac|ubuntu)\/(.+)$/.exec(url.pathname)
       if (!route) throw new MobileError(404, 'Route not found.')

@@ -496,46 +496,40 @@ in `next.config.js`. No Next.js version is pinned by this repository.
 
 ### Android app
 
-The Kotlin and Material 3 app uses the versioned SymphonAI mobile API. When
-you pair, Android generates the private key in its Keystore and sends only
-a certificate request to Ubuntu. Use the Android app’s Settings to scan a
-new pairing code and replace its key or to check the app and server versions.
-Already enrolled phones continue to work with their existing certificate until
-it expires or you remove the device.
+SymphonAI for Android uses React Native and Expo SDK 58. Scan the pairing QR
+in SymphonAI to connect to Home. A native Kotlin module generates the signing
+key in Android Keystore, uploads the certificate request, and uses the local
+key for mobile API and Preview connections. Settings shows the paired server
+and app version and lets you re-pair or remove pairing. An in-place update
+signed by the same release key keeps the existing pairing.
 
 Run `pnpm run android:setup` on an Apple Silicon or Intel Mac, or on x86-64
-Ubuntu. Setup downloads and verifies pinned Temurin 17 and Android
-command-line tools under `~/.symphonai-app/android-tools/`. It prints the
-Android SDK licence name before accepting it and installs platform-tools,
-Android platform 37.0, and build-tools 36.0.0.
+Ubuntu. Setup installs Temurin 17 and Android command-line tools under
+`~/.symphonai-app/android-tools/`, plus platform-tools, platform 37.0,
+build-tools 37.0.0, NDK 28.2.13676358, and CMake 3.22.1.
 
-Run `pnpm run android:build` for `dist/SymphonAI-<version>.apk`. The build
-uses the managed tools automatically. An existing JDK 17 and SDK with those
-packages also work through `JAVA_HOME` and `ANDROID_HOME`. Gradle caches are
-stored in `~/.symphonai-app/android-tools/gradle`. Gradle 9.8.1 and AGP 9.2.0
-build with Kotlin 2.2.21. The app supports Android 10 and later and targets
-Android 17.
+Run `pnpm run android:build` to regenerate the native project with Expo prebuild
+and build `dist/SymphonAI-<version>.apk` with the local Gradle wrapper. The build
+also accepts a compatible JDK and SDK through `JAVA_HOME` and `ANDROID_HOME`.
+The release supports Android 10 and later. To build the previous native app, run
+`sh apps/android/setup-tools.sh` and then `pnpm run android:build:legacy`.
 
-The first build creates its release signing identity under
-`~/.symphonai-app/android-signing/`. Keep the keystore and its password file
-backed up together. Losing the signing identity means you must uninstall the
-previous app before installing a build signed by a new key. To install, copy
-the APK to Downloads and open it, or use `adb install -r path/to/SymphonAI-0.1.0.apk`
-with a paired [wireless ADB connection](https://developer.android.com/tools/adb#wireless-android11-command-line).
+The first release build creates its signing identity under
+`~/.symphonai-app/android-signing/`. Back up `release.p12` and its password file
+together. To install, copy the APK to Downloads and open it, or use
+`adb install -r dist/SymphonAI-0.2.0.apk` over
+[USB or wireless ADB](https://developer.android.com/tools/adb#wireless-android11-command-line).
 
-The app uses AndroidX Activity and Compose, OkHttp, Kotlin coroutines,
-kotlinx.serialization, the Compose Multiplatform Markdown renderer, and
-ZXing Android Embedded for QR scanning.
-Each is distributed under Apache License 2.0. Versions and resolved
-transitive dependencies are pinned in `apps/android`.
+Open the drawer with **☰** or swipe in from the left. Choose a device and
+workspace to start a conversation. Pending decisions appear in **Waiting** and
+inside each chat. The first answer from the desktop or phone applies. The
+drawer’s **Agents** screen shows running agents across devices. A conversation’s
+**⋯** menu opens its own agents and their read-only transcripts.
 
-The Android drawer shows pending decisions in **Waiting**. Open the
-conversation to answer a card. The first answer from either device applies.
-The **Agents** tab shows agent and loop
-progress and opens an agent’s transcript read-only. Agent messaging is
-available in the Mac app.
+When a conversation’s device publishes previews, its **⋯** menu includes
+**Preview**. The page opens in a native WebView that uses the device certificate
+for the paired server and its numeric preview subdomains.
 
-Open **Preview** from the Ubuntu computer menu or an Ubuntu conversation’s
-top bar. The app uses the device certificate for published Ubuntu preview
-hosts under the configured DuckDNS or Cloudflare name. Preview pages open inside the app.
-Element picking remains in the Mac app.
+Run `pnpm run mobile:web` and open the localhost address printed by Expo to
+browse the same screens with sample data. You can also open that address as a
+local web preview from SymphonAI.

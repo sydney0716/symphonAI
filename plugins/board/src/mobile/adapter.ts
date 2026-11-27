@@ -12,8 +12,9 @@ import type { handleDecisions } from './decisions.js'
 import { MobileError, type MobileData, type MobileChange, type MobileRequest } from './api.js'
 
 type Registry = { archivedSessionIds: readonly SessionId[]; list(): { id: string; title: string; sessionIds: readonly SessionId[] }[] }
-export type Preview = { id: string; name: string; port: number; state: 'running' | 'stopped'; address?: string }
-type Item = { id: string; time: number; kind: string; text?: string; name?: string; summary?: string; state?: string; excerpt?: string }
+import type { Agents, Conversation, PhoneDecision, Preview, Transcript, TranscriptItem, Workspace } from './protocol.js'
+export type { Preview } from './protocol.js'
+
 const ungrouped = 'ungrouped'
 const dict = (value: unknown): Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
 const string = (value: unknown) => typeof value === 'string' ? value : undefined
@@ -37,7 +38,7 @@ function conversationOwner(rows: readonly SessionSummary[], archived: ReadonlySe
 }
 
 function transcript(events: readonly { event: SessionWireEvent }[]) {
-  const items = new Map<string, Item>()
+  const items = new Map<string, TranscriptItem>()
   for (const { event } of events) {
     const data = dict(event.data)
     const time = event.time
@@ -93,6 +94,8 @@ async function applyBoardAnswer(ctx: Context, item: PendingDecision, body: Recor
 export function mobileData(ctx: Context, previews: () => Promise<Preview[]>, decisions: ReturnType<typeof handleDecisions>): MobileData {
   const registry = ctx.get('workspaceRegistry') as Registry
   const board: BoardService = ctx.symphonaiBoard
+  const streaming = new Map<SessionId, TranscriptItem>()
+  const streamNotices = new Map<SessionId, ReturnType<typeof setTimeout>>()
   const firstSeen = new Map<string, number>()
   const listeners = new Set<(event: MobileChange) => void>()
   let check: ReturnType<typeof setInterval> | undefined
@@ -113,12 +116,12 @@ export function mobileData(ctx: Context, previews: () => Promise<Preview[]>, dec
       const plan = entry?.plan
       return { item, data: {
         id: item.key, session: item.session,
-        conversation: row.projections?.values.title ?? 'Conversation', time: firstSeen.get(item.key),
+        conversation: row.projections?.values.title ?? 'Conversation', time: firstSeen.get(item.key)!,
         kind: plan ? 'plan' : loop ? 'merge' : 'question', title: plan?.summary ?? item.question,
         detail: plan?.outcome ?? entry?.question?.context ?? loop?.reason,
         specs: plan?.drafts.map(draft => draft.description) ?? [], options: item.options,
-        custom: item.custom, multi: false,
-      } }
+        custom: item.custom, multi: false, customOption: item.custom ? 'Keep planning' : undefined,
+      } satisfies PhoneDecision }
     }))
   }
   const watch = () => {
@@ -142,6 +145,21 @@ export function mobileData(ctx: Context, previews: () => Promise<Preview[]>, dec
     if (!/^[a-z0-9_-]{1,100}$/i.test(requestId)) throw new MobileError(400, 'Invalid request identity.')
     return ctx.sessionController.prompt({ sessionId: id, requestId, mode: 'queue', content: [{ type: 'text', text }] }, signal)
   }
+  const agentRows = async (root: string): Promise<Agents> => {
+    const snapshot = await board.store.read(root)
+    const state = (agent: typeof snapshot.agents[number], entry: typeof snapshot.agents[number]['entries'][number]) =>
+      entry.stopped ? 'stopped' : entry.error ? 'failed' : entry.report ? 'finished'
+        : ctx.agents.get(agent.id as SessionId)?.status === 'running' ? 'running' : 'waiting'
+    const specTitle = (entry: typeof snapshot.agents[number]['entries'][number] | undefined) => entry?.spec?.description ?? entry?.plan?.summary
+    return { agents: snapshot.agents.filter(agent => agent.id !== root).map(agent => {
+      const entry = agent.entries.at(-1)
+      return { id: agent.id, title: agent.label, role: agent.role, model: agent.model?.name,
+        state: entry ? state(agent, entry) : 'idle', spec: specTitle(entry) }
+    }), loops: (snapshot.loops ?? []).map(loop => ({ id: loop.id, title: loop.plan_id, state: loop.state,
+      specs: snapshot.agents.flatMap(agent => agent.entries.filter(entry => entry.loop_id === loop.id).map(entry => ({
+        id: entry.spec_id ?? entry.id, title: specTitle(entry) ?? entry.id, state: state(agent, entry),
+      }))) })) } satisfies Agents
+  }
   async function request(input: MobileRequest, catalog?: Awaited<ReturnType<typeof summaries>>): Promise<unknown> {
     const { method, path, query, signal, body = {} } = input
     const [area, target, action] = path
@@ -158,7 +176,7 @@ export function mobileData(ctx: Context, previews: () => Promise<Preview[]>, dec
         return { workspaces: entries }
       }
       if (area === 'workspaces' && path.length === 1) {
-        return { workspaces: [...registry.list().map(workspace => ({ id: workspace.id, title: workspace.title })), { id: ungrouped, title: 'Without a workspace' }] }
+        return { workspaces: [...registry.list().map(workspace => ({ id: workspace.id, title: workspace.title })), { id: ungrouped, title: 'Without a workspace' }] satisfies Workspace[] }
       }
       if (area === 'workspaces' && action === 'conversations' && path.length === 3) {
         const workspaces = registry.list()
@@ -181,7 +199,7 @@ export function mobileData(ctx: Context, previews: () => Promise<Preview[]>, dec
         return { conversations: rows.map(row => ({
           id: row.sessionId, title: row.blank ? 'New conversation' : string(row.projections?.values.title) ?? (row.cwd ? basename(row.cwd) : 'Conversation'),
           running: running.get(row.sessionId) ?? row.running, waiting: waiting.has(row.sessionId), updatedAt: row.updatedAt,
-        })) }
+        } satisfies Conversation)) }
       }
       if (area === 'conversations' && path.length === 2) {
         const sessionId = conversation(target)
@@ -194,7 +212,7 @@ export function mobileData(ctx: Context, previews: () => Promise<Preview[]>, dec
         }
         const page = await ctx.sessionController.events({ address, beforeSeq: before === null ? undefined : Number(before), maxMessages: 30 }, signal)
         const state = parent === null ? await ctx.sessionController.state({ sessionId }, signal).catch(() => undefined) : undefined
-        return { items: transcript(page.records), before: page.hasMore ? String(page.records[0]?.event.seq ?? '') : undefined, running: state?.running ?? false }
+        return { items: transcript(page.records), before: page.hasMore ? String(page.records[0]?.event.seq ?? '') : undefined, running: state?.running ?? false, live: before === null ? streaming.get(sessionId) : undefined } satisfies Transcript
       }
       if (area === 'decisions' && path.length === 1) {
         const rows = await summaries(signal)
@@ -208,21 +226,19 @@ export function mobileData(ctx: Context, previews: () => Promise<Preview[]>, dec
           ...decisions.list().map(row => displayOwner({ ...row, conversation: title.get(row.session) ?? 'Conversation' }))] }
       }
       if (area === 'agents' && path.length === 1) {
+        if (query.get('running') === '1') {
+          const rows = await summaries(signal)
+          const hidden = new Set(registry.archivedSessionIds)
+          const owner = conversationOwner(rows, hidden)
+          const roots = new Set(rows.filter(row => row.origin === 'subagent' && ctx.agents.get(row.sessionId)?.status === 'running')
+            .map(row => owner(row.sessionId)).filter(id => !hidden.has(conversation(id))))
+          return { agents: (await Promise.all([...roots].map(async root =>
+            (await agentRows(root)).agents.filter(agent => agent.state === 'running').map(agent => ({ ...agent, parent: root }))
+          ))).flat(), loops: [] } satisfies Agents
+        }
         const root = query.get('conversation')
         if (!root || !/^[a-zA-Z0-9_-]{1,200}$/.test(root)) throw new MobileError(400, 'Choose a conversation.')
-        const snapshot = await board.store.read(root)
-        const state = (agent: typeof snapshot.agents[number], entry: typeof snapshot.agents[number]['entries'][number]) =>
-          entry.stopped ? 'stopped' : entry.error ? 'failed' : entry.report ? 'finished'
-            : ctx.agents.get(agent.id as SessionId)?.status === 'running' ? 'running' : 'waiting'
-        const specTitle = (entry: typeof snapshot.agents[number]['entries'][number] | undefined) => entry?.spec?.description ?? entry?.plan?.summary
-        return { agents: snapshot.agents.filter(agent => agent.id !== root).map(agent => {
-          const entry = agent.entries.at(-1)
-          return { id: agent.id, title: agent.label, role: agent.role, model: agent.model?.name,
-            state: entry ? state(agent, entry) : 'idle', spec: specTitle(entry) }
-        }), loops: (snapshot.loops ?? []).map(loop => ({ id: loop.id, title: loop.plan_id, state: loop.state,
-          specs: snapshot.agents.flatMap(agent => agent.entries.filter(entry => entry.loop_id === loop.id).map(entry => ({
-            id: entry.spec_id ?? entry.id, title: specTitle(entry) ?? entry.id, state: state(agent, entry),
-          }))) })) }
+        return agentRows(root)
       }
       if (area === 'previews' && path.length === 1) return { previews: await previews() }
     } else {
@@ -253,7 +269,27 @@ export function mobileData(ctx: Context, previews: () => Promise<Preview[]>, dec
   return { request, subscribe(listener) {
     listeners.add(listener)
     const dispose = [decisions.subscribe(() => { emit({ type: 'decision.changed' }) }),
-      ctx.on('symphonai/board-changed', session => { emit({ type: 'decision.changed', session }); emit({ type: 'agents.changed', session }) }), ctx.on('session/event', (session, event) => {
+      ctx.on('symphonai/board-changed', session => { emit({ type: 'decision.changed', session }); emit({ type: 'agents.changed', session }) }), ctx.on('agent/assistant-stream', ({ agent, frame }) => {
+      const id = agent.session.id
+      if (frame.type === 'start') {
+        streaming.set(id, { id: 'live-' + frame.attemptId, time: Date.now(), kind: 'assistant', text: '' })
+        return
+      }
+      if (frame.type === 'end') {
+        clearTimeout(streamNotices.get(id))
+        streamNotices.delete(id)
+        streaming.delete(id)
+        emit({ type: 'conversation.changed', session: id })
+        return
+      }
+      const row = streaming.get(id)
+      if (!row || frame.chunk.type !== 'text-delta') return
+      streaming.set(id, { ...row, text: row.text + frame.chunk.text })
+      if (!streamNotices.has(id)) streamNotices.set(id, setTimeout(() => {
+        streamNotices.delete(id)
+        emit({ type: 'conversation.changed', session: id })
+      }, 150))
+    }, { global: true }), ctx.on('session/event', (session, event) => {
       if (['user/message', 'assistant/message', 'tool/call', 'tool/result', 'turn/end'].includes(event.type)) {
         emit({ type: 'conversation.changed', session: session.id })
       }
@@ -268,7 +304,13 @@ export function mobileData(ctx: Context, previews: () => Promise<Preview[]>, dec
     return () => {
       listeners.delete(listener)
       for (const off of dispose) off()
-      if (!listeners.size) { clearInterval(check); check = undefined }
+      if (!listeners.size) {
+        clearInterval(check)
+        check = undefined
+        for (const timer of streamNotices.values()) clearTimeout(timer)
+        streamNotices.clear()
+        streaming.clear()
+      }
     }
   } }
 }

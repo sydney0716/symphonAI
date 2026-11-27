@@ -1,0 +1,27 @@
+{
+  "name": "@symphonai/mobile",
+  "version": "0.2.0",
+  "private": true,
+  "main": "index.ts",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "web": "expo start --web --localhost",
+    "theme": "node scripts/generate-theme.mjs"
+  },
+  "dependencies": {
+    "@expo/metro-runtime": "58.0.17",
+    "expo": "58.1.0",
+    "expo-system-ui": "58.0.7",
+    "marked": "18.3.0",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "react-native": "0.88.1",
+    "react-native-safe-area-context": "5.11.1",
+    "react-native-web": "0.21.4"
+  },
+  "devDependencies": {
+    "@deepseek-ai/dsh-client-ui-theme": "0.2.2-rc.5",
+    "@types/react": "19.3.3",
+    "typescript": "5.9.3"
+  }
+}
