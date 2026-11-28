@@ -401,6 +401,8 @@ per project. The **Start** button also grants approval for that command.
 Approval records stay in `$DSH_HOME/symphonai/`. The conversation remembers
 its selection, and saved launches start on request.
 
+Choose **SymphonAI (this app)** in Preview to open the current device's signed-in web UI in a separate view. Use **Copy for Claude** to copy all saved picks as Markdown for Claude Code. The copy includes selectors, visible text, HTML and available React component names, with token-like values hidden. The notes stay in Preview for editing or sending to the Leader.
+
 Remote Preview opens managed HTML files and launches over SSH. The Mac gives each
 remote Preview port its own loopback SSH forward and closes unused forwards
 after five minutes. Requests from a preview to public addresses still go out

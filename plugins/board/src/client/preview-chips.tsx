@@ -45,6 +45,58 @@ export function previewNoteText(address: string, notes: readonly PreviewNote[]) 
   return [`Notes from the preview of ${address}:`, ...blocks].join('\n\n')
 }
 
+
+function hideCredentials(value: string) {
+  return value
+    .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, '[hidden]')
+    .replace(/\b(?:data|blob):(?:image|application)\/[^"'<> \t\r\n]+/giu, '[hidden]')
+    .replace(/\b(?:authorization|proxy-authorization|set-cookie|cookie)\s*:\s*[^\r\n<>]+/giu, field =>
+      field.slice(0, field.indexOf(':') + 1) + ' [hidden]')
+    .replace(/(["']?)([\w-]*(?:token|secret|password|passwd|credential|session[-_]?id|(?:(?:api|access|private)[-_]?key)|cookie|authorization)[\w-]*|key|auth|value)\1(\s*(?:=|:)\s*)(?:"[^"]*(?:"|$)|'[^']*(?:'|$)|[^\s&;,<>"'\]}]+)/giu,
+      (_match, quote: string, name: string, separator: string) => quote + name + quote + separator + '"[hidden]"')
+    .replace(/\bBearer\s+[^\s"'<>;,]+/giu, 'Bearer [hidden]')
+    .replace(/\b(?:sk[-_](?:proj[-_]|ant[-_])?|gh[pousr]_|github_pat_|xox[baprs]-|AIza|AKIA|ASIA)[A-Za-z0-9_-]{8,}/gu, '[hidden]')
+    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/gu, '[hidden]')
+    .replace(/[A-Za-z0-9+/_=-]{32,}/gu, chunk =>
+      /[a-z]/u.test(chunk) && /[A-Z]/u.test(chunk) && /\d/u.test(chunk) || /^[0-9a-f]{32,}$/iu.test(chunk) ? '[hidden]' : chunk)
+}
+
+function safeLine(value: string) {
+  return hideCredentials(value.replace(/[\r\n\u2028\u2029]+/gu, ' ')).replace(/!\[/gu, '\\![')
+}
+
+function copyPage(address: string) {
+  const url = URL.parse(address)
+  if (!url) return safeLine(address)
+  url.username = ''
+  url.password = ''
+  return safeLine(url.href)
+}
+
+// Choose delimiters longer than any literal backtick run in the picked content.
+function fence(value: string, minimum: number) {
+  return String.fromCharCode(96).repeat(Math.max(minimum, ...Array.from(value.matchAll(/\x60+/gu), match => match[0].length + 1)))
+}
+
+export function previewCopyText(address: string, notes: readonly PreviewNote[]) {
+  const blocks = notes.map(({ text, element }) => {
+    const selector = safeLine(element.selector)
+    const inline = fence(selector, 1)
+    const padding = selector.startsWith(String.fromCharCode(96)) || selector.endsWith(String.fromCharCode(96)) ? ' ' : ''
+    const html = Array.from(hideCredentials(element.copyHtml ?? element.html)).slice(0, 1500).join('')
+    const code = fence(html, 3)
+    return [
+      '### ' + safeLine(text),
+      '- Page: ' + copyPage(element.page),
+      '- Element: ' + inline + padding + selector + padding + inline,
+      '- Text: ' + Array.from(safeLine(element.text)).slice(0, 200).join(''),
+      ...(element.component ? ['- Component: ' + safeLine(element.component)] : []),
+      code + 'html', html, code,
+    ].join('\n')
+  })
+  return ['Notes from SymphonAI Preview of ' + copyPage(address), ...blocks].join('\n\n')
+}
+
 const openingTag = /^<preview-note element="((?:[^&"<>\r\n]|&(?:amp|quot|lt|gt|#13|#10);)+)" page="((?:[^&"<>\r\n]|&(?:amp|quot|lt|gt|#13|#10);)+)">\n$/
 const endTag = '</preview-note>'
 const rule: UserTextRule<'symphonai-preview-note'> = {

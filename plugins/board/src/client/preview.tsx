@@ -2,9 +2,9 @@ import { InlineWarning } from './inline-warning.js'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import type { ShellPreview } from '../../../../apps/shell/src/preview-contract.js'
+import type { AppPreviewTarget, ShellPreview } from '../../../../apps/shell/src/preview-contract.js'
 import type { WorkResponse } from '../work.js'
-import { PreviewChip, previewNote, previewNoteText, type PreviewNote } from './preview-chips.js'
+import { PreviewChip, previewCopyText, previewNote, previewNoteText, type PreviewNote } from './preview-chips.js'
 import { refreshWork, useWork } from './use-work.js'
 
 // The optional rc.5 Document Preview package owns this session-scoped slot.
@@ -63,6 +63,7 @@ function parseAddress(input: string) {
 
 const route = 'symphonai/preview-target'
 const previewId = 'symphonai-preview'
+const appTarget: AppPreviewTarget = 'symphonai:this-app'
 type Status = {
   preview?: WorkResponse['preview']
   revision?: number
@@ -114,6 +115,7 @@ function NativePreview({ sessionId, useTabInfo, bridge, remote }: PreviewProps &
   const action = useRef<AbortController>()
   const [target, setTarget] = useState<string>()
   const [launch, setLaunch] = useState<{ target: string }>()
+  const own = launch?.target === appTarget
   const [address, setAddress] = useState('')
   const [state, setState] = useState({ ready: false, back: false, forward: false })
   const [picking, setPicking] = useState(false)
@@ -137,7 +139,7 @@ function NativePreview({ sessionId, useTabInfo, bridge, remote }: PreviewProps &
     previous.current = status
     const saved = status.preview && parseAddress(status.preview.target)
     if (!saved) {
-      if (old?.preview) {
+      if (old?.preview && !own) {
         setTarget(undefined)
         setLaunch(undefined)
         setAddress('')
@@ -149,10 +151,10 @@ function NativePreview({ sessionId, useTabInfo, bridge, remote }: PreviewProps &
       setTarget(saved.href)
       setAddress(saved.href)
       setMessage('')
-      if (view.current?.isConnected && id.current !== undefined) {
+      if (!own && view.current?.isConnected && id.current !== undefined) {
         void view.current.loadURL(saved.href).catch(() => setMessage('The preview page could not be loaded.'))
       } else setLaunch({ target: saved.href })
-    } else if (old?.revision !== undefined && status.revision !== undefined && old.revision !== status.revision && id.current !== undefined) {
+    } else if (old?.revision !== undefined && status.revision !== undefined && old.revision !== status.revision && id.current !== undefined && !own) {
       view.current?.reload()
     }
   }, [status])
@@ -169,7 +171,7 @@ function NativePreview({ sessionId, useTabInfo, bridge, remote }: PreviewProps &
     const synchronize = () => {
       try {
         id.current = guest.getWebContentsId()
-        if (remote) {
+        if (remote || own) {
           const current = ++navigation
           void bridge.address(id.current).then(href => {
             if (mounted && current === navigation) setAddress(href)
@@ -212,7 +214,7 @@ function NativePreview({ sessionId, useTabInfo, bridge, remote }: PreviewProps &
     }
     // Create one guest when the conversation gets its first address. Later
     // navigation uses loadURL so Back and Forward retain that guest's history.
-  }, [launch, bridge, remote])
+  }, [launch, bridge, remote, own])
 
   useEffect(() => () => { action.current?.abort() }, [])
   useEffect(() => {
@@ -275,6 +277,28 @@ function NativePreview({ sessionId, useTabInfo, bridge, remote }: PreviewProps &
     finally { sending.current = false; setSubmitting(false) }
   }
 
+  const selectPreview = (destination: string) => {
+    setMessage('')
+    setAddress('')
+    setPicking(false)
+    setTarget(destination)
+    setLaunch({ target: destination })
+  }
+  const copy = async () => {
+    if (!notes.length || draft || picking || submitting) return
+    try {
+      await navigator.clipboard.writeText(previewCopyText(address || notes[0].element.page, notes))
+      setMessage('Copied')
+    } catch { setMessage('Could not copy preview notes.') }
+  }
+  const confirmed = message === 'Sent.' || message === 'Copied'
+
+  useEffect(() => {
+    if (message !== 'Copied') return
+    const timer = setTimeout(() => setMessage(''), 3000)
+    return () => clearTimeout(timer)
+  }, [message])
+
   const hasPorts = !!status?.launches?.length || staticFiles.length > 0
 
   return <section className="symphonai-preview" aria-label="Preview" onKeyDown={event => {
@@ -285,11 +309,17 @@ function NativePreview({ sessionId, useTabInfo, bridge, remote }: PreviewProps &
       <button type="button" disabled={!state.forward} onClick={() => view.current?.goForward()}>Forward</button>
       <button type="button" disabled={!state.ready} onClick={() => view.current?.reload()}>Reload</button>
       <button type="button" aria-pressed={picking} disabled={!state.ready || !!draft || submitting} onClick={() => { void togglePick() }}>Pick</button>
-      {address && <span className="symphonai-preview-address" aria-label="Preview address" title={address}>{address}</span>}
-      <InlineWarning message={message === 'Sent.' ? undefined : message || status?.error}/>
-      {message === 'Sent.' && <span role="status">{message}</span>}
+      {address && <span className="symphonai-preview-address" aria-label="Preview address" title={own ? 'SymphonAI (this app)' : address}>{own ? 'SymphonAI (this app)' : address}</span>}
+      <InlineWarning message={confirmed ? undefined : message || status?.error}/>
+      {confirmed && <span role="status">{message}</span>}
     </nav>
     <div className="symphonai-preview-frame" ref={frame} hidden={!target}/>
+    <ul aria-label="Preview pages">
+      <li><button type="button" disabled={own || !!draft || picking || submitting}
+        onClick={() => selectPreview(appTarget)}>SymphonAI (this app)</button></li>
+      {own && status?.preview && <li><button type="button" disabled={!!draft || picking || submitting}
+        onClick={() => selectPreview(status.preview!.target)}>Project preview</button></li>}
+    </ul>
     {remote ? <details
       open={portsOpen && hasPorts} onToggle={event => { if (hasPorts) setPortsOpen(event.currentTarget.open) }}>
       <summary onClick={event => { if (!hasPorts) event.preventDefault() }}>Ports</summary>
@@ -344,7 +374,8 @@ function NativePreview({ sessionId, useTabInfo, bridge, remote }: PreviewProps &
           setNotes(current => current.filter((_, position) => position !== index))
         }}>Remove</button>
       </li>)}</ol>
-      <button type="button" disabled={!!draft || picking || submitting} onClick={() => { void send() }}>{submitting ? 'Sending…' : 'Send'}</button>
+      <button type="button" disabled={!!draft || picking || submitting} onClick={() => { void send() }}>{submitting ? 'Sending…' : 'Send'}</button>{' '}
+      <button type="button" disabled={!!draft || picking || submitting} onClick={() => { void copy() }}>Copy for Claude</button>
     </section>}
   </section>
 }

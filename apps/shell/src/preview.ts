@@ -14,7 +14,7 @@ const httpUrl = (raw: string) => {
 }
 
 export function installPreview(embedder: WebContents, hostOrigin: string, remote?: RemoteConnection, partition = requestedPartition) {
-  const permits = new Map<string, { target: string; until: number }>()
+  const permits = new Map<string, { target: string; until: number; own: boolean }>()
   const guests = new Map<number, WebContents>()
   const sessions = new Set<string>()
   const picking = new Map<number, { recording: boolean }>()
@@ -48,6 +48,25 @@ export function installPreview(embedder: WebContents, hostOrigin: string, remote
     callback({})
   })
   const isolated = session.fromPartition(partition)
+  const ownPartition = 'symphonai-app-preview-' + randomUUID()
+  const ownSession = session.fromPartition(ownPartition)
+  const ownAddress = (raw: string) => {
+    const url = URL.parse(raw)
+    if (!url || url.username || url.password) return false
+    if (url.protocol === 'ws:') url.protocol = 'http:'
+    else if (url.protocol === 'wss:') url.protocol = 'https:'
+    return (url.protocol === 'http:' || url.protocol === 'https:') && url.origin === hostOrigin
+  }
+  ownSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
+  ownSession.setPermissionCheckHandler(() => false)
+  ownSession.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !ownAddress(details.url) }))
+  const canNavigate = (guest: WebContents, url: string) => guest.session === ownSession ? ownAddress(url) : allowed(url)
+  const safeAppPage = (raw: string) => {
+    const url = new URL(raw)
+    // The nested renderer can change routes and fragments, but the desktop
+    // must never publish a login link or its query parameters.
+    return url.origin + url.pathname
+  }
   isolated.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
   isolated.setPermissionCheckHandler(() => false)
   isolated.webRequest.onBeforeRequest((details, callback) => {
@@ -64,27 +83,29 @@ export function installPreview(embedder: WebContents, hostOrigin: string, remote
     permits.delete(params.src)
     if (!trusted() || params.partition !== requestedPartition || !permit || permit.until < Date.now()) { event.preventDefault(); return }
     params.src = permit.target
-    params.partition = partition
+    const guestPartition = permit.own ? ownPartition : partition
+    params.partition = guestPartition
     delete preferences.preload
     delete params.preload
     Object.assign(preferences, {
-      partition, contextIsolation: true, sandbox: true, nodeIntegration: false,
+      partition: guestPartition, contextIsolation: true, sandbox: true, nodeIntegration: false,
       nodeIntegrationInSubFrames: false, nodeIntegrationInWorker: false,
       webviewTag: false, plugins: false, webSecurity: true, allowRunningInsecureContent: false, additionalArguments: [],
     })
     delete params.allowpopups
   })
   embedder.on('did-attach-webview', (_event, guest) => {
-    if (!trusted() || guest.session !== isolated) { guest.close(); return }
+    if (!trusted() || (guest.session !== isolated && guest.session !== ownSession)) { guest.close(); return }
     const id = guest.id
     guests.set(id, guest)
     guest.setWindowOpenHandler(() => ({ action: 'deny' }))
     guest.on('will-frame-navigate', event => {
       const url = httpUrl(event.url)
-      if (event.isMainFrame && !allowed(event.url) || url && harnessAddress(url)) event.preventDefault()
+      if (guest.session === ownSession ? !ownAddress(event.url) :
+        (event.isMainFrame && !allowed(event.url)) || (url && harnessAddress(url))) event.preventDefault()
     })
-    guest.on('will-redirect', event => { if (event.isMainFrame && !allowed(event.url)) event.preventDefault() })
-    guest.on('did-navigate', (_event, url) => remote?.usePreview(id, new URL(url)))
+    guest.on('will-redirect', event => { if (event.isMainFrame && !canNavigate(guest, event.url)) event.preventDefault() })
+    guest.on('did-navigate', (_event, url) => { if (guest.session !== ownSession) remote?.usePreview(id, new URL(url)) })
     guest.on('did-start-navigation', event => { if (event.isMainFrame && !event.isSameDocument) stop(guest, 'stopped') })
     guest.on('before-input-event', (event, input) => {
       if (input.key === 'Escape' && picking.has(id)) { event.preventDefault(); stop(guest, 'stopped') }
@@ -100,10 +121,13 @@ export function installPreview(embedder: WebContents, hostOrigin: string, remote
       if (method === 'Overlay.inspectModeCanceled' && !activity.recording) { stop(guest, 'stopped'); return }
       if (method !== 'Overlay.inspectNodeRequested' || !Number.isSafeInteger(params.backendNodeId) || activity.recording) return
       activity.recording = true
-      void recordPick(guest, params.backendNodeId, point).then(element => {
+      void recordPick(guest, params.backendNodeId, point).then(async element => {
+        const extras = await copyDetails(guest, element.selector, !element.boundary).catch(() => ({}))
+        Object.assign(element, extras)
         if (picking.get(id) !== activity) return
         stop(guest)
-        if (remote) element.page = remote.remotePreviewAddress(element.page)
+        if (guest.session === ownSession) element.page = safeAppPage(element.page)
+        else if (remote) element.page = remote.remotePreviewAddress(element.page)
         send({ id, type: 'picked', element })
       }, () => { if (picking.get(id) === activity) stop(guest, 'failed') })
     })
@@ -113,21 +137,33 @@ export function installPreview(embedder: WebContents, hostOrigin: string, remote
   embedder.once('destroyed', () => {
     for (const guest of guests.values()) stop(guest)
     isolated.webRequest.onBeforeRequest(null)
+    for (const guest of guests.values()) if (!guest.isDestroyed() && guest.session === ownSession) guest.close()
+    void ownSession.clearStorageData().catch(() => {})
     if (remote) embedderSession.webRequest.onBeforeRequest(null)
   })
 
   return {
     async authorize(raw: string) {
-      if (!allowed(raw)) throw new Error('Preview address refused.')
-      const target = new URL(raw)
-      const destination = remote && previewPort(target) ? await remote.previewAddress(target, sessions) : target.href
+      const own = raw === 'symphonai:this-app'
+      if (!own && !allowed(raw)) throw new Error('Preview address refused.')
+      const target = new URL(own ? hostOrigin : raw)
+      if (own) {
+        // HTTP-only cookies remain in Electron's session store. Project guests
+        // use a different partition and continue to reject the Harness origin.
+        const cookies = await embedder.session.cookies.get({ url: target.href })
+        await Promise.all(cookies.filter(cookie => cookie.httpOnly).map(cookie => ownSession.cookies.set({
+          url: target.href, name: cookie.name, value: cookie.value, path: cookie.path,
+          httpOnly: true, secure: cookie.secure, sameSite: cookie.sameSite, expirationDate: cookie.expirationDate,
+        })))
+      }
+      const destination = !own && remote && previewPort(target) ? await remote.previewAddress(target, sessions) : target.href
       const now = Date.now()
       for (const [address, grant] of permits) if (grant.until <= now) permits.delete(address)
       // The attach event exposes the embedder WebContents, not the initiating
       // frame. A single-use marker from admitted IPC covers that gap.
       const launch = new URL(target)
       launch.hash = 'symphonai-attach-' + randomUUID()
-      permits.set(launch.href, { target: destination, until: now + 30_000 })
+      permits.set(launch.href, { target: destination, until: now + 30_000, own })
       return launch.href
     },
     authorized(event: IpcMainInvokeEvent) {
@@ -136,7 +172,7 @@ export function installPreview(embedder: WebContents, hostOrigin: string, remote
     },
     async pick(id: number, enabled: boolean) {
       const guest = guests.get(id)
-      if (!guest || guest.isDestroyed() || !allowed(guest.getURL())) throw new Error('Preview page unavailable.')
+      if (!guest || guest.isDestroyed() || !canNavigate(guest, guest.getURL())) throw new Error('Preview page unavailable.')
       if (!enabled) { stop(guest, 'stopped'); return }
       if (picking.has(id)) return
       const activity = { recording: false }
@@ -163,8 +199,8 @@ export function installPreview(embedder: WebContents, hostOrigin: string, remote
     address(id: number) {
       const guest = guests.get(id)
       const url = guest && !guest.isDestroyed() ? guest.getURL() : ''
-      if (!allowed(url)) throw new Error('Preview page unavailable.')
-      return remote?.remotePreviewAddress(url) ?? url
+      if (!guest || !canNavigate(guest, url)) throw new Error('Preview page unavailable.')
+      return guest.session === ownSession ? safeAppPage(url) : remote?.remotePreviewAddress(url) ?? url
     },
   }
 }
@@ -194,4 +230,37 @@ export function registerPreviewIpc(current: (sender: WebContents) => ReturnType<
     const request = admitted(event, id)
     return request.preview.address(request.id)
   })
+}
+
+// Reuse the picker's top-document selector so clipboard HTML can have its own
+// limit without changing the shorter HTML carried by the Leader chip.
+async function copyDetails(guest: WebContents, selector: string, readComponent: boolean) {
+  const debug = guest.debugger
+  const { root } = await debug.sendCommand('DOM.getDocument', { depth: 0 }) as { root: { nodeId: number } }
+  const { nodeId } = await debug.sendCommand('DOM.querySelector', { nodeId: root.nodeId, selector }) as { nodeId: number }
+  if (!nodeId) return {}
+  const { outerHTML } = await debug.sendCommand('DOM.getOuterHTML', { nodeId }) as { outerHTML: string }
+  let component: string | undefined
+  if (readComponent) {
+    try {
+      const { object } = await debug.sendCommand('DOM.resolveNode', { nodeId, objectGroup: 'preview-copy' }) as { object: { objectId?: string } }
+      if (object.objectId) {
+        const { result } = await debug.sendCommand('Runtime.callFunctionOn', {
+          objectId: object.objectId, returnByValue: true,
+          functionDeclaration: `function () {
+            const key = Object.keys(this).find(key => key.startsWith('__reactFiber$'));
+            for (let fiber = key ? this[key] : null, depth = 0; fiber && depth < 64; fiber = fiber.return, depth++) {
+              const type = fiber.type;
+              if (!type || !['function', 'object'].includes(typeof type)) continue;
+              const name = type.displayName || type.name || type.render?.displayName || type.render?.name;
+              if (typeof name === 'string' && name.length <= 100) return name;
+            }
+          }`,
+        }) as { result: { value?: unknown } }
+        if (typeof result.value === 'string' && result.value.length <= 100) component = result.value
+      }
+    } catch { /* React names are optional. */ }
+    finally { await debug.sendCommand('Runtime.releaseObjectGroup', { objectGroup: 'preview-copy' }).catch(() => {}) }
+  }
+  return { copyHtml: outerHTML.slice(0, 16_384), component }
 }
