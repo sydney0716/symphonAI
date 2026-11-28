@@ -20,7 +20,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 
 declare global {
   interface Window {
-    symphonaiShell?: { version: string; platform: string; computer?: { id: string; remote: boolean }; preview?: ShellPreview }
+    symphonaiShell?: { version: string; platform: string; readOnlyPreview?: boolean; computer?: { id: string; remote: boolean }; preview?: ShellPreview }
   }
 }
 
@@ -46,6 +46,8 @@ const styles = `
 .symphonai-preview-address{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .symphonai-preview-frame{flex:1 0 14em;min-height:14em;background:Canvas}
 .symphonai-preview-frame webview{display:flex;width:100%;height:100%}
+.symphonai-preview-frame:has(> .symphonai-app-preview){position:relative;overflow:hidden}
+.symphonai-preview-frame .symphonai-app-preview{position:absolute;transform-origin:top left}
 .symphonai-preview-editor{display:grid;gap:8px;margin:0}
 .symphonai-preview-editor textarea{display:block;box-sizing:border-box;width:100%;min-height:5em;resize:vertical}
 .symphonai-preview-editor img{max-width:100%;max-height:10em;object-fit:contain;object-position:left}
@@ -160,12 +162,29 @@ function NativePreview({ sessionId, useTabInfo, bridge, remote }: PreviewProps &
   }, [status])
 
   useEffect(() => {
-    if (!launch || !frame.current) return
+    const panel = frame.current
+    if (!launch || !panel) return
     setState({ ready: false, back: false, forward: false })
     const guest = document.createElement('webview') as GuestView
     view.current = guest
     guest.setAttribute('partition', 'persist:symphonai-preview')
     guest.setAttribute('aria-label', 'Preview page')
+    const fit = () => {
+      const { innerWidth: width, innerHeight: height } = window
+      const scale = Math.min(panel.clientWidth / width, panel.clientHeight / height, 1)
+      guest.style.width = width + 'px'
+      guest.style.height = height + 'px'
+      guest.style.left = (panel.clientWidth - width * scale) / 2 + 'px'
+      guest.style.top = (panel.clientHeight - height * scale) / 2 + 'px'
+      guest.style.transform = 'scale(' + scale + ')'
+    }
+    const resize = own ? new ResizeObserver(fit) : undefined
+    if (resize) {
+      guest.classList.add('symphonai-app-preview')
+      resize.observe(panel)
+      window.addEventListener('resize', fit)
+      fit()
+    }
     let mounted = true
     let navigation = 0
     const synchronize = () => {
@@ -200,12 +219,14 @@ function NativePreview({ sessionId, useTabInfo, bridge, remote }: PreviewProps &
     guest.addEventListener('did-navigate-in-page', synchronize)
     guest.addEventListener('did-fail-load', failed)
     void bridge.authorize(launch.target).then(source => {
-      if (!mounted || !frame.current) return
+      if (!mounted) return
       guest.setAttribute('src', source)
-      frame.current.append(guest)
+      panel.append(guest)
     }, () => { if (mounted) setMessage('The preview address could not be opened.') })
     return () => {
       mounted = false
+      resize?.disconnect()
+      if (resize) window.removeEventListener('resize', fit)
       unsubscribe()
       if (id.current !== undefined) void bridge.pick(id.current, false).catch(() => {})
       id.current = undefined

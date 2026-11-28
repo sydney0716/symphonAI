@@ -195,6 +195,7 @@ async function run() {
     for (const machine of machines.values()) {
       const contents = machine.view?.webContents
       if (contents && !contents.isDestroyed()) contents.send('symphonai:computers-change')
+      machine.preview?.publishComputers()
     }
   }
 
@@ -321,7 +322,10 @@ async function run() {
     contents.session.setPermissionRequestHandler((sender, permission, callback, details) =>
       callback(Boolean(sender === contents && !contents.isDestroyed() && originOf(contents.getURL()) === origin &&
         originOf(details.requestingUrl) === origin && details.isMainFrame && allowedPermission(permission))))
-    machine.preview = installPreview(contents, origin, machine.remote, 'persist:symphonai-preview-' + partition)
+    machine.preview = installPreview(contents, origin, machine.remote, 'persist:symphonai-preview-' + partition, {
+      preload,
+      computer: JSON.stringify(machine.computer),
+    })
     contents.on('will-navigate', event => {
       if (originOf(event.url) !== origin) { event.preventDefault(); external(event.url) }
     })
@@ -766,6 +770,43 @@ async function run() {
     await render()
   }
 
+  async function hubSettings(path: unknown, value?: unknown) {
+    if (typeof path !== 'string' || path.length > 4096) throw new Error('Invalid settings route.')
+    const target = new URL(path, 'http://localhost')
+    const reads = ['/symphonai/providers', '/symphonai/provider-keys', '/symphonai/shared-settings',
+      '/symphonai/models', '/symphonai/prices', '/symphonai/phone', '/symphonai/billing']
+    const writes = ['/symphonai/providers', '/symphonai/provider-keys', '/symphonai/phone', '/symphonai/billing']
+    if (target.origin !== 'http://localhost' || !(value === undefined ? reads.includes(target.pathname) :
+      writes.includes(target.pathname) || target.pathname === settingsURL && target.search === '?mode=roles')) {
+      throw new Error('Invalid settings route.')
+    }
+    const key = computers.defaultId + target.pathname + target.search
+    const source = hub()
+    if (source?.state !== 'connected') {
+      if (value === undefined && hubCache.has(key)) return hubCache.get(key)
+      throw new Error('Home is offline')
+    }
+    const result = await request(source, target.pathname + target.search, value)
+    if (value === undefined) rememberHubValue(key, result)
+    else void syncSettings()
+    return result
+  }
+
+  async function providerEstimates() {
+    const current = selection
+    const reports = await Promise.all([...machines.values()].map(fetchProviderEstimate))
+    return current === selection ? reports.filter(row => row !== undefined) : []
+  }
+
+  ipcMain.handle('symphonai:preview:read', (event, action: unknown, path: unknown) => {
+    if (![...machines.values()].some(machine => machine.preview?.ownsAppGuest(event))) return
+    if (action === 'snapshot') return snapshot()
+    if (action === 'notch-preferences') return notchPreferences
+    if (action === 'provider-estimates') return providerEstimates()
+    if (action === 'provider-billing') return hubSettings('/symphonai/providers')
+    if (action === 'hub-settings') return hubSettings(path)
+  })
+
   ipcMain.handle('symphonai:computers', async (event, action: unknown, id: unknown, value: unknown) => {
     const source = checkSender(event)
     if (action === 'snapshot') return snapshot()
@@ -855,33 +896,8 @@ async function run() {
       })
       return
     }
-    if (action === 'hub-settings' || action === 'provider-billing') {
-      const path = action === 'provider-billing' ? '/symphonai/providers' : id
-      if (typeof path !== 'string' || path.length > 4096) throw new Error('Invalid settings route.')
-      const target = new URL(path, 'http://localhost')
-      const reads = ['/symphonai/providers', '/symphonai/provider-keys', '/symphonai/shared-settings',
-        '/symphonai/models', '/symphonai/prices', '/symphonai/phone', '/symphonai/billing']
-      const writes = ['/symphonai/providers', '/symphonai/provider-keys', '/symphonai/phone', '/symphonai/billing']
-      if (target.origin !== 'http://localhost' || !(value === undefined ? reads.includes(target.pathname) :
-        writes.includes(target.pathname) || target.pathname === settingsURL && target.search === '?mode=roles')) {
-        throw new Error('Invalid settings route.')
-      }
-      const key = computers.defaultId + target.pathname + target.search
-      const source = hub()
-      if (source?.state !== 'connected') {
-        if (value === undefined && hubCache.has(key)) return hubCache.get(key)
-        throw new Error('Home is offline')
-      }
-      const result = await request(source, target.pathname + target.search, value)
-      if (value === undefined) rememberHubValue(key, result)
-      else void syncSettings()
-      return result
-    }
-    if (action === 'provider-estimates') {
-      const current = selection
-      const reports = await Promise.all([...machines.values()].map(fetchProviderEstimate))
-      return current === selection ? reports.filter(row => row !== undefined) : []
-    }
+    if (action === 'hub-settings' || action === 'provider-billing') return hubSettings(action === 'provider-billing' ? '/symphonai/providers' : id, value)
+    if (action === 'provider-estimates') return providerEstimates()
     if (action === 'add') { await addComputer(); return }
     const machine = typeof id === 'string' ? machines.get(id) : undefined
     if (!machine) throw new Error('Computer is unavailable.')

@@ -13,7 +13,8 @@ const httpUrl = (raw: string) => {
   } catch { /* Invalid address. */ }
 }
 
-export function installPreview(embedder: WebContents, hostOrigin: string, remote?: RemoteConnection, partition = requestedPartition) {
+export function installPreview(embedder: WebContents, hostOrigin: string, remote: RemoteConnection | undefined,
+  partition: string, appGuest: { preload: string; computer: string }) {
   const permits = new Map<string, { target: string; until: number; own: boolean }>()
   const guests = new Map<number, WebContents>()
   const sessions = new Set<string>()
@@ -92,6 +93,11 @@ export function installPreview(embedder: WebContents, hostOrigin: string, remote
       nodeIntegrationInSubFrames: false, nodeIntegrationInWorker: false,
       webviewTag: false, plugins: false, webSecurity: true, allowRunningInsecureContent: false, additionalArguments: [],
     })
+    if (permit.own) {
+      preferences.preload = appGuest.preload
+      preferences.additionalArguments = ['--symphonai-read-only-preview', '--symphonai-host-origin=' + hostOrigin,
+        '--symphonai-computer=' + appGuest.computer]
+    }
     delete params.allowpopups
   })
   embedder.on('did-attach-webview', (_event, guest) => {
@@ -169,6 +175,19 @@ export function installPreview(embedder: WebContents, hostOrigin: string, remote
     authorized(event: IpcMainInvokeEvent) {
       return trusted() && event.sender === embedder && event.senderFrame === embedder.mainFrame
         && httpUrl(event.senderFrame.url)?.origin === hostOrigin
+    },
+    ownsAppGuest(event: IpcMainInvokeEvent) {
+      const guest = event.sender
+      return trusted() && !guest.isDestroyed() && guests.get(guest.id) === guest && guest.session === ownSession
+        && event.senderFrame === guest.mainFrame && httpUrl(event.senderFrame.url)?.origin === hostOrigin
+    },
+    publishComputers() {
+      if (!trusted()) return
+      for (const guest of guests.values()) {
+        if (!guest.isDestroyed() && guest.session === ownSession && httpUrl(guest.getURL())?.origin === hostOrigin) {
+          guest.send('symphonai:computers-change')
+        }
+      }
     },
     async pick(id: number, enabled: boolean) {
       const guest = guests.get(id)

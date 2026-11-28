@@ -163,7 +163,7 @@ function ComputerTree({ bridge, useSessions, useSessionStatus, useWorkspaces, us
     {snapshot?.computers.map(computer => {
       const active = computer.id === snapshot.selected
       const disabled = computer.state !== 'connected'
-      const catalog = computer.id === ownComputer && !disabled ? own : computer.catalog
+      const catalog = computer.id === ownComputer && !disabled && !window.symphonaiShell?.readOnlyPreview ? own : computer.catalog
       return <details key={computer.id} open={!computer.collapsed} onToggle={event => {
         const closed = !event.currentTarget.open
         if (closed !== computer.collapsed) run(bridge.setCollapsed(computer.id, closed), computer.id)

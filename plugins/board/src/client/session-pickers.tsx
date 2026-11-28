@@ -42,7 +42,7 @@ function HeroPickers({ bridge, context, switchDevice, pickWorkspace, open, ancho
   }, [session, selectedId, switchingWorkspace])
   const selectWorkspace = (id: WorkspaceId) => {
     onClose()
-    if (switchingWorkspace) return
+    if (window.symphonaiShell?.readOnlyPreview || switchingWorkspace) return
     if (session && selectedId !== id) {
       const blocks = context.get('conversation')?.blocks
       const store = blocks?.storeFor(session)
@@ -62,6 +62,7 @@ function HeroPickers({ bridge, context, switchDevice, pickWorkspace, open, ancho
   }
   const addWorkspace = () => {
     onClose()
+    if (window.symphonaiShell?.readOnlyPreview) return
     setError('')
     if (window.symphonaiShell?.computer?.remote) setDirectoryOpen(true)
     else void context.uiWorkspace.pickDirectory().then(path => path ? adopt(path) : undefined,
@@ -166,6 +167,7 @@ export function registerSessionPickers(ctx: Context) {
     inject: () => ({
       bridge, context: ctx,
       switchDevice: async (id: string) => {
+        if (window.symphonaiShell?.readOnlyPreview) return
         const current = inputFor(mainSession())?.state.getSnapshot()
         if (current && current.phase !== 'plain' && current.phase !== 'claimed') throw new Error('Conversation draft is busy.')
         await bridge.start(id, current?.draft || pendingDraft)

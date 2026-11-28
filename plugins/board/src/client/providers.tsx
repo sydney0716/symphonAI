@@ -86,7 +86,7 @@ export function ProvidersSettings({ keys }: { keys: ProviderKeys }) {
   }
 
   const operate = async (row: TableRow, action: Exclude<Change, 'api-key'> | 'refresh' | 'remove-key' | 'track-key' | 'top-up', values: Record<string, unknown> = {}) => {
-    if (!row.billingId) return
+    if (window.symphonaiShell?.readOnlyPreview || !row.billingId) return
     revision.current++
     setBusy(true)
     setRowMessage(undefined)
@@ -105,6 +105,7 @@ export function ProvidersSettings({ keys }: { keys: ProviderKeys }) {
   }
 
   const changeApiKey = async (row: TableRow, authentication: KeyProvider, value?: string) => {
+    if (window.symphonaiShell?.readOnlyPreview) return
     setBusy(true)
     setRowMessage(undefined)
     try {
@@ -263,6 +264,7 @@ export function ProvidersSettings({ keys }: { keys: ProviderKeys }) {
         <div className="settings-form-actions">
           {(editor.action === 'api-key' && editor.authentication?.credential?.source === 'file' || editor.action === 'set-key' && editor.row.billingKey) &&
             <Button size="sm" disabled={busy || hub.unavailable} style={{ marginInlineEnd: 'auto' }} onClick={() => {
+              if (window.symphonaiShell?.readOnlyPreview) return
               const api = editor.action === 'api-key'
               setConfirmation({ title: `Remove the ${editor.row.name} ${api ? 'API' : 'billing'} key?`, remove: () => {
                 if (api && editor.authentication) void changeApiKey(editor.row, editor.authentication)

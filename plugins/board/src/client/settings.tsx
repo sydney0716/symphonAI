@@ -228,7 +228,7 @@ function RolesSettings({ form }: { form: RolesForm }) {
     return () => clearTimeout(timer)
   }, [feedback])
   const save = async (control: string, op: Parameters<RolesForm['mutate']>[0][number]) => {
-    if (writing.current || hub.unavailable) return false
+    if (window.symphonaiShell?.readOnlyPreview || writing.current || hub.unavailable) return false
     const current = form.getSnapshot()
     if (!bridged && (current.status !== 'ready' || !current.writable || current.revision !== state.revision)) {
       setFeedback({ control, text: 'Settings changed or are read-only. Try again.', failed: true })

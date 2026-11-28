@@ -7,7 +7,8 @@ const argument = process.argv.find(value => value.startsWith('--symphonai-host-o
 const origin = argument?.slice('--symphonai-host-origin='.length)
 if (process.isMainFrame && origin && window.location.origin === origin) {
   const { ipcRenderer } = electron
-  const preview: ShellPreview = {
+  const readOnlyPreview = process.argv.includes('--symphonai-read-only-preview')
+  const preview: ShellPreview | undefined = readOnlyPreview ? undefined : {
     authorize: address => ipcRenderer.invoke('symphonai:preview:authorize', address),
     pick: (id, enabled) => ipcRenderer.invoke('symphonai:preview:pick', id, enabled),
     address: id => ipcRenderer.invoke('symphonai:preview:address', id),
@@ -19,16 +20,22 @@ if (process.isMainFrame && origin && window.location.origin === origin) {
   }
   const computerArg = process.argv.find(value => value.startsWith('--symphonai-computer='))
   const computer = computerArg && JSON.parse(computerArg.slice('--symphonai-computer='.length))
-  const command = (action: string, ...args: (string | boolean | undefined)[]) => ipcRenderer.invoke('symphonai:computers', action, ...args)
+  const read = (action: string, path?: string) =>
+    ipcRenderer.invoke(readOnlyPreview ? 'symphonai:preview:read' : 'symphonai:computers', action, path)
+  const command = async (action: string, ...args: unknown[]) => {
+    if (!readOnlyPreview) return ipcRenderer.invoke('symphonai:computers', action, ...args)
+  }
   const computerTree: ComputersBridge = {
-    snapshot: () => command('snapshot'),
-    providerEstimates: () => command('provider-estimates'),
-    publishConversationIds: ids => ipcRenderer.invoke('symphonai:computers', 'conversation-ids', ids),
+    snapshot: () => read('snapshot'),
+    providerEstimates: () => read('provider-estimates'),
+    publishConversationIds: ids => command('conversation-ids', ids),
     subscribe(listener) {
-      ipcRenderer.on('symphonai:computers-change', listener)
-      return () => { ipcRenderer.off('symphonai:computers-change', listener) }
+      const relay = () => listener()
+      ipcRenderer.on('symphonai:computers-change', relay)
+      return () => { ipcRenderer.off('symphonai:computers-change', relay) }
     },
     receive(listener) {
+      if (readOnlyPreview) return () => {}
       const relay = (_event: Electron.IpcRendererEvent, action: ComputerAction) => listener(action)
       ipcRenderer.on('symphonai:computer-action', relay)
       return () => { ipcRenderer.off('symphonai:computer-action', relay) }
@@ -46,18 +53,22 @@ if (process.isMainFrame && origin && window.location.origin === origin) {
     rename: (id, label) => command('rename', id, label),
     remove: id => command('remove', id),
     makeDefault: id => command('default', id),
-    notchPreferences: change => ipcRenderer.invoke('symphonai:computers', 'notch-preferences', change),
-    notchFailure: session => ipcRenderer.invoke('symphonai:computers', 'notch-failure', session),
-    notchActivity: rows => ipcRenderer.invoke('symphonai:computers', 'notch-activity', rows),
-    hubSettings: (path, body) => ipcRenderer.invoke('symphonai:computers', 'hub-settings', path, body),
-    providerBilling: () => command('provider-billing'),
+    notchPreferences: change => readOnlyPreview || change === undefined
+      ? read('notch-preferences') : command('notch-preferences', change),
+    notchFailure: session => command('notch-failure', session),
+    notchActivity: rows => command('notch-activity', rows),
+    hubSettings: (path, body) => body === undefined ? read('hub-settings', path) : command('hub-settings', path, body),
+    providerBilling: () => read('provider-billing'),
   }
   electron.contextBridge.exposeInMainWorld('symphonaiShell', Object.freeze({
     version: process.versions.electron,
     platform: process.platform,
     computer,
+    readOnlyPreview,
     computerTree,
-    phone: (action: string, data?: string) => ipcRenderer.invoke('symphonai:phone', action, data),
+    phone: async (action: string, data?: string) => {
+      if (!readOnlyPreview) return ipcRenderer.invoke('symphonai:phone', action, data)
+    },
     preview,
   }))
 }

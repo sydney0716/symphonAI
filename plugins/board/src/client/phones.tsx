@@ -38,6 +38,7 @@ async function checkPublic(phone: NonNullable<PhoneBridge['phone']>, address: st
 
 export function Phones() {
   const hub = useHubSettings()
+  const readOnly = window.symphonaiShell?.readOnlyPreview
   const phone = (window.symphonaiShell as PhoneBridge | undefined)?.phone
   const [status, setStatus] = useState<PhoneStatus>()
   const [dialog, setDialog] = useState<Dialog>()
@@ -84,7 +85,7 @@ export function Phones() {
   }, [phone, hub.id, hub.unavailable])
 
   useEffect(() => {
-    if (!address || !phone || !status) return
+    if (readOnly || !address || !phone || !status) return
     let active = true
     let timer: ReturnType<typeof setTimeout>
     const verify = async () => {
@@ -95,7 +96,7 @@ export function Phones() {
     }
     void verify()
     return () => { active = false; clearTimeout(timer) }
-  }, [address, phone, status?.certificate, status?.addressChoices, status?.addressKind, status?.route, status?.relayHost, status?.sshUser])
+  }, [readOnly, address, phone, status?.certificate, status?.addressChoices, status?.addressKind, status?.route, status?.relayHost, status?.sshUser])
 
   useEffect(() => {
     if (!relay) return
@@ -124,7 +125,7 @@ export function Phones() {
 
   if (!status || !phone) return null
   const run = async (operation: () => Promise<void>, deviceId?: string) => {
-    if (hub.unavailable) return
+    if (readOnly || hub.unavailable) return
     setSaving(true)
     setMessage('')
     setFailedDevice(undefined)
@@ -135,6 +136,7 @@ export function Phones() {
     } finally { setSaving(false) }
   }
   const edit = (kind: 'setup-first' | 'change') => {
+    if (readOnly) return
     setMessage('')
     setDomain(status.domain ?? '')
     setPort(String(status.externalPort ?? 8443))
@@ -210,9 +212,10 @@ export function Phones() {
             setCheck({ ...result, address })
           })}>Check now</SettingsMenuItem>}
           <SettingsMenuItem disabled={saving || hub.unavailable} onClick={() => edit('change')}>Change address</SettingsMenuItem>
-          <SettingsMenuItem disabled={saving || hub.unavailable} onClick={() => { setMessage(''); setDialog('disable') }}>Turn off phone access</SettingsMenuItem>
+          <SettingsMenuItem disabled={saving || hub.unavailable} onClick={() => { if (!readOnly) { setMessage(''); setDialog('disable') } }}>Turn off phone access</SettingsMenuItem>
         </SettingsActions>}
         <Button variant="outline" size="sm" aria-label="Add phone" title="Add phone" disabled={saving || hub.unavailable} onClick={() => {
+          if (readOnly) return
           setMessage('')
           if (status.enabled) setDialog('pair')
           else edit('setup-first')
@@ -226,7 +229,7 @@ export function Phones() {
         <td>{device.addedAt ? new Date(device.addedAt).toLocaleDateString() : '–'}</td>
         <td>{new Date(device.expires).toLocaleDateString()}</td>
         <td className="settings-action-cell">{!hub.unavailable && <SettingsActions label={`Actions for ${device.name}`}>
-          <SettingsMenuItem disabled={saving || hub.unavailable} onClick={() => { setMessage(''); setRemove(device) }}>Remove</SettingsMenuItem>
+          <SettingsMenuItem disabled={saving || hub.unavailable} onClick={() => { if (!readOnly) { setMessage(''); setRemove(device) } }}>Remove</SettingsMenuItem>
         </SettingsActions>}</td>
       </tr>)}</tbody>
     </table></div>
