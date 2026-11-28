@@ -7,7 +7,7 @@ import { command, fixtureEnv, repo, track, wait } from './scope.mjs'
 const worker = fileURLToPath(new URL('./host-worker.mjs', import.meta.url))
 export const preload = fileURLToPath(new URL('./network.mjs', import.meta.url))
 
-export async function prepareHost(dir, { role = 'mac', model = false, sessions = [], providerOrigin } = {}) {
+export async function prepareHost(dir, { role = 'mac', model = false, sessions = [], providerOrigin, script } = {}) {
   if (!['mac', 'ubuntu'].includes(role)) throw new Error('Fixture host role must be mac or ubuntu.')
   if (!Array.isArray(sessions) || sessions.some(session => typeof session !== 'string' || !session.trim())) throw new Error('Fixture sessions need nonempty labels.')
   const dsh = join(dir, 'dsh')
@@ -15,7 +15,7 @@ export async function prepareHost(dir, { role = 'mac', model = false, sessions =
   const rows = [{ id: 'session-title-llm', disabled: true },
     ...(model ? [{ id: 'agent-default-model', config: { provider: 'xai', model: 'grok-4.7' } }] : []),
     { insert: [{ id: 'symphonai-fixture', name: new URL('./seed.mjs', import.meta.url).href,
-      config: { project: join(dir, 'project'), role, model, sessions } }] }]
+      config: { project: join(dir, 'project'), role, model, sessions, script } }] }]
   await writeFile(join(dsh, 'cordis.patch.yml'), JSON.stringify(rows), { mode: 0o600 })
   const mobileSecret = join(dir, 'mobile-secret')
   await writeFile(mobileSecret, randomBytes(32).toString('hex'), { mode: 0o600 })
@@ -55,6 +55,7 @@ export async function host(run, options = {}) {
     throw new Error([error.message, failure.trim(), detail].filter(Boolean).join(' '))
   })
   return { ...target, ...ready, origin: new URL(ready.url).origin, closed: task.closed,
+    async stop() { task.proc.kill('SIGTERM'); await task.closed },
     fetch(path, init) {
       const url = new URL(path, ready.url)
       if (url.origin !== new URL(ready.url).origin) throw new Error('Use a local fixture route.')

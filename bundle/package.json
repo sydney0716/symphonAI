@@ -20,6 +20,10 @@
       "types": "./lib/board/index.d.ts",
       "default": "./lib/board/index.js"
     },
+    "./memory": {
+      "types": "./lib/board/memory.d.ts",
+      "default": "./lib/board/memory.js"
+    },
     "./roadmap": {
       "types": "./lib/board/roadmap.d.ts",
       "default": "./lib/board/roadmap.js"

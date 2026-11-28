@@ -7,6 +7,7 @@ import { AwakeIndicator } from './awake.js'
 import { registerPreview } from './preview.js'
 import { registerPreviewChips } from './preview-chips.js'
 import { BillingPanel } from './billing.js'
+import { MemoryPanel, memoryStyles } from './memory.js'
 import { UsageHeader, useUsage } from './usage.js'
 import { RoadmapTab } from './roadmap.js'
 import { registerSettings } from './settings.js'
@@ -92,6 +93,7 @@ function AgentsPanel(props: ScopeStandardProps<'session'> & Actions) {
         {saved?.role !== 'planner' && <button type="button" onClick={() => props.openAgent({parentSessionId: root, childSessionId: agent.id, mode: 'continuable'})}>Open conversation</button>}
       </li>
     })}</ul>
+    <MemoryPanel key={root} session={root}/>
     <BillingPanel/>
   </section>
 }
@@ -119,6 +121,7 @@ const styles = `
 .symphonai-agents-label{display:flex;gap:4px;min-width:0;flex:1}
 .symphonai-agents-status{max-width:45%}
 .symphonai-decisions{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+${memoryStyles}
 .symphonai-cost-table{overflow-x:auto}
 .symphonai-cost-table th,.symphonai-cost-table td{padding:4px 8px;text-align:left}
 .symphonai-usage-total{overflow-wrap:anywhere}

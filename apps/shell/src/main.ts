@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 import type { ComputerAction, ComputerCatalog, ComputerEstimate, ComputerRow, ComputerSnapshot } from './computer-contract.js'
 import { installPreview, registerPreviewIpc } from './preview.js'
 import { Harness } from './harness.js'
+import { memoryChannel } from './memory-channel.js'
 import { HomeMigrationError } from './home-data.js'
 import { localComputer, readComputers, saveComputers, sshAliases, type Computers } from './computers.js'
 import { freeLocalPort, RemoteConnection, type Computer } from './remote-connection.js'
@@ -593,6 +594,20 @@ async function run() {
     void connect(machine, true)
   }
 
+  const memory = await memoryChannel(join(app.getPath('userData'), 'hub-memory-cache.json'), () => {
+    const source = hub()
+    return {
+      id: computers.defaultId, online: source?.state === 'connected',
+      async request(input) {
+        if (!source?.origin || !source.cookie || source.state !== 'connected') throw new Error('Home is offline')
+        return fetch(source.origin + '/symphonai/memory-sync', {
+          method: 'POST', headers: { Cookie: source.cookie, 'Content-Type': 'application/json', 'X-SymphonAI-Memory': 'home' },
+          body: JSON.stringify(input), redirect: 'error', signal: AbortSignal.timeout(2000),
+        })
+      },
+    }
+  })
+  process.env.SYMPHONAI_MEMORY_CHANNEL = memory.environment
   const localMachine: Machine = { computer: localComputer, generation: 0, retries: 0, ready: false, state: 'reconnecting' }
   machines.set('local', localMachine)
   async function startLocal() {
@@ -897,6 +912,7 @@ async function run() {
     if (quitting) return
     quitting = true
     clearInterval(sharedSettingsTimer)
+    memory.close()
     clearTimeout(pollTimer)
     for (const machine of machines.values()) {
       clearTimeout(machine.timer)

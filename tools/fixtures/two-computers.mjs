@@ -8,11 +8,11 @@ import { debuggerAddress, pages } from './screens.mjs'
 const require = createRequire(join(repo, 'apps/shell/package.json'))
 const quote = value => "'" + value.replaceAll("'", "'\\''") + "'"
 
-export async function twoComputers(run, { defaultDevice = 'mac', providerOrigin, model = false, sessions = [], macRefs, ubuntuRefs } = {}) {
+export async function twoComputers(run, { defaultDevice = 'mac', providerOrigin, model = false, sessions = [], macRefs, ubuntuRefs, script } = {}) {
   if (process.platform !== 'darwin') throw new Error('The Mac Electron fixture requires macOS.')
   if (!['mac', 'ubuntu'].includes(defaultDevice)) throw new Error('Fixture default device must be mac or ubuntu.')
-  const remote = await host(run, { dir: join(run.dir, 'ubuntu'), role: 'ubuntu', providerOrigin, model, sessions, refs: ubuntuRefs })
-  const local = await prepareHost(join(run.dir, 'mac'), { role: 'mac', providerOrigin, model, sessions })
+  const remote = await host(run, { dir: join(run.dir, 'ubuntu'), role: 'ubuntu', providerOrigin, model, sessions, script, refs: ubuntuRefs })
+  const local = await prepareHost(join(run.dir, 'mac'), { role: 'mac', providerOrigin, model, sessions, script })
   if (macRefs) await credentialCommand(local, '--merge-credentials', { refs: macRefs, replace: [] })
   const profile = join(run.dir, 'electron')
   const stage = join(run.dir, 'stage')

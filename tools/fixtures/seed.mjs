@@ -7,7 +7,7 @@ import { join } from 'node:path'
 
 export const inject = ['llm', 'workspaceRegistry', 'sessionController', 'webServer', 'connection']
 
-export async function apply(ctx, { project, sessions, role, model }) {
+export async function apply(ctx, { project, sessions, role, model, script }) {
   if (model) {
     const cli = createRequire(realpathSync(process.argv[1]))
     const web = createRequire(cli.resolve('@deepseek-ai/dsh-web-app/package.json'))
@@ -25,6 +25,8 @@ export async function apply(ctx, { project, sessions, role, model }) {
     }
     ctx.effect(() => ctx.llm.registerAdapter(['xai'], new FixtureAdapter()))
   }
+
+  if (script) await (await import(script)).apply(ctx, { project, role })
 
   let seeded
   ctx.effect(() => ctx.webServer.register({

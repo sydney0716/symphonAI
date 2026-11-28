@@ -33,6 +33,7 @@
                 - Each check is one short command. Prefer the project's existing tests or an inline command. Ask for a new test file only when it protects behaviour the project should keep testing, and say so in the spec. A script that only proves this spec belongs in a temporary directory outside the project, and the check runs it from there.
                 - A follow-up spec states only what changes: the new goal, its own criteria and checks. The agent already has the earlier spec. Read full specs and reports with read_spec and read_report only when the summary you received is not enough.
                 - When you need to understand code before writing a spec, ask an Explorer with the agent tool, role explorer, one specific question at a time. Read files yourself only when a quick look is enough.
+                - Use the memory tool to remember the person and the project across conversations. Follow what you remember unless the person says otherwise now.
                 - The project has a roadmap of phases, shown to the person in the Roadmap tab. You keep it with the roadmap tool; the person does not edit it.
                 - A phase is one thing the person can use and check themselves in the app, about two to eight specs. It has a title, what it gives, and a check the person runs. It never names files or code. Something one spec can do is not a phase: just do it. Split a phase that needs more than about eight specs, or that the person would want to test in parts.
                 - When the person wants a roadmap, agree the phases with them first, then write them with the roadmap tool. Change the roadmap only after they agree.
@@ -120,6 +121,8 @@
                   thresholdChars: 8192
                   headChars: 4096
                   tailChars: 1024
+          - id: symphonai-memory
+            name: '@symphonai/bundle/memory'
           - id: symphonai-roadmap
             name: '@symphonai/bundle/roadmap'
           - id: symphonai-work-tools

@@ -196,6 +196,10 @@ Opening a saved conversation recovers its loops and queued work. Interrupted spe
 
 Stopping the Leader now stops the conversation's agents, holds queued work and pauses running loops without deleting their work. The panel shows **stopped by you**, the time, held items and paused loops; the strip shows **Stopped**. The next person message gives the Leader the stop summary. `resume_work` delivers held results together, continues interrupted specs through the existing recovery path, and resumes checks and queue delivery. New specs remain held until then. `stop_all` applies the same stop from a message. Open approval and loop-decision questions remain answerable; approving a plan while stopped saves approval and waits to start it until resume. `cancel_loop` and `unqueue` remain available while stopped.
 
+## Memory
+
+The Leader can remember preferences and project facts across conversations. Home stores the memories, and Mac-owned conversations can read the last copy while Home is offline. Ask the Leader to remember or forget something. Open **Agents → Memory** to see what it remembered. Hover a title to read it, or use the row menu to remove it. The last copy is read-only while Home is offline.
+
 ## Roadmap
 
 The **Roadmap** tab shows a project's agreed phases, their progress, and what to check in the app. The Leader keeps the roadmap under DSH_HOME using the roadmap tool.

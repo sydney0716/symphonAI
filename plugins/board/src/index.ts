@@ -4,6 +4,7 @@ import { registerComputerSessions } from './computer-sessions.js'
 import { keepAwake } from './awake.js'
 import { createBusy } from './busy.js'
 import { roadmapHandler } from './roadmap.js'
+import { memoryHandler, memorySyncHandler } from './memory.js'
 import { decisionHandler, pendingFor } from './decide.js'
 import { workDiff } from './diff.js'
 import type { Context } from '@deepseek-ai/cordis'
@@ -116,6 +117,8 @@ export function apply(ctx: Context, config: Config): void {
         },
       }))
     }
+    scope.effect(() => scope.webServer.register({ kind: 'exact', path: '/symphonai/memory-sync', handler: memorySyncHandler(request => scope.connection.requestRejection(request)) }))
+    scope.effect(() => scope.webServer.register({ kind: 'exact', path: '/symphonai/memory', handler: memoryHandler(ctx, request => scope.connection.requestRejection(request)) }))
     scope.effect(() => scope.webServer.register({ kind: 'exact', path: '/symphonai/roadmap', handler: roadmapHandler(ctx, request => scope.connection.requestRejection(request)) }))
     scope.effect(() => scope.webServer.register({ kind: 'exact', path: '/symphonai/decide', handler: decisionHandler(ctx, request => scope.connection.requestRejection(request)) }))
     scope.effect(() => scope.webServer.register({
