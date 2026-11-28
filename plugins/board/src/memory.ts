@@ -30,7 +30,7 @@ const mutationSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('forget'), scope: scopeSchema, id: memoryId }),
 ])
 const actionSchema = z.union([
-  z.strictObject({ action: z.literal('list') }), mutationSchema,
+  z.strictObject({ action: z.literal('list'), scope: scopeSchema.optional() }), mutationSchema,
   z.strictObject({ action: z.literal('read'), scope: scopeSchema, id: memoryId }),
 ])
 const channelSchema = z.strictObject({ project: projectId.optional(), change: mutationSchema.optional() })
@@ -44,6 +44,45 @@ type Row = Memory & { scope: Scope }
 const offline = "Home is offline; memory can't be saved now."
 const unreadable = 'Memory could not be loaded.'
 const missingId = 'Unknown memory ID.'
+const scopedId = /^(person|project):(M[1-9]\d{0,15})$/u
+
+function toolAction(args: Record<string, unknown>) {
+  const action = args.action ?? 'list'
+  if (action !== 'list' && action !== 'read' && action !== 'save' && action !== 'forget') {
+    throw new Error('Use action list, read, save, or forget.')
+  }
+  let { id, scope } = args
+  if (action !== 'list') {
+    if (id === undefined && action !== 'save') throw new Error(action + ' needs an id. Use an id such as project:M1.')
+    if (id !== undefined) {
+      const match = typeof id === 'string' ? scopedId.exec(id) : null
+      if (match) [, scope, id] = match
+      else if (!memoryId.safeParse(id).success) {
+        throw new Error('Use an id such as project:M1, or M1 with scope "project".')
+      }
+    }
+  }
+  if ((action !== 'list' || scope !== undefined) && !scopeSchema.safeParse(scope).success) {
+    throw new Error('Use scope "person" or "project", or include it in an id such as project:M1.')
+  }
+  const parsed = actionSchema.safeParse({
+    ...args, action,
+    ...(id !== undefined ? { id } : {}),
+    ...(scope !== undefined ? { scope } : {}),
+  })
+  if (parsed.success) return parsed.data
+  if (action === 'save') {
+    if (!typeSchema.safeParse(args.type).success) throw new Error('save needs a type: user, feedback, project, or reference.')
+    if (!title.safeParse(args.title).success) throw new Error('save needs a one-line title of 1–100 characters.')
+    if (!text.safeParse(args.text).success) throw new Error('save needs text of 1–1,500 characters.')
+  }
+  const fields = action === 'list' ? 'optional scope' : action === 'save' ? 'scope, type, title, text, and optional id' : 'id and optional scope'
+  throw new Error(action + ' accepts ' + fields + '. Use an id such as project:M1.')
+}
+
+function unknownId(scope: Scope, id: string) {
+  return 'Unknown id "' + scope + ':' + id + '". Use an id from the list, such as ' + scope + ':M1.'
+}
 
 async function sessionFor(ctx: Context, session: string) {
   return await ctx.sessionQuery.readSession(validateSessionId(session) as Agent['id'])
@@ -233,9 +272,9 @@ function rows(snapshot: Snapshot): Row[] {
   return [...snapshot.person.map(row => ({ ...row, scope: 'person' as const })),
     ...snapshot.project.map(row => ({ ...row, scope: 'project' as const }))]
 }
-const line = (row: Row, now: number) => [row.id, row.scope, row.type, row.title, age(row.updated_at, now)].join(' · ')
-const full = (row: Row, now: number) => line(row, now) + '\n' + row.text
 const reference = (row: Row) => row.scope + ':' + row.id
+const line = (row: Row, now: number) => [reference(row), row.type, row.title, age(row.updated_at, now)].join(' · ')
+const full = (row: Row, now: number) => line(row, now) + '\n' + row.text
 const fullText = (rows: Row[], now: number) => rows.map(row => full(row, now)).join('\n\n')
 const indexHeading = '## Memory index'
 const indexEnd = '<!-- End memory index -->'
@@ -326,7 +365,8 @@ export function apply(ctx: Context) {
       if (previousPrompt !== undefined) {
         const start = previousPrompt.lastIndexOf(indexHeading)
         const end = previousPrompt.lastIndexOf(indexEnd)
-        return start >= 0 && end > start ? previousPrompt.slice(start, end + indexEnd.length) : ''
+        return start >= 0 && end > start ? previousPrompt.slice(start, end + indexEnd.length)
+          .replace(/^(M[1-9]\d{0,15}) · (person|project) · /gmu, '$2:$1 · ') : ''
       }
       return index(rows(await access(await projectFor(record))), Date.now())
     })().catch(() => {
@@ -390,24 +430,29 @@ export function apply(ctx: Context) {
     description: 'Remember the person and this project across conversations. Save when the person states a preference, corrects how you work, confirms an approach that worked, or tells you a fact about the project or an outside resource that the code and git do not show. Save when they ask you to remember something; forget when they ask you to. Types: user (who they are), feedback (how they want work done, with the reason), project (goals and constraints not in the code), reference (where outside information lives). Scope person applies in every project; project applies only here. Give each memory a one-line title. Never save code structure, anything already in the repository, secrets, keys or passwords. Update an existing memory instead of saving a near-duplicate. A memory is what was true when it was saved: check it against the current code or the person before relying on an old one.',
     parameters: {
       action: { type: 'string', enum: ['list', 'save', 'read', 'forget'] },
-      scope: { type: 'string', enum: ['person', 'project'] },
+      scope: { type: 'string', description: 'Use person or project to filter list or set the scope of a bare id. A scoped id takes precedence.' },
       type: { type: 'string', enum: ['user', 'feedback', 'project', 'reference'] },
-      id: { type: 'string' }, title: { type: 'string' }, text: { type: 'string' },
+      id: { type: 'string', description: 'A displayed id such as project:M1, or M1 with a separate scope. Required for read and forget.' },
+      title: { type: 'string' }, text: { type: 'string' },
     },
     output: { schema: { type: 'json' }, render: (_args, value) => [{ type: 'text', text: String(value) }] },
     async execute(args, exec) {
       if (!leader(exec.agent)) throw new Error('Only the Leader uses the memory tool.')
+      const action = toolAction(args)
       try {
-        const action = actionSchema.parse({ ...args, action: args.action ?? 'list' })
         const project = await projectFor(await sessionFor(ctx, exec.agent.id))
         const snapshot = await access(project, action.action === 'save' || action.action === 'forget' ? action : undefined)
-        const entries = rows(snapshot)
+        const entries = rows(snapshot).filter(row => action.action !== 'list' || !action.scope || row.scope === action.scope)
         const now = Date.now()
         if (action.action !== 'read') return entries.map(row => line(row, now)).join('\n') || 'Nothing remembered yet.'
         const row = entries.find(row => row.scope === action.scope && row.id === action.id)
         if (!row) throw new Error(missingId)
         return full(row, now)
-      } catch (error) { throw new Error(messageOf(error)) }
+      } catch (error) {
+        const message = messageOf(error)
+        if (message === missingId && action.action !== 'list' && action.id) throw new Error(unknownId(action.scope, action.id))
+        throw new Error(message)
+      }
     },
   }))
 }
