@@ -1,7 +1,7 @@
 import { execFile, spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { readFile } from 'node:fs/promises'
+import { access, readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
@@ -9,7 +9,8 @@ import { fileURLToPath } from 'node:url'
 import { exportedModelRows } from './model-settings.js'
 import { credentialDocument, inferenceReference, referenceName, ubuntuCredentialError } from './server.js'
 
-interface Version { version: string; commit: string; content: string; dsh: string }
+interface Layer { key: string; digest: string }
+interface Version { version: string; commit: string; content: string; dsh: string; bundle: Layer; platforms: Record<string, Layer> }
 export interface RemoteServer {
   port: number
   token: string
@@ -81,6 +82,10 @@ set -eu
 printf '%s %s %s\\n' "$ID" "$VERSION_ID" "$(uname -m)"
 root="$HOME/.symphonai-app/server"
 test ! -L "$root/current" || readlink "$root/current"
+if test -L "$root/previous"; then printf 'previous:%s\n' "$(readlink "$root/previous")"; fi
+for layer in "$root"/layers/runtime-* "$root"/layers/bundle-*; do
+  if test -d "$layer" && test ! -L "$layer"; then basename "$layer"; fi
+done
 test ! -e "$root/.models-transferred" || printf '%s\\n' models-transferred
 test ! -f "$HOME/.symphonai-app/symphonai/phone.json" || printf '%s\\n' phone-configured
 `)
@@ -116,36 +121,74 @@ const install = `
 set -eu
 umask 077
 version="$1"
-archive="$2"
-digest="$3"
+runtime="$2"
+bundle="$3"
+runtime_upload="$4"
+runtime_digest="$5"
+bundle_upload="$6"
+bundle_digest="$7"
+metadata="$8"
+base="$9"
+transaction="\${10}"
 home="$HOME/.symphonai-app"
 root="$home/server"
 units="$HOME/.config/systemd/user"
-mkdir -p "$root" "$home/symphonai" "$units"
+mkdir -p "$root/layers" "$home/symphonai" "$units"
 cd "$root"
 exec 9>.install-lock
 flock 9
 stage=
-trap 'test -z "$stage" || rm -rf -- "$stage"; test -z "$archive" || rm -f -- "$archive"' EXIT
+trap 'test -z "$stage" || rm -rf -- "$stage"; test -z "$runtime_upload" || rm -f -- "$runtime_upload"; test -z "$bundle_upload" || rm -f -- "$bundle_upload"' EXIT
 export XDG_RUNTIME_DIR="\${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 export DBUS_SESSION_BUS_ADDRESS="\${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
-step() { printf 'SYMPHONAI_STEP:%s\\n' "$1" >&2; }
-if test -n "$archive"; then
+step() { printf 'SYMPHONAI_STEP:%s\n' "$1" >&2; }
+stage_layer() {
+  layer="$1"
+  upload="$2"
+  digest="$3"
+  if test -d "layers/$layer"; then return; fi
   step checksum
-  printf '%s  %s\\n' "$digest" "$archive" | sha256sum -c >/dev/null
-  stage=$(mktemp -d .install-XXXXXXXX)
+  test -n "$upload"
+  printf '%s  %s\n' "$digest" "$upload" | sha256sum -c >/dev/null
+  stage=$(mktemp -d layers/.install-XXXXXXXX)
   step extract
-  tar -xzf "$archive" -C "$stage"
-  step native-install
-  (cd "$stage/runtime" && PATH="$(pwd)/bin:$PATH" ./bin/pnpm install --ignore-workspace --frozen-lockfile --prod) >&2
-  step activate
-  if ! test -d "$version"; then mv -T "$stage" "$version"; stage=; fi
-  if ! test -L current || ! test -e .models-transferred; then
+  tar -xzf "$upload" -C "$stage"
+  case "$layer" in
+    runtime-*)
+      step native-install
+      (cd "$stage/runtime" && PATH="$(pwd)/bin:$PATH" ./bin/pnpm install --ignore-workspace --frozen-lockfile --prod </dev/null) >&2
+      ;;
+  esac
+  mv -T "$stage" "layers/$layer"
+  stage=
+}
+stage_layer "$runtime" "$runtime_upload" "$runtime_digest"
+stage_layer "$bundle" "$bundle_upload" "$bundle_digest"
+step activate
+old=$(readlink current || :)
+if test "$old" != "$base" && test "$old" != "$version"; then
+  step concurrent-update
+  exit 1
+fi
+if ! test -d "$version"; then
+  stage=$(mktemp -d .install-XXXXXXXX)
+  cp -a "layers/$bundle/." "$stage"
+  for component in node runtime pnpm; do ln -s "../layers/$runtime/$component" "$stage/$component"; done
+  printf '%s\n' "$bundle" > "$stage/.bundle-layer"
+  printf '%s\n' "$metadata" > "$stage/versions.json"
+  mv -T "$stage" "$version"
+  stage=
+fi
+if test "$old" != "$version"; then
+  if ! test -e .models-transferred; then
     DSH_HOME="$home" "$root/$version/node" "$root/$version/server.mjs" --import-install-state
     : > .models-transferred
   fi
-  old=$(readlink current || :)
-  if test -n "$old" && test "$old" != "$version"; then ln -sfnT "$old" previous; fi
+  if test -n "$old"; then
+    ln -sfnT "$old" .previous-next
+    mv -Tf .previous-next previous
+  fi
+  printf '%s\n' "$transaction" > "$version/.activation"
   ln -sfnT "$version" .current-next
   mv -Tf .current-next current
 fi
@@ -157,6 +200,7 @@ Description=SymphonAI Harness host
 [Service]
 WorkingDirectory=%h/.symphonai-app
 Environment=DSH_HOME=%h/.symphonai-app
+Environment=NARB_NATIVE_CACHE_DIR=%h/.symphonai-app/symphonai/native-cache
 ExecStart=%h/.symphonai-app/server/current/node %h/.symphonai-app/server/current/server.mjs
 Restart=on-failure
 RestartSec=3
@@ -172,7 +216,7 @@ fi
 step systemd-start
 systemctl --user daemon-reload
 systemctl --user enable symphonai.service >&2
-if test -n "$archive"; then systemctl --user restart symphonai.service; else systemctl --user start symphonai.service; fi
+if test "$old" != "$version"; then systemctl --user restart symphonai.service; else systemctl --user start symphonai.service; fi
 `
 
 const ready = `
@@ -187,13 +231,39 @@ for n in $(seq 1 120); do
     if "$root/server/current/node" -e '
       const live = require(process.argv[1])
       const pkg = require(process.argv[2])
-      if (live.version !== pkg.version || live.commit !== pkg.commit || live.pid !== Number(process.argv[3]) ||
+      if (live.version !== pkg.version || live.commit !== pkg.commit || live.content !== pkg.content || live.pid !== Number(process.argv[3]) ||
           [pkg.version, pkg.commit, pkg.content].join("-") !== process.argv[4]) process.exit(1)
     ' "$root/symphonai/server.json" "$root/server/current/versions.json" "$pid" "$1"; then exit 0; fi
   fi
   sleep 1
 done
 exit 1
+`
+
+const rollback = `
+set -eu
+cd "$HOME/.symphonai-app/server" 2>/dev/null || exit 0
+exec 9>.install-lock
+flock 9
+test "$(readlink current || :)" = "$1" || exit 0
+test "$(cat "$1/.activation" 2>/dev/null || :)" = "$4" || exit 0
+export XDG_RUNTIME_DIR="\${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export DBUS_SESSION_BUS_ADDRESS="\${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
+if test -n "$2"; then
+  if test "$(readlink previous || :)" != "$2" || ! test -d "$2"; then exit 1; fi
+  ln -sfnT "$2" .current-next
+  mv -Tf .current-next current
+  if test -n "$3" && test "$3" != "$2" && test -d "$3"; then
+    ln -sfnT "$3" .previous-next
+    mv -Tf .previous-next previous
+  else
+    rm -f previous
+  fi
+  systemctl --user restart symphonai.service
+else
+  systemctl --user stop symphonai.service
+  rm -f current
+fi
 `
 
 const prune = `
@@ -209,6 +279,17 @@ for folder in [0-9]*-*; do
   case "$folder" in *[!A-Za-z0-9._-]*) continue;; esac
   test -f "$folder/versions.json" || continue
   if test "$folder" != "$active" && test "$folder" != "$previous"; then rm -rf -- "$folder"; fi
+done
+for layer in layers/runtime-* layers/bundle-*; do
+  test -d "$layer" && test ! -L "$layer" || continue
+  case "$layer" in *[!A-Za-z0-9_./-]*) continue;; esac
+  keep=false
+  for release in "$active" "$previous"; do
+    test -n "$release" || continue
+    if test "$(readlink "$release/runtime" || :)" = "../$layer/runtime" ||
+       test "$(cat "$release/.bundle-layer" 2>/dev/null || :)" = "\${layer#layers/}"; then keep=true; fi
+  done
+  if test "$keep" = false; then rm -rf -- "$layer"; fi
 done
 `
 
@@ -368,31 +449,62 @@ export async function ensureServer(sshHost: string, progress: Progress = () => {
   const folder = process.env.SYMPHONAI_SERVER_PACKAGES ?? (packaged && !process.defaultApp ? join(packaged, 'servers') : dev)
   const version: Version = await readFile(join(folder, 'versions.json'), 'utf8').then(JSON.parse)
     .catch(() => { throw new RemoteError('Server packages are missing. Run pnpm run app:install --servers-only in the checkout, or reinstall the Mac app.', 'packages') })
-  const key = [version.version, version.commit, version.content].join('-')
-  if (!/^[a-f0-9]{7,40}$/.test(version.commit) || !/^[a-f0-9]{12}$/.test(version.content) || !installation.test(key)) throw new Error('Invalid local server package version.')
-  let archive = ''
-  let digest = ''
-  let rows: Awaited<ReturnType<typeof exportedModelRows>> = []
-  if (!states.includes(key)) {
-    progress('Updating server')
-    const file = join(folder, platform + '.tar.gz')
-    if (!states.includes('models-transferred')) {
-      const local = process.env.DSH_HOME || join(homedir(), '.symphonai-app')
-      rows = await exportedModelRows(join(local, 'profiles', 'symphonai', 'cordis.patch.yml'), macAnchor())
-    }
-    const hash = createHash('sha256')
-    try { for await (const part of createReadStream(file)) hash.update(part) }
-    catch { throw new RemoteError('The Ubuntu archive is missing. Run pnpm run app:install --servers-only in the checkout, or reinstall the Mac app.', 'packages') }
-    digest = hash.digest('hex')
-    archive = '.upload-' + randomUUID() + '.tar.gz'
-    await upload(sshHost, file, archive)
+  const runtime = version.platforms?.[platform]
+  const bundle = version.bundle
+  const digestPattern = /^[a-f0-9]{64}$/
+  const validLayer = (layer: Layer | undefined, prefix: string) => !!layer &&
+    typeof layer.key === 'string' && layer.key.startsWith(prefix) && /^[a-f0-9]{12}$/.test(layer.key.slice(prefix.length)) && digestPattern.test(layer.digest)
+  if (typeof version.dsh !== 'string' || !/^[0-9][A-Za-z0-9.-]*$/.test(version.dsh) ||
+      !/^[a-f0-9]{7,40}$/.test(version.commit) || !/^[a-f0-9]{12}$/.test(version.content) ||
+      !validLayer(runtime, `runtime-${version.dsh}-${platform}-`) ||
+      !validLayer(bundle, `bundle-${version.dsh}-`) || bundle.key !== `bundle-${version.dsh}-${version.content}`) {
+    throw new RemoteError('Server packages are out of date. Run pnpm run app:install --servers-only or reinstall the Mac app.', 'packages')
   }
-  const output = await sshRead(sshHost, scriptCommand(install, [key, archive, digest]), 'Server install failed.', JSON.stringify({ rows }), 300_000)
-  const linger = /^linger:([a-zA-Z0-9_-]+)$/m.exec(output)?.[1]
-  if (linger) progress('To keep the server running after logout, run on Ubuntu: sudo loginctl enable-linger ' + linger)
-  progress('Starting')
-  await sshRead(sshHost, scriptCommand(ready, [key]), 'Server did not start.', undefined, 140_000)
-  if (archive) await sshRead(sshHost, scriptCommand(prune, [key]), 'Server install failed at cleanup.')
+  const content = createHash('sha256').update(JSON.stringify([bundle.key, runtime.key])).digest('hex').slice(0, 12)
+  const key = [version.version, version.commit, content].join('-')
+  if (!installation.test(key)) throw new Error('Invalid local server package version.')
+  const base = states.find(state => installation.test(state)) ?? ''
+  const prior = states.find(state => state.startsWith('previous:'))?.slice('previous:'.length) ?? ''
+  const previous = installation.test(prior) ? prior : ''
+  const transaction = randomUUID()
+  const rows = base !== key && !states.includes('models-transferred')
+    ? await exportedModelRows(join(process.env.DSH_HOME || join(homedir(), '.symphonai-app'), 'profiles', 'symphonai', 'cordis.patch.yml'), macAnchor()) : []
+  const uploads = new Map<Layer, string>()
+  let installing = false
+  let installed = false
+  try {
+    for (const layer of [runtime, bundle]) {
+      if (states.includes(layer.key)) continue
+      progress('Updating server')
+      const file = join(folder, layer.key + '.tar.gz')
+      try { await access(file) }
+      catch { throw new RemoteError('A server layer is missing. Run pnpm run app:install --servers-only or reinstall the Mac app.', 'packages') }
+      const remoteName = '.upload-' + randomUUID() + '.tar.gz'
+      uploads.set(layer, remoteName)
+      await upload(sshHost, file, remoteName)
+    }
+    const metadata = JSON.stringify({ version: version.version, commit: version.commit, content, dsh: version.dsh })
+    installing = true
+    const output = await sshRead(sshHost, scriptCommand(install, [key, runtime.key, bundle.key, uploads.get(runtime) ?? '',
+      runtime.digest, uploads.get(bundle) ?? '', bundle.digest, metadata, base, transaction]), 'Server install failed.', JSON.stringify({ rows }), 300_000)
+    installed = true
+    const linger = /^linger:([a-zA-Z0-9_-]+)$/m.exec(output)?.[1]
+    if (linger) progress('To keep the server running after logout, run on Ubuntu: sudo loginctl enable-linger ' + linger)
+    progress('Starting')
+    await sshRead(sshHost, scriptCommand(ready, [key]), 'Server did not start.', undefined, 140_000)
+  } catch (error) {
+    if (installing && base !== key) {
+      try { await sshRead(sshHost, scriptCommand(rollback, [key, base, previous, transaction]), 'Server rollback failed.') }
+      catch { throw new Error('Server update failed and rollback could not be confirmed.', { cause: error }) }
+    }
+    throw error
+  } finally {
+    if (!installed && uploads.size) {
+      await sshRead(sshHost, scriptCommand('cd "$HOME/.symphonai-app/server" && rm -f -- "$@"', [...uploads.values()]),
+        'Could not remove server uploads.').catch(() => {})
+    }
+  }
+  if (base !== key) await sshRead(sshHost, scriptCommand(prune, [key]), 'Server install failed at cleanup.')
   if (states.includes('phone-configured')) {
     const folder = '$HOME/.symphonai-app/server/current'
     try { await sshRead(sshHost, `"${folder}/node" "${folder}/server.mjs" --prepare-caddy`, 'Caddy installation failed.', undefined, 140_000) }

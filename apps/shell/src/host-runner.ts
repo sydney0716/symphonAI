@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { createWriteStream, type WriteStream } from 'node:fs'
 import { lstat, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
@@ -248,8 +248,28 @@ export class HostRunner {
         } finally { await rm(temporary, { force: true }) }
       }
     }
-    if (settings.dependencies?.['@symphonai/bundle']) await run('plugin', '--profile', profile, 'remove', '@symphonai/bundle')
-    await run('plugin', '--profile', profile, 'add', this.archive)
+    const installed = settings.dependencies?.['@symphonai/bundle']
+    const profileDirectory = join(this.home, 'profiles', profile)
+    const localArchive = join(profileDirectory, '.symphonai-bundle.tgz')
+    const stamp = localArchive + '.sha256'
+    const bytes = await readFile(this.archive)
+    const digest = createHash('sha256').update(bytes).digest('hex')
+    if ((installed !== 'file:.symphonai-bundle.tgz' && installed !== 'file:' + localArchive) ||
+        (await readFile(stamp, 'utf8').catch(missing))?.trim() !== digest || !await stat(localArchive).catch(missing)) {
+      const stagedArchive = localArchive + '.' + randomUUID() + '.tgz'
+      const stagedStamp = stamp + '.' + randomUUID()
+      await rm(stamp, { force: true })
+      if (installed) await run('plugin', '--profile', profile, 'remove', '@symphonai/bundle')
+      try {
+        await writeFile(stagedArchive, bytes, { flag: 'wx', mode: 0o600 })
+        await rename(stagedArchive, localArchive)
+        await run('plugin', '--profile', profile, 'add', localArchive)
+        await writeFile(stagedStamp, digest + '\n', { flag: 'wx', mode: 0o600 })
+        await rename(stagedStamp, stamp)
+      } finally {
+        await Promise.all([stagedArchive, stagedStamp].map(path => rm(path, { force: true })))
+      }
+    }
 
     if (!this.overlay) {
       const require = createRequire(this.anchor)

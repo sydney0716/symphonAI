@@ -5,9 +5,14 @@ import type { PreviewEvent, ShellPreview } from './preview-contract.js'
 
 const argument = process.argv.find(value => value.startsWith('--symphonai-host-origin='))
 const origin = argument?.slice('--symphonai-host-origin='.length)
-if (process.isMainFrame && origin && window.location.origin === origin) {
-  const { ipcRenderer } = electron
-  const readOnlyPreview = process.argv.includes('--symphonai-read-only-preview')
+const { ipcRenderer } = electron
+const readOnlyPreview = process.argv.includes('--symphonai-read-only-preview')
+const computerArg = process.argv.find(value => value.startsWith('--symphonai-computer='))
+const locationOrigin = window.location.origin
+const computer = process.isMainFrame && (readOnlyPreview
+  ? /^https?:/.test(locationOrigin) && ipcRenderer.sendSync('symphonai:preview:identity', locationOrigin)
+  : locationOrigin === origin && computerArg && JSON.parse(computerArg.slice('--symphonai-computer='.length)))
+if (computer) {
   const preview: ShellPreview | undefined = readOnlyPreview ? undefined : {
     authorize: address => ipcRenderer.invoke('symphonai:preview:authorize', address),
     pick: (id, enabled) => ipcRenderer.invoke('symphonai:preview:pick', id, enabled),
@@ -18,8 +23,6 @@ if (process.isMainFrame && origin && window.location.origin === origin) {
       return () => { ipcRenderer.off('symphonai:preview:event', forward) }
     },
   }
-  const computerArg = process.argv.find(value => value.startsWith('--symphonai-computer='))
-  const computer = computerArg && JSON.parse(computerArg.slice('--symphonai-computer='.length))
   const read = (action: string, path?: string) =>
     ipcRenderer.invoke(readOnlyPreview ? 'symphonai:preview:read' : 'symphonai:computers', action, path)
   const command = async (action: string, ...args: unknown[]) => {
@@ -35,17 +38,17 @@ if (process.isMainFrame && origin && window.location.origin === origin) {
       return () => { ipcRenderer.off('symphonai:computers-change', relay) }
     },
     receive(listener) {
-      if (readOnlyPreview) return () => {}
       const relay = (_event: Electron.IpcRendererEvent, action: ComputerAction) => listener(action)
       ipcRenderer.on('symphonai:computer-action', relay)
       return () => { ipcRenderer.off('symphonai:computer-action', relay) }
     },
-    ready: () => command('ready'),
+    ready: () => readOnlyPreview ? ipcRenderer.invoke('symphonai:preview:ready') : command('ready'),
     activeConversation: (id, title) => command('active-conversation', id, title),
     openConfiguration: () => command('open-configuration'),
-    openConversation: (id, sessionId) => command('open', id, sessionId),
+    openConversation: (id, sessionId) => readOnlyPreview
+      ? ipcRenderer.invoke('symphonai:preview:navigate', id, sessionId) : command('open', id, sessionId),
     activate: id => command('activate', id),
-    start: (id, draft) => command('new', id, draft),
+    start: (id, draft) => readOnlyPreview ? ipcRenderer.invoke('symphonai:preview:navigate', id) : command('new', id, draft),
     reconnect: id => command('retry', id),
     copyCommand: id => command('copy', id),
     setCollapsed: (id, collapsed) => command('collapse', id, collapsed),

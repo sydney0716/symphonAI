@@ -1068,7 +1068,7 @@ async function run() {
   const port = saved === undefined ? await freePort() : Number(saved)
   if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('The saved server port is invalid.')
   if (saved === undefined) await publish(portFile, String(port) + '\n')
-  const { version, commit, dsh: harness } = JSON.parse(await readFile(join(resources, 'versions.json'), 'utf8'))
+  const { version, commit, content, dsh: harness } = JSON.parse(await readFile(join(resources, 'versions.json'), 'utf8'))
   const savedMobile = await optional(mobilePortFile)
   let apiPort = savedMobile === undefined ? await freePort() : Number(savedMobile)
   const phone = await configured()
@@ -1096,7 +1096,7 @@ async function run() {
     if (stopping) return
     const token = host.url.searchParams.get('token')
     if (!token) throw new Error('Harness did not provide a launch token.')
-    await publish(metadata, JSON.stringify({ port, token, version, commit, harness, pid: process.pid }) + '\n')
+    await publish(metadata, JSON.stringify({ port, token, version, commit, content, harness, pid: process.pid }) + '\n')
     await host.exited
     if (!stopping) throw new Error('Harness stopped unexpectedly.')
   } finally {

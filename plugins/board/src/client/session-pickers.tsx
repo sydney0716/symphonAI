@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Menu, MenuItemButton } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconChevronDownOutlineRegular, Menu, MenuItemButton } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { Context } from '@deepseek-ai/cordis'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
@@ -20,8 +20,9 @@ type PickerProps = PropsRuntime<'conversation.hero.workspace'> & {
 const styles = `
 :has(>.symphonai-device-picker){reading-flow:flex-visual}
 .symphonai-device-picker{order:-1;display:inline-flex;align-items:center;min-width:0}
-.symphonai-device-picker button.symphonai-device-chip{display:inline-flex;align-items:center;gap:5px;min-width:0;padding:4px 8px;color:inherit;background:transparent;border:0;border-radius:6px;font:inherit;cursor:pointer}
-.symphonai-device-picker .symphonai-device-chip:hover{background:color-mix(in srgb,currentColor 8%,transparent)}
+.symphonai-device-picker button.symphonai-device-chip{display:inline-flex;align-items:center;gap:4px;min-width:0;min-height:28px;padding:0 8px;color:var(--dsw-alias-label-primary);background:transparent;border:0;border-radius:var(--dsw-radius-sm);font-size:13px;line-height:20px;font-weight:500;cursor:pointer}
+.symphonai-device-picker .symphonai-device-chip:is(:hover,[aria-expanded=true]){background:var(--dsw-alias-interactive-bg-hover)}
+.symphonai-device-chip svg{flex:none;color:var(--dsw-alias-label-caption)}
 .symphonai-device-chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 `
 
@@ -42,7 +43,7 @@ function HeroPickers({ bridge, context, switchDevice, pickWorkspace, open, ancho
   }, [session, selectedId, switchingWorkspace])
   const selectWorkspace = (id: WorkspaceId) => {
     onClose()
-    if (window.symphonaiShell?.readOnlyPreview || switchingWorkspace) return
+    if (switchingWorkspace) return
     if (session && selectedId !== id) {
       const blocks = context.get('conversation')?.blocks
       const store = blocks?.storeFor(session)
@@ -75,7 +76,7 @@ function HeroPickers({ bridge, context, switchDevice, pickWorkspace, open, ancho
         anchor={<button type="button" className="symphonai-device-chip" aria-label="Device" aria-haspopup="menu"
           aria-expanded={deviceOpen && !open} title={current?.label} disabled={!current || !!switchingWorkspace}
           onClick={() => { onClose(); setError(''); setDeviceOpen(value => !value || open) }}>
-          <span>{current ? `Device · ${current.label}` : 'Device'}</span><span aria-hidden="true">⌄</span>
+          <span>{current ? `Device · ${current.label}` : 'Device'}</span><IconChevronDownOutlineRegular size={12}/>
         </button>}>
         {snapshot?.computers.map(computer => <MenuItemButton key={computer.id} current={computer.id === current?.id}
           disabled={computer.state !== 'connected'}
@@ -167,7 +168,7 @@ export function registerSessionPickers(ctx: Context) {
     inject: () => ({
       bridge, context: ctx,
       switchDevice: async (id: string) => {
-        if (window.symphonaiShell?.readOnlyPreview) return
+        if (window.symphonaiShell?.readOnlyPreview) return bridge.start(id, '')
         const current = inputFor(mainSession())?.state.getSnapshot()
         if (current && current.phase !== 'plain' && current.phase !== 'claimed') throw new Error('Conversation draft is busy.')
         await bridge.start(id, current?.draft || pendingDraft)

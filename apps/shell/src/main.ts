@@ -27,6 +27,15 @@ const page = (content: string) => 'data:text/html;charset=utf-8,' + encodeURICom
 <meta charset="utf-8"><meta name="color-scheme" content="light dark">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; form-action symphonai-computer:">
 <title>SymphonAI</title><style>body{font:menu;display:grid;place-content:center;min-height:85vh;padding:12px}a{color:inherit;margin-right:1em}input{min-width:16em}</style>${content}`)
+const openingPage = (label = 'Starting…', actions = '') => page(`<style>
+  body{box-sizing:border-box;margin:0;min-height:100vh;text-align:center}
+  main{display:grid;justify-items:center;gap:12px}
+  .mark{font-size:40px;line-height:1}
+  h1{margin:0;font-size:16px;font-weight:500}
+  nav{display:flex;gap:8px}
+  nav a{margin:0;border:1px solid color-mix(in srgb,currentColor 24%,transparent);border-radius:7px;padding:6px 10px;text-decoration:none}
+  nav a:focus-visible,nav a:hover{background:color-mix(in srgb,currentColor 10%,transparent)}
+</style><main><span class="mark" aria-label="SymphonAI">♫</span><h1>${html(label)}</h1>${actions}</main>`)
 const preload = fileURLToPath(new URL('./preload.cjs', import.meta.url))
 const allowedPermission = (name: string) => ['clipboard-read', 'clipboard-sanitized-write', 'notifications'].includes(name)
 const originOf = (raw: string) => {
@@ -121,6 +130,8 @@ async function run() {
     ? { owner: saved.owner, id: saved.id } : undefined
   const window = new BrowserWindow({ width: 1400, height: 900, title: 'SymphonAI',
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } })
+  let basePage = openingPage()
+  void window.loadURL(basePage).catch(() => {})
   const machines = new Map<string, Machine>()
   const notchFile = join(app.getPath('userData'), 'notch.json')
   const savedNotch = await readFile(notchFile, 'utf8').then(value => JSON.parse(value)).catch(() => undefined)
@@ -144,7 +155,6 @@ async function run() {
   let switchTimer: ReturnType<typeof setTimeout> | undefined
   let offlineTarget: string | undefined
   let missingSession = false
-  let basePage: string | undefined
   let selection = 0
   let keyPlan: { selection: number; plan: Awaited<ReturnType<typeof planCredentialCopy>> } | undefined
   let quitting = false
@@ -204,6 +214,16 @@ async function run() {
     const owner = id && machines.get(id)
     if (!owner) return
     const targetId = owner.computer.id
+    if (!selected) {
+      const failed = !!offlineTarget || missingSession
+      const label = missingSession ? 'Conversation is unavailable' :
+        targetId === 'local' ? 'This Mac could not start' : targetId === computers.defaultId ? 'Home is offline' : owner.computer.label + ' is offline'
+      const reconnect = actionScheme + '//retry/?owner=' + encodeURIComponent(targetId)
+      const links = failed ? `<nav>${missingSession ? '' : `<a href="${html(reconnect)}">Reconnect</a>`}
+        ${targetId !== 'local' || missingSession ? `<a href="${actionScheme}//open-local/">Open This Mac</a>` : ''}</nav>` : ''
+      updateFallback(failed ? openingPage(label, links) : openingPage())
+      return
+    }
     const render = snapshot().computers.map(computer => {
       const link = (row: ComputerCatalog['ungrouped'][number]) => {
         const url = new URL(actionScheme + '//session/')
@@ -226,6 +246,10 @@ async function run() {
       summary,li{padding:4px;cursor:pointer} summary+details{margin-left:12px}.offline ul{opacity:.55}</style>
       <aside aria-label="Computers"><strong>SymphonAI</strong>${render}</aside><section><h1>${html(label)}</h1>
       ${offlineTarget && !missingSession ? `<a href="${html(reconnect.href)}">Reconnect</a>` : ''}</section>`)
+    updateFallback(next)
+  }
+
+  function updateFallback(next: string) {
     if (basePage !== next) {
       basePage = next
       void window.loadURL(next).catch(() => {})
@@ -237,9 +261,26 @@ async function run() {
     event.preventDefault()
     const url = URL.parse(event.url)
     if (url?.protocol !== actionScheme) return
+    if (!selected && url.hostname === 'open-local') {
+      clearTimeout(switchTimer)
+      switchTarget = undefined
+      startup = 'local'
+      offlineTarget = undefined
+      missingSession = false
+      startupAction = { type: 'new', draft: '' }
+      if (localMachine.state === 'connected') open(localMachine, startupAction)
+      else if (localMachine.state === 'offline') void startLocal()
+      showOffline()
+      return
+    }
     const target = machines.get(url.searchParams.get('owner') ?? '')
     if (!target) return
     if (url.hostname === 'retry' && target.state === 'offline') {
+      if (!selected && offlineTarget === target.computer.id && !target.connecting) {
+        offlineTarget = undefined
+        target.startupUnavailable = false
+        showOffline()
+      }
       if (target.remote) void connect(target, true)
       else void startLocal()
     }
@@ -324,7 +365,14 @@ async function run() {
         originOf(details.requestingUrl) === origin && details.isMainFrame && allowedPermission(permission))))
     machine.preview = installPreview(contents, origin, machine.remote, 'persist:symphonai-preview-' + partition, {
       preload,
-      computer: JSON.stringify(machine.computer),
+      computer: machine.computer,
+      device(id) {
+        const target = machines.get(id)
+        const contents = target?.view?.webContents
+        if (target?.state === 'connected' && target.origin && contents && !contents.isDestroyed()) {
+          return { computer: target.computer, origin: target.origin, contents }
+        }
+      },
     })
     contents.on('will-navigate', event => {
       if (originOf(event.url) !== origin) { event.preventDefault(); external(event.url) }
@@ -798,9 +846,33 @@ async function run() {
     return current === selection ? reports.filter(row => row !== undefined) : []
   }
 
+  function previewGuest(event: IpcMainInvokeEvent, origin?: unknown) {
+    for (const machine of machines.values()) {
+      const preview = machine.preview
+      const computer = preview?.guestComputer(event, origin)
+      if (preview && computer) return { preview, computer }
+    }
+  }
+
+  ipcMain.on('symphonai:preview:identity', (event, origin: unknown) => {
+    event.returnValue = typeof origin === 'string' ? previewGuest(event, origin)?.computer ?? null : null
+  })
+
+  ipcMain.handle('symphonai:preview:navigate', (event, id: unknown, sessionId: unknown) => {
+    if (typeof id !== 'string') return
+    const guest = previewGuest(event)
+    if (!guest) return
+    if (sessionId === undefined) return guest.preview.navigateGuest(event, id, { type: 'new', draft: '' })
+    if (typeof sessionId === 'string' && /^[A-Za-z0-9_-]{1,200}$/.test(sessionId)) {
+      return guest.preview.navigateGuest(event, id, { type: 'open', sessionId })
+    }
+  })
+
+  ipcMain.handle('symphonai:preview:ready', event => previewGuest(event)?.preview.readyGuest(event))
   ipcMain.handle('symphonai:preview:read', (event, action: unknown, path: unknown) => {
-    if (![...machines.values()].some(machine => machine.preview?.ownsAppGuest(event))) return
-    if (action === 'snapshot') return snapshot()
+    const guest = previewGuest(event)
+    if (!guest) return
+    if (action === 'snapshot') return { ...snapshot(), selected: guest.computer.id }
     if (action === 'notch-preferences') return notchPreferences
     if (action === 'provider-estimates') return providerEstimates()
     if (action === 'provider-billing') return hubSettings('/symphonai/providers')

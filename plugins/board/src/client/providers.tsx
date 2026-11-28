@@ -2,7 +2,6 @@ import { hubSettings, useHubSettings } from './hub-settings.js'
 import { Button, Input, Modal, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import { useEffect, useRef, useState } from 'react'
 import { billingRef, providerIds, providers, type Money, type Provider, type ProviderRow } from '../providers.js'
-import { billingChanged } from './billing.js'
 import { computerBridge } from './computers.js'
 import { PricePopup } from './price-popup.js'
 import { providerGroup, providerName, type KeyProvider, type ProviderKeys } from './provider-keys.js'
@@ -96,7 +95,6 @@ export function ProvidersSettings({ keys }: { keys: ProviderKeys }) {
       const updated = next.find(item => item.id === row.billingId)
       setEditor(action === 'set-key' && updated?.keyChoices?.length
         ? { row: { ...row, ...updated }, action: 'set-key' } : undefined)
-      if (row.billingId === 'anthropic' && (action === 'set-key' || action === 'remove-key')) billingChanged()
     } catch { setRowMessage({ id: row.id, text: 'Could not update this provider.' }) }
     finally {
       revision.current++

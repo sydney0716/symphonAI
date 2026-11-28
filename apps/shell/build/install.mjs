@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { cp, lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { cp, link, lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -147,61 +147,84 @@ async function downloadNode(platform, arch, expected, work, node, license) {
 const serverFiles = ['server', 'host-runner', 'home-data', 'model-settings', 'launch-environment',
   'preview-route', 'preview-launches', 'preview-launch-runner', 'preview-static'].map(file => 'lib/' + file + '.js')
 
-async function packageContent(application, unpackedBundle) {
-  const files = new Map([...serverFiles, 'server.mjs', 'package.json', 'runtime/package.json', 'runtime/pnpm-lock.yaml']
-    .map(file => [file, join(application, file)]))
-  for (const entry of await readdir(unpackedBundle, { recursive: true, withFileTypes: true })) {
-    if (!entry.isFile()) continue
-    const path = join(entry.parentPath, entry.name)
-    files.set('bundle/' + relative(unpackedBundle, path), path)
-  }
+async function fileDigest(file) {
   const hash = createHash('sha256')
-  for (const file of [...files.keys()].sort()) {
-    const bytes = await readFile(files.get(file))
+  for await (const chunk of createReadStream(file)) hash.update(chunk)
+  return hash.digest('hex')
+}
+
+async function contentHash(files) {
+  const hash = createHash('sha256')
+  for (const [file, path] of [...files].sort(([left], [right]) => left < right ? -1 : left === right ? 0 : 1)) {
+    const bytes = await readFile(path)
     hash.update(JSON.stringify([file, bytes.length]) + '\n')
     hash.update(bytes)
   }
   return hash.digest('hex').slice(0, 12)
 }
 
+async function packLayer(directory, destination, key) {
+  const output = join(destination, key + '.tar.gz')
+  const existing = await fileDigest(output).catch(absent)
+  if (existing) return { key, digest: existing }
+  const temporary = output + '.pending-' + process.pid
+  try {
+    command('/usr/bin/tar', ['--disable-copyfile', '-czf', temporary, '-C', directory, '.'])
+    await link(temporary, output).catch(error => { if (error.code !== 'EEXIST') throw error })
+    return { key, digest: await fileDigest(output) }
+  } finally { await rm(temporary, { force: true }) }
+}
+
 async function buildServerPackages(destination, work, versions, version) {
   const commit = command('/usr/bin/git', ['rev-parse', '--short=12', 'HEAD'], { capture: true })
   const pnpmRoot = await realpath(join(shell, 'node_modules', 'pnpm'))
-  await mkdir(destination, { recursive: true })
+  const application = join(work, 'bundle-layer')
   const packedBundle = join(root, 'dist', archive)
   const unpackedBundle = join(work, 'unpacked-bundle')
-  await mkdir(unpackedBundle)
+  await Promise.all([mkdir(destination, { recursive: true }), mkdir(join(application, 'lib'), { recursive: true }),
+    mkdir(unpackedBundle)])
   command('/usr/bin/tar', ['-xf', packedBundle, '-C', unpackedBundle])
-  let manifest
+  await writeFile(join(application, 'package.json'), '{"type":"module"}\n')
+  await writeFile(join(application, 'server.mjs'), "import './lib/server.js'\n")
+  for (const file of serverFiles) await cp(join(shell, file), join(application, file))
+  const release = { version, commit, ...versions }
+  const files = new Map([...serverFiles, 'server.mjs', 'package.json'].map(file => [file, join(application, file)]))
+  for (const entry of await readdir(unpackedBundle, { recursive: true, withFileTypes: true })) {
+    if (entry.isFile()) {
+      const path = join(entry.parentPath, entry.name)
+      files.set('bundle/' + relative(unpackedBundle, path), path)
+    }
+  }
+  const content = await contentHash(files)
+  const metadata = { ...release, content }
+  await cp(packedBundle, join(application, archive))
+  const bundle = await packLayer(application, destination, `bundle-${versions.dsh}-${content}`)
+  const platforms = {}
   for (const arch of ['x64', 'arm64']) {
     const platform = 'linux-' + arch
-    const application = join(work, platform)
-    await mkdir(application)
-    await downloadNode('linux', arch, linuxHashes[arch], work, join(application, 'node'), join(application, 'NODE-LICENSE'))
-    const runtime = join(application, 'runtime')
+    const layer = join(work, platform)
+    await mkdir(layer)
+    await downloadNode('linux', arch, linuxHashes[arch], work, join(layer, 'node'), join(layer, 'NODE-LICENSE'))
+    const runtime = join(layer, 'runtime')
     await writeRuntimeManifest(runtime, versions)
     await mkdir(join(runtime, 'bin'))
-    await cp(pnpmRoot, join(application, 'pnpm'), { recursive: true })
+    await cp(pnpmRoot, join(layer, 'pnpm'), { recursive: true })
     const wrappers = {
       dsh: `#!/bin/sh\nbin=\$(/usr/bin/dirname "$0")\nexec "$bin/../../node" "$bin/../node_modules/@deepseek-ai/dsh/lib/bin.js" "$@"\n`,
       pnpm: `#!/bin/sh\nbin=\$(/usr/bin/dirname "$0")\nexec "$bin/../../node" "$bin/../../pnpm/bin/pnpm.cjs" "$@"\n`,
       node: `#!/bin/sh\nbin=\$(/usr/bin/dirname "$0")\nexec "$bin/../../node" "$@"\n`,
     }
     for (const [file, body] of Object.entries(wrappers)) await writeFile(join(runtime, 'bin', file), body, { mode: 0o755 })
-    await writeFile(join(application, 'package.json'), '{"type":"module"}\n')
-    await writeFile(join(application, 'server.mjs'), "import './lib/server.js'\n")
-    await mkdir(join(application, 'lib'))
-    for (const file of serverFiles) await cp(join(shell, file), join(application, file))
-    await cp(packedBundle, join(application, archive))
-    const content = await packageContent(application, unpackedBundle)
-    if (manifest && manifest.content !== content) throw new Error('Ubuntu server payloads differ between architectures.')
-    manifest = { version, commit, content, ...versions }
-    await writeFile(join(application, 'versions.json'), JSON.stringify(manifest) + '\n')
-    const output = join(work, platform + '.tar.gz')
-    command('/usr/bin/tar', ['--disable-copyfile', '-czf', output, '-C', application, '.'])
-    await cp(output, join(destination, platform + '.tar.gz'))
+    const runtimeFiles = ['runtime/package.json', 'runtime/pnpm-lock.yaml', 'runtime/bin/dsh', 'runtime/bin/pnpm', 'runtime/bin/node', 'node']
+    const runtimeHash = await contentHash(runtimeFiles.map(file => [file, join(layer, file)]))
+    platforms[platform] = await packLayer(layer, destination, `runtime-${versions.dsh}-${platform}-${runtimeHash}`)
   }
-  await writeFile(join(destination, 'versions.json'), JSON.stringify(manifest) + '\n')
+  const manifest = join(destination, 'versions.json')
+  const staged = manifest + '.pending-' + process.pid
+  try {
+    await writeFile(staged, JSON.stringify({ ...metadata, bundle, platforms }) + '\n')
+    await rename(staged, manifest)
+  } finally { await rm(staged, { force: true }) }
 }
 
 function trash(path) {

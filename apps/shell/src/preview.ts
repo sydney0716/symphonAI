@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { ipcMain, session, type IpcMainInvokeEvent, type WebContents } from 'electron'
 import { recordPick } from './picker.js'
 import { previewPort, type RemoteConnection } from './remote-connection.js'
+import type { ComputerAction } from './computer-contract.js'
+import type { Computer } from './remote-connection.js'
 import type { PreviewEvent } from './preview-contract.js'
 
 const requestedPartition = 'persist:symphonai-preview'
@@ -13,8 +15,24 @@ const httpUrl = (raw: string) => {
   } catch { /* Invalid address. */ }
 }
 
+type AppDevice = { computer: Computer; origin: string; contents: WebContents }
+type AppGuest = { device: AppDevice; pending?: ComputerAction; navigation?: symbol }
+
+function readOnlyRequest(method: string, raw: string) {
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return true
+  if (method !== 'POST') return false
+  const path = decodeURIComponent(new URL(raw).pathname)
+  if (!path.startsWith('/api/')) return false
+  if (path === '/api/session/create') return true // Harness prepares a blank tab when opening a workspace.
+  const action = path.split('/').at(-1) ?? ''
+  return !/^(?:prompt|send|submit|answer|decide|interrupt|cancel|steer|enqueue|resume|edit|rename|remove|delete|update|save|write|mutate|set|unset|create|initialize|import|fork|archive|unarchive|start|stop|execute|run|selectModel)/i.test(action)
+}
+
 export function installPreview(embedder: WebContents, hostOrigin: string, remote: RemoteConnection | undefined,
-  partition: string, appGuest: { preload: string; computer: string }) {
+  partition: string, app: { preload: string; computer: Computer; device(id: string): AppDevice | undefined }) {
+  const original: AppDevice = { origin: hostOrigin, computer: app.computer, contents: embedder }
+  const appGuests = new Map<number, AppGuest>()
+  const appOrigins = new Set([hostOrigin])
   const permits = new Map<string, { target: string; until: number; own: boolean }>()
   const guests = new Map<number, WebContents>()
   const sessions = new Set<string>()
@@ -51,17 +69,46 @@ export function installPreview(embedder: WebContents, hostOrigin: string, remote
   const isolated = session.fromPartition(partition)
   const ownPartition = 'symphonai-app-preview-' + randomUUID()
   const ownSession = session.fromPartition(ownPartition)
-  const ownAddress = (raw: string) => {
-    const url = URL.parse(raw)
-    if (!url || url.username || url.password) return false
-    if (url.protocol === 'ws:') url.protocol = 'http:'
-    else if (url.protocol === 'wss:') url.protocol = 'https:'
-    return (url.protocol === 'http:' || url.protocol === 'https:') && url.origin === hostOrigin
-  }
   ownSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
   ownSession.setPermissionCheckHandler(() => false)
-  ownSession.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !ownAddress(details.url) }))
-  const canNavigate = (guest: WebContents, url: string) => guest.session === ownSession ? ownAddress(url) : allowed(url)
+  const appOrigin = (raw: string) => {
+    const url = URL.parse(raw)
+    if (!url || url.username || url.password) return
+    if (url.protocol === 'ws:') url.protocol = 'http:'
+    else if (url.protocol === 'wss:') url.protocol = 'https:'
+    if (url.protocol === 'http:' || url.protocol === 'https:') return url.origin
+  }
+  ownSession.webRequest.onBeforeRequest((details, callback) => {
+    const device = appGuests.get(details.webContentsId ?? -1)?.device
+    const origin = appOrigin(details.url)
+    let admitted = false
+    try {
+      admitted = !!origin && (device ? device.origin === origin : appOrigins.has(origin))
+        && readOnlyRequest(details.method, details.url)
+    } catch { /* Refuse malformed URLs. */ }
+    callback({ cancel: !admitted })
+  })
+  const canNavigate = (guest: WebContents, url: string) => {
+    const state = appGuests.get(guest.id)
+    return state ? appOrigin(url) === state.device.origin : allowed(url)
+  }
+  function appGuest(event: { sender: WebContents; senderFrame: IpcMainInvokeEvent['senderFrame'] }) {
+    const guest = event.sender
+    if (!trusted() || guest.isDestroyed() || guests.get(guest.id) !== guest || event.senderFrame !== guest.mainFrame) return
+    return appGuests.get(guest.id)
+  }
+  async function copyCookies(device: AppDevice) {
+    const cookies = await device.contents.session.cookies.get({ url: device.origin })
+    await Promise.all(cookies.filter(cookie => cookie.httpOnly).map(cookie => ownSession.cookies.set({
+      url: device.origin, name: cookie.name, value: cookie.value, path: cookie.path,
+      httpOnly: true, secure: cookie.secure, sameSite: cookie.sameSite, expirationDate: cookie.expirationDate,
+    })))
+  }
+  function deliver(guest: WebContents, state: AppGuest) {
+    if (!state.pending) return
+    guest.send('symphonai:computer-action', state.pending)
+    state.pending = undefined
+  }
   const safeAppPage = (raw: string) => {
     const url = new URL(raw)
     // The nested renderer can change routes and fragments, but the desktop
@@ -94,9 +141,8 @@ export function installPreview(embedder: WebContents, hostOrigin: string, remote
       webviewTag: false, plugins: false, webSecurity: true, allowRunningInsecureContent: false, additionalArguments: [],
     })
     if (permit.own) {
-      preferences.preload = appGuest.preload
-      preferences.additionalArguments = ['--symphonai-read-only-preview', '--symphonai-host-origin=' + hostOrigin,
-        '--symphonai-computer=' + appGuest.computer]
+      preferences.preload = app.preload
+      preferences.additionalArguments = ['--symphonai-read-only-preview']
     }
     delete params.allowpopups
   })
@@ -104,10 +150,11 @@ export function installPreview(embedder: WebContents, hostOrigin: string, remote
     if (!trusted() || (guest.session !== isolated && guest.session !== ownSession)) { guest.close(); return }
     const id = guest.id
     guests.set(id, guest)
+    if (guest.session === ownSession) appGuests.set(id, { device: original })
     guest.setWindowOpenHandler(() => ({ action: 'deny' }))
     guest.on('will-frame-navigate', event => {
       const url = httpUrl(event.url)
-      if (guest.session === ownSession ? !ownAddress(event.url) :
+      if (guest.session === ownSession ? !canNavigate(guest, event.url) :
         (event.isMainFrame && !allowed(event.url)) || (url && harnessAddress(url))) event.preventDefault()
     })
     guest.on('will-redirect', event => { if (event.isMainFrame && !canNavigate(guest, event.url)) event.preventDefault() })
@@ -137,7 +184,7 @@ export function installPreview(embedder: WebContents, hostOrigin: string, remote
         send({ id, type: 'picked', element })
       }, () => { if (picking.get(id) === activity) stop(guest, 'failed') })
     })
-    guest.once('destroyed', () => { picking.delete(id); guests.delete(id); remote?.usePreview(id) })
+    guest.once('destroyed', () => { picking.delete(id); guests.delete(id); appGuests.delete(id); remote?.usePreview(id) })
   })
   const embedderSession = embedder.session
   embedder.once('destroyed', () => {
@@ -153,15 +200,7 @@ export function installPreview(embedder: WebContents, hostOrigin: string, remote
       const own = raw === 'symphonai:this-app'
       if (!own && !allowed(raw)) throw new Error('Preview address refused.')
       const target = new URL(own ? hostOrigin : raw)
-      if (own) {
-        // HTTP-only cookies remain in Electron's session store. Project guests
-        // use a different partition and continue to reject the Harness origin.
-        const cookies = await embedder.session.cookies.get({ url: target.href })
-        await Promise.all(cookies.filter(cookie => cookie.httpOnly).map(cookie => ownSession.cookies.set({
-          url: target.href, name: cookie.name, value: cookie.value, path: cookie.path,
-          httpOnly: true, secure: cookie.secure, sameSite: cookie.sameSite, expirationDate: cookie.expirationDate,
-        })))
-      }
+      if (own) await copyCookies(original)
       const destination = !own && remote && previewPort(target) ? await remote.previewAddress(target, sessions) : target.href
       const now = Date.now()
       for (const [address, grant] of permits) if (grant.until <= now) permits.delete(address)
@@ -176,15 +215,39 @@ export function installPreview(embedder: WebContents, hostOrigin: string, remote
       return trusted() && event.sender === embedder && event.senderFrame === embedder.mainFrame
         && httpUrl(event.senderFrame.url)?.origin === hostOrigin
     },
-    ownsAppGuest(event: IpcMainInvokeEvent) {
+    guestComputer(event: IpcMainInvokeEvent, origin?: unknown) {
+      const state = appGuest(event)
+      if (state && state.device.origin === (origin ?? appOrigin(event.senderFrame?.url ?? ''))) return state.device.computer
+    },
+    async navigateGuest(event: IpcMainInvokeEvent, id: string, action: ComputerAction) {
       const guest = event.sender
-      return trusted() && !guest.isDestroyed() && guests.get(guest.id) === guest && guest.session === ownSession
-        && event.senderFrame === guest.mainFrame && httpUrl(event.senderFrame.url)?.origin === hostOrigin
+      const state = appGuest(event)
+      if (!state || appOrigin(event.senderFrame?.url ?? '') !== state.device.origin) return
+      const target = app.device(id)
+      if (!target) return
+      const navigation = Symbol()
+      state.navigation = navigation
+      if (state.device.origin === target.origin) {
+        state.pending = action
+        deliver(guest, state)
+        return
+      }
+      await copyCookies(target)
+      if (guest.isDestroyed() || state.navigation !== navigation || !trusted()) return
+      appOrigins.add(target.origin)
+      state.device = target
+      state.pending = action
+      await guest.loadURL(target.origin + '/').catch(() => {})
+    },
+    readyGuest(event: IpcMainInvokeEvent) {
+      const state = appGuest(event)
+      if (state && appOrigin(event.senderFrame?.url ?? '') === state.device.origin) deliver(event.sender, state)
     },
     publishComputers() {
       if (!trusted()) return
-      for (const guest of guests.values()) {
-        if (!guest.isDestroyed() && guest.session === ownSession && httpUrl(guest.getURL())?.origin === hostOrigin) {
+      for (const [id, state] of appGuests) {
+        const guest = guests.get(id)
+        if (guest && !guest.isDestroyed() && httpUrl(guest.getURL())?.origin === state.device.origin) {
           guest.send('symphonai:computers-change')
         }
       }

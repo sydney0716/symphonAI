@@ -1,10 +1,16 @@
-import { readdirSync, statSync, existsSync } from 'node:fs'
+import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('../../../', import.meta.url))
 const version = statSync(join(root, 'dist/servers/versions.json'), { throwIfNoEntry: false })
-const archives = ['linux-arm64', 'linux-x64'].every(arch => existsSync(join(root, 'dist/servers', arch + '.tar.gz')))
+const archives = (() => {
+  try {
+    const manifest = JSON.parse(readFileSync(join(root, 'dist/servers/versions.json'), 'utf8'))
+    const layers = [manifest.bundle, ...['linux-arm64', 'linux-x64'].map(platform => manifest.platforms[platform])]
+    return layers.every(value => /^[\w.-]+$/.test(value.key) && existsSync(join(root, 'dist/servers', value.key + '.tar.gz')))
+  } catch { return false }
+})()
 
 function changed(path) {
   const info = statSync(path, { throwIfNoEntry: false })

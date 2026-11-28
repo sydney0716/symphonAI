@@ -6,7 +6,6 @@ import { registerLeaderLabel } from './leader-label.js'
 import { AwakeIndicator } from './awake.js'
 import { registerPreview } from './preview.js'
 import { registerPreviewChips } from './preview-chips.js'
-import { BillingPanel } from './billing.js'
 import { MemoryPanel, memoryStyles } from './memory.js'
 import { UsageHeader, useUsage } from './usage.js'
 import { RoadmapTab } from './roadmap.js'
@@ -94,16 +93,10 @@ function AgentsPanel(props: ScopeStandardProps<'session'> & Actions) {
       </li>
     })}</ul>
     <MemoryPanel key={root} session={root}/>
-    <BillingPanel/>
   </section>
 }
 
 const styles = `
-.symphonai-more{position:relative;font:inherit}
-.symphonai-more summary{cursor:pointer;list-style:none;border-radius:6px;padding:6px 8px}
-.symphonai-more button{position:absolute;bottom:100%;left:0;z-index:1;min-width:110px;text-align:left;border:1px solid var(--dsw-alias-border-default,currentColor);border-radius:6px;padding:8px 12px;color:inherit;background:var(--dsw-alias-interactive-bg-default,Canvas);font:inherit;cursor:pointer}
-.symphonai-more summary:hover,.symphonai-more button:hover{background:color-mix(in srgb,CanvasText 9%,Canvas)}
-
 .symphonai-agents-action{font:inherit;color:inherit;background:transparent;border:1px solid color-mix(in srgb,currentColor 18%,transparent);border-radius:7px;padding:5px 9px;cursor:pointer;white-space:normal}
 .symphonai-agents-panel{box-sizing:border-box;padding:16px;color:inherit;font:inherit;overflow:auto;min-width:0;height:100%}
 .symphonai-settings section{margin-block:20px}
@@ -122,8 +115,6 @@ const styles = `
 .symphonai-agents-status{max-width:45%}
 .symphonai-decisions{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
 ${memoryStyles}
-.symphonai-cost-table{overflow-x:auto}
-.symphonai-cost-table th,.symphonai-cost-table td{padding:4px 8px;text-align:left}
 .symphonai-usage-total{overflow-wrap:anywhere}
 .symphonai-work-entry{padding:10px 0;border-bottom:1px solid color-mix(in srgb,currentColor 15%,transparent);overflow-wrap:anywhere}
 .symphonai-work-entry h3{font-size:14px;margin:12px 0 8px}

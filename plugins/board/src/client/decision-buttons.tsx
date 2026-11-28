@@ -12,6 +12,7 @@ export function DecisionButtons({ card, session, pending, stopped }: {
   const [note, setNote] = useState('')
   const [message, setMessage] = useState<{ text: string; failed?: boolean }>()
   async function send(input: object) {
+    if (window.symphonaiShell?.readOnlyPreview) return
     setBusy(true)
     setMessage(undefined)
     try {
