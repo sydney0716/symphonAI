@@ -158,7 +158,7 @@ function RolesSettings({ form }: { form: RolesForm }) {
       return <section aria-labelledby="symphonai-settings-roles">
         <header className="settings-heading"><h3 id="symphonai-settings-roles">Roles{state.status === 'loading' && <span role="status"> · Loading…</span>}
           <InlineWarning message={state.status !== 'ready' && state.status !== 'loading' ? 'Settings are unavailable.'
-            : catalogFailed || directory?.partial ? 'Some models could not be loaded. Unavailable choices fall back to Orchestration.' : undefined}/>
+            : catalogFailed || directory?.partial ? 'Some models could not be loaded. Unavailable choices fall back to Leader.' : undefined}/>
         </h3></header>
         <div className="settings-table-frame"><table className="settings-table"><thead><tr><th className="settings-role-column" scope="col">Role</th><th scope="col">Model</th><th className="settings-limit-column" scope="col">Limit</th></tr></thead>
           <tbody>{roles.map(role => {
@@ -167,7 +167,7 @@ function RolesSettings({ form }: { form: RolesForm }) {
             const key = current === '' ? '' : modelKey(current)
             const selectedModel = catalog.get(key)
             const missing = current !== '' && !selectedModel
-            const modelLabel = current === '' ? 'Same as Orchestration' :
+            const modelLabel = current === '' ? 'Same as Leader' :
               selectedModel ? `${selectedModel.providerName} · ${selectedModel.name}` : `${current.model} (unavailable)`
             const modelControl = role + '-model'
             const limitControl = role + '-limit'
@@ -175,7 +175,7 @@ function RolesSettings({ form }: { form: RolesForm }) {
               <td><div className="settings-cell"><SettingsSelect label={label + ' model'} disabled={disabled} value={key}
                 reason={reason}
                 items={[
-                  { id: '', label: 'Same as Orchestration' },
+                  { id: '', label: 'Same as Leader' },
                   ...(missing ? [{ id: key, label: modelLabel, disabled: true }] : []),
                   ...(catalogFailed ? [] : directory?.models ?? []).map(model =>
                     ({ id: modelKey(model), label: `${model.providerName} · ${model.name}` })),

@@ -2,6 +2,7 @@ import { InlineWarning } from './inline-warning.js'
 import { registerBrand } from './brand.js'
 import { registerComputerTree } from './computers.js'
 import { registerSessionPickers } from './session-pickers.js'
+import { registerLeaderLabel } from './leader-label.js'
 import { AwakeIndicator } from './awake.js'
 import { registerPreview } from './preview.js'
 import { registerPreviewChips } from './preview-chips.js'
@@ -148,6 +149,7 @@ export function apply(ctx: Context): void {
   registerBrand(ctx)
   registerSettings(ctx)
   ctx.inject(['workspaces', 'conversation'], scope => registerSessionPickers(scope))
+  registerLeaderLabel(ctx)
   registerComputerTree(ctx)
   registerPreviewChips(ctx)
   registerPreview(ctx)
@@ -162,7 +164,7 @@ export function apply(ctx: Context): void {
   registerChat(ctx, actions)
   ctx.effect(() => ctx.sidebarRightTabs.register({
     id: ID, kind: KIND, title: () => 'Agents',
-    guide: [{ id: 'agents', order: 10, title: () => 'Agents', description: () => 'Orchestration and agents in this conversation' }],
+    guide: [{ id: 'agents', order: 10, title: () => 'Agents', description: () => 'Leader and agents in this conversation' }],
   }))
   ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
     name: 'sidebar.right.pane.tab', key: ID, inject: () => actions,
