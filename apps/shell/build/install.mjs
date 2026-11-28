@@ -251,6 +251,8 @@ async function install() {
     const app = join(output, `${name}-darwin-${arch}`, name + '.app')
     const resources = join(app, 'Contents', 'Resources')
     const runtime = join(resources, 'runtime')
+    command('/bin/sh', [join(root, 'apps', 'notch', 'build.sh'), join(work, 'helpers'), arch])
+    await cp(join(work, 'helpers', 'SymphonAI Notch.app'), join(app, 'Contents', 'Helpers', 'SymphonAI Notch.app'), { recursive: true })
     await buildServerPackages(join(resources, 'servers'), work, versions, shellPackage.version)
     await buildRuntime(runtime, versions)
     const nodeSource = await chooseNode(runtime, work, arch)

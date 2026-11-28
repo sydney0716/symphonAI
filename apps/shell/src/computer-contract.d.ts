@@ -37,7 +37,7 @@ export interface ComputerSnapshot {
 }
 
 export type ComputerAction =
-  | { type: 'open'; sessionId: string }
+  | { type: 'open'; sessionId: string; reveal?: string }
   | { type: 'new'; draft: string }
 
 export interface ComputerEstimate {
@@ -66,5 +66,21 @@ export interface ComputersBridge {
   remove(computerId: string): Promise<void>
   makeDefault(computerId: string): Promise<void>
   providerBilling(): Promise<unknown>
+  notchPreferences(change?: Partial<NotchPreferences>): Promise<NotchPreferences>
+  notchActivity(rows: NotchActivity[]): Promise<void>
+  notchFailure(session: string): Promise<void>
   hubSettings(path: string, body?: unknown): Promise<unknown>
+}
+
+export interface NotchPreferences {
+  enabled: boolean
+  sounds: boolean
+}
+
+export interface NotchActivity {
+  agent: string
+  conversation: string
+  title: string
+  label: 'Leader' | 'Imp' | 'Exp' | 'Rev'
+  activeAt: number
 }

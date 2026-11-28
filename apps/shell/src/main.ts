@@ -6,9 +6,11 @@ import { connect as connectTLS } from 'node:tls'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, powerMonitor, shell, WebContentsView, type IpcMainInvokeEvent, type WebContents } from 'electron'
 import { isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { ComputerAction, ComputerCatalog, ComputerEstimate, ComputerRow, ComputerSnapshot } from './computer-contract.js'
+import type { ComputerAction, ComputerCatalog, ComputerEstimate, ComputerRow, ComputerSnapshot, NotchActivity, NotchPreferences } from './computer-contract.js'
 import { installPreview, registerPreviewIpc } from './preview.js'
 import { Harness } from './harness.js'
+import { NotchHelper, islandSessions, parseNotchActivity } from './notch.js'
+import { NotchAlerts } from './notch-alerts.js'
 import { memoryChannel } from './memory-channel.js'
 import { HomeMigrationError } from './home-data.js'
 import { localComputer, readComputers, saveComputers, sshAliases, type Computers } from './computers.js'
@@ -84,6 +86,9 @@ type Machine = {
   cookie?: string
   remote?: RemoteConnection
   catalog?: ComputerCatalog
+  notchActivity?: NotchActivity[]
+  notchReachable?: boolean
+  notchFailures?: Map<string, number>
   conversationIds?: ReadonlySet<string>
   socketError?: string
   settingsError?: string
@@ -117,6 +122,10 @@ async function run() {
   const window = new BrowserWindow({ width: 1400, height: 900, title: 'SymphonAI',
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } })
   const machines = new Map<string, Machine>()
+  const notchFile = join(app.getPath('userData'), 'notch.json')
+  const savedNotch = await readFile(notchFile, 'utf8').then(value => JSON.parse(value)).catch(() => undefined)
+  let notchPreferences: NotchPreferences = { enabled: savedNotch?.enabled !== false, sounds: savedNotch?.sounds === true }
+  let notchWrites = Promise.resolve()
   const senderMachine = new Map<WebContents, Machine>()
   const mobile = { port: await freeLocalPort(), secret: randomBytes(32).toString('hex') }
   const mobileDirectory = await mkdtemp(join(tmpdir(), 'symphonai-mobile-'))
@@ -146,10 +155,42 @@ async function run() {
   // Leave time for the request and renderer update within the five-second target.
   const catalogInterval = 4750
 
+  const notch = new NotchHelper(app.isPackaged ? process.resourcesPath : undefined, (device, conversation, reveal) => {
+    const machine = machines.get(device)
+    if (!machine || machine.state !== 'connected' || !machine.notchReachable) return
+    open(machine, { type: 'open', sessionId: conversation, reveal })
+    if (window.isMinimized()) window.restore()
+    window.show()
+    window.focus()
+    app.focus({ steal: true })
+  })
+  const notchAlerts = new NotchAlerts(alert => notch.alert(alert),
+    (device, conversation, key) => notch.clear(device, conversation, key),
+    (device, conversation) => selected === device && lastRecorded?.owner === device && lastRecorded.id === conversation &&
+      window.isVisible() && !window.isMinimized() && window.isFocused())
+  function disconnectNotch(machine: Machine) {
+    notchAlerts.disconnected(machine.computer.id)
+    notch.disconnected(machine.computer.id)
+    machine.notchFailures?.clear()
+  }
+  function publishNotch() {
+    if (!notchPreferences.enabled || quitting) return
+    for (const machine of machines.values()) if (machine.state !== 'connected') disconnectNotch(machine)
+    notch.update(islandSessions([...machines.values()].filter(machine => machine.state === 'connected' && machine.notchReachable)
+      .map(machine => {
+        const conversations = [...(machine.catalog?.ungrouped ?? []),
+          ...(machine.catalog?.workspaces.flatMap(workspace => workspace.conversations) ?? [])]
+        const waiting = new Set(conversations.filter(row => row.waiting).map(row => row.id))
+        return { ...machine.computer, activity: (machine.notchActivity ?? []).filter(agent => !waiting.has(agent.agent)) }
+      })))
+  }
+  notch.preferences(notchPreferences)
+
   Menu.setApplicationMenu(Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }]))
   registerPreviewIpc(contents => senderMachine.get(contents)?.preview)
 
   function publish() {
+    publishNotch()
     if (offlineTarget || startup) showOffline()
     for (const machine of machines.values()) {
       const contents = machine.view?.webContents
@@ -253,6 +294,8 @@ async function run() {
     machine.view = undefined
     machine.origin = undefined
     machine.ready = false
+    machine.notchActivity = undefined
+    machine.notchReachable = false
     if (!view) return
     senderMachine.delete(view.webContents)
     window.contentView.removeChildView(view)
@@ -358,15 +401,21 @@ async function run() {
     void catalogWrites.catch(() => {})
   }
 
+  const notchFetches = new Set<Machine>()
+  const alertFetches = new Set<Machine>()
   async function fetchCatalog(machine: Machine) {
     const { origin, cookie, generation } = machine
     if (!origin || !cookie || machine.state !== 'connected') return
+    if (notchPreferences.enabled && notchFetches.has(machine)) return
+    notchFetches.add(machine)
+    let reached = false
     try {
       const response = await fetch(origin + '/symphonai/sessions', {
         headers: { Cookie: cookie }, redirect: 'error', signal: AbortSignal.timeout(3500),
       })
       if (!response.ok || machine.generation !== generation || machine.state !== 'connected') return
       const data = await response.json() as ComputerCatalog
+      reached = Array.isArray(data.workspaces) && Array.isArray(data.ungrouped)
       if (Array.isArray(data.workspaces) && Array.isArray(data.ungrouped) && machine.generation === generation &&
           machine.state === 'connected' && JSON.stringify(data) !== JSON.stringify(machine.catalog)) {
         machine.catalog = data
@@ -374,6 +423,28 @@ async function run() {
         publish()
       }
     } catch { /* Retain the last catalogue during transport failures. */ }
+    finally {
+      notchFetches.delete(machine)
+      if (machine.generation === generation) {
+        machine.notchReachable = reached
+        if (!reached) disconnectNotch(machine)
+        publishNotch()
+        if (reached && notchPreferences.enabled && !alertFetches.has(machine) && machine.catalog) {
+          alertFetches.add(machine)
+          void notchAlerts.refresh({
+            device: machine.computer.id, label: machine.computer.label, catalog: machine.catalog,
+            activity: machine.notchActivity ?? [], failures: machine.notchFailures ?? new Map(),
+            current: () => !quitting && notchPreferences.enabled && machine.generation === generation && machine.state === 'connected' && !!machine.notchReachable,
+            async work(session) {
+              const response = await fetch(origin + '/symphonai/work?session=' + encodeURIComponent(session), {
+                headers: { Cookie: cookie }, redirect: 'error', signal: AbortSignal.timeout(2200),
+              })
+              if (response.ok) return await response.json()
+            },
+          }).catch(() => {}).finally(() => alertFetches.delete(machine))
+        }
+      }
+    }
   }
 
   async function fetchProviderEstimate(machine: Machine): Promise<ComputerEstimate | undefined> {
@@ -698,6 +769,21 @@ async function run() {
   ipcMain.handle('symphonai:computers', async (event, action: unknown, id: unknown, value: unknown) => {
     const source = checkSender(event)
     if (action === 'snapshot') return snapshot()
+    if (action === 'notch-failure') {
+      if (source.state === 'connected' && typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/.test(id)) {
+        source.notchFailures ??= new Map()
+        if (source.notchFailures.size >= 256) source.notchFailures.delete(source.notchFailures.keys().next().value!)
+        source.notchFailures.set(id, Date.now())
+      }
+      return
+    }
+    if (action === 'notch-activity') {
+      if (source.state !== 'connected') return
+      const next = parseNotchActivity(id)
+      if (next) { source.notchActivity = next; publishNotch() }
+      return
+    }
+    if (action === 'notch-preferences' && id === undefined) return notchPreferences
     if (action === 'ready') {
       source.ready = true
       if (startup === source.computer.id && startupAction) {
@@ -712,6 +798,7 @@ async function run() {
       if (source.computer.id !== selected && source !== switchTarget || typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,200}$/.test(id) ||
           typeof value !== 'string' || value.length > 4096 || source.expectedOpen && source.expectedOpen !== id) return
       source.expectedOpen = undefined
+      notchAlerts.opened(source.computer.id, id)
       source.sessionTitle = value || 'SymphonAI'
       if (source === switchTarget) choose(source)
       window.setTitle(source.sessionTitle)
@@ -737,6 +824,24 @@ async function run() {
       return
     }
     if (source.computer.id !== selected) throw new Error('Switch to this computer before making changes.')
+    if (action === 'notch-preferences') {
+      if (!id || typeof id !== 'object' || Object.keys(id).length !== 1) throw new Error('Invalid notch preference.')
+      const [key, value] = Object.entries(id)[0]
+      if ((key !== 'enabled' && key !== 'sounds') || typeof value !== 'boolean') throw new Error('Invalid notch preference.')
+      const job = notchWrites.catch(() => {}).then(async () => {
+        const next = { ...notchPreferences, [key]: value }
+        const staged = notchFile + '.pending'
+        await writeFile(staged, JSON.stringify(next), { mode: 0o600 })
+        try { await rename(staged, notchFile) } finally { await rm(staged, { force: true }) }
+        notchPreferences = next
+        if (!next.enabled) for (const machine of machines.values()) disconnectNotch(machine)
+        notch.preferences(next)
+        publishNotch()
+      })
+      notchWrites = job
+      await job
+      return notchPreferences
+    }
     if (action === 'open-configuration') {
       if (!localMachine.origin || !localMachine.cookie) throw new Error('The Mac configuration is unavailable.')
       const response = await fetch(localMachine.origin + '/symphonai/configuration-document', {
@@ -893,6 +998,9 @@ async function run() {
     })
   })
 
+  const notchTimer = setInterval(() => {
+    if (notchPreferences.enabled) for (const machine of machines.values()) void fetchCatalog(machine)
+  }, 2200)
   const sharedSettingsTimer = setInterval(() => { void syncSettings() }, 2000)
   window.on('focus', () => { void poll() })
   window.on('blur', () => { clearTimeout(pollTimer) })
@@ -912,6 +1020,8 @@ async function run() {
     if (quitting) return
     quitting = true
     clearInterval(sharedSettingsTimer)
+    clearInterval(notchTimer)
+    const stopNotch = notch.stop()
     memory.close()
     clearTimeout(pollTimer)
     for (const machine of machines.values()) {
@@ -919,7 +1029,7 @@ async function run() {
       machine.remote?.dispose()
       detach(machine)
     }
-    void local.dispose().finally(() => rm(mobileDirectory, { recursive: true, force: true }))
+    void Promise.allSettled([local.dispose(), stopNotch]).finally(() => rm(mobileDirectory, { recursive: true, force: true }))
       .finally(() => { quitAllowed = true; app.quit() })
   })
   process.on('SIGTERM', () => app.quit())

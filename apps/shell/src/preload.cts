@@ -46,6 +46,9 @@ if (process.isMainFrame && origin && window.location.origin === origin) {
     rename: (id, label) => command('rename', id, label),
     remove: id => command('remove', id),
     makeDefault: id => command('default', id),
+    notchPreferences: change => ipcRenderer.invoke('symphonai:computers', 'notch-preferences', change),
+    notchFailure: session => ipcRenderer.invoke('symphonai:computers', 'notch-failure', session),
+    notchActivity: rows => ipcRenderer.invoke('symphonai:computers', 'notch-activity', rows),
     hubSettings: (path, body) => ipcRenderer.invoke('symphonai:computers', 'hub-settings', path, body),
     providerBilling: () => command('provider-billing'),
   }

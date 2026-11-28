@@ -1,0 +1,362 @@
+import AppKit
+import SwiftUI
+
+struct Conversation: Decodable, Identifiable, Equatable {
+    let device: String
+    let deviceName: String?
+    let conversation: String
+    let title: String
+    let label: String
+    let more: Int
+    let activeAt: Double
+    var id: String { device + ":" + conversation }
+    var status: String { more == 0 ? label : "\(label) +\(more)" }
+    var valid: Bool {
+        identifier(device) && identifier(conversation) && title.count <= 240
+            && deviceName.map { $0.count <= 80 } != false
+            && ["Leader", "Imp", "Exp", "Rev"].contains(label)
+            && (0...1000).contains(more) && activeAt.isFinite && activeAt >= 0
+    }
+}
+
+func identifier(_ value: String) -> Bool {
+    value.range(of: "^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$", options: .regularExpression) != nil
+}
+
+enum AlertKind: String, Decodable {
+    case finished
+    case needsYou = "needs-you"
+    case attention
+}
+
+struct Notice: Equatable, Identifiable {
+    let kind: AlertKind
+    let device: String
+    let deviceName: String?
+    let conversation: String
+    let title: String
+    let label: String
+    let key: String
+    var id: String { [device, conversation, key].joined(separator: ":") }
+    var heading: String {
+        switch kind {
+        case .finished: return label + " finished"
+        case .needsYou: return "Needs you"
+        case .attention: return "Needs attention"
+        }
+    }
+}
+
+struct Envelope: Decodable {
+    let type: String
+    let sessions: [Conversation]?
+    let sounds: Bool?
+    let kind: AlertKind?
+    let device: String?
+    let deviceName: String?
+    let conversation: String?
+    let title: String?
+    let label: String?
+    let key: String?
+    let quiet: Bool?
+
+    var notice: Notice? {
+        guard let kind, let device, identifier(device), let conversation, identifier(conversation),
+              let title, title.count <= 240, let label, label.count <= 40, let key, validKey(key),
+              deviceName.map({ $0.count <= 80 }) != false else { return nil }
+        return Notice(kind: kind, device: device, deviceName: deviceName, conversation: conversation,
+                      title: title, label: label, key: key)
+    }
+}
+
+func validKey(_ value: String) -> Bool {
+    value.range(of: "^[A-Za-z0-9_-]{1,220}$", options: .regularExpression) != nil
+}
+
+struct OpenMessage: Encodable {
+    let type = "open"
+    let device: String
+    let conversation: String
+    let key: String?
+}
+
+@MainActor final class IslandModel: ObservableObject {
+    @Published var sessions: [Conversation] = []
+    @Published var waiting: [Notice] = []
+    @Published var popout: Notice?
+    @Published var hovered = false
+    @Published var gap: CGFloat = 0
+    @Published var cap: CGFloat = 24
+    @Published var width: CGFloat = 182
+
+    var active: Bool { !sessions.isEmpty || !waiting.isEmpty || popout != nil }
+    var visibleRows: Int { min(waiting.count + sessions.count, 8) }
+
+    func open(_ session: Conversation) {
+        open(device: session.device, conversation: session.conversation, key: nil)
+    }
+
+    func open(_ notice: Notice) {
+        open(device: notice.device, conversation: notice.conversation, key: notice.key)
+    }
+
+    func openResting() {
+        if let notice = waiting.first { open(notice) }
+        else if let session = sessions.first { open(session) }
+        else if let notice = popout { open(notice) }
+    }
+
+    private func open(device: String, conversation: String, key: String?) {
+        let message = OpenMessage(device: device, conversation: conversation, key: key)
+        guard let encoded = try? JSONEncoder().encode(message) else { return }
+        FileHandle.standardOutput.write(encoded + Data([10]))
+    }
+}
+
+struct IslandShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let r = min(12, rect.height / 2)
+        return Path { path in
+            path.move(to: .zero)
+            path.addLine(to: CGPoint(x: rect.maxX, y: 0))
+            path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - r))
+            path.addQuadCurve(to: CGPoint(x: rect.maxX - r, y: rect.maxY), control: CGPoint(x: rect.maxX, y: rect.maxY))
+            path.addLine(to: CGPoint(x: r, y: rect.maxY))
+            path.addQuadCurve(to: CGPoint(x: 0, y: rect.maxY - r), control: CGPoint(x: 0, y: rect.maxY))
+            path.closeSubpath()
+        }
+    }
+}
+
+struct IslandView: View {
+    @ObservedObject var model: IslandModel
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if model.active {
+                Button { model.openResting() } label: {
+                    HStack(spacing: 0) {
+                        Text("♫  \(model.sessions.count)").frame(maxWidth: .infinity)
+                        Color.clear.frame(width: model.gap)
+                        HStack(spacing: 3) {
+                            Text(model.sessions.first?.status ?? model.waiting.first?.heading ?? "")
+                                .lineLimit(1)
+                            if !model.waiting.isEmpty {
+                                Text(String(model.waiting.count)).font(.system(size: 9, weight: .semibold))
+                                    .padding(.horizontal, 4).padding(.vertical, 2)
+                                    .background(Color(white: 0.26), in: Capsule())
+                            }
+                        }.frame(maxWidth: .infinity)
+                    }.frame(width: model.width, height: model.cap).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                if let notice = model.popout {
+                    row(notice.heading + " · " + notice.title) { model.open(notice) }
+                        .transition(.opacity)
+                }
+                if model.hovered && model.visibleRows > 0 {
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            ForEach(model.waiting) { notice in
+                                row("\(notice.deviceName ?? notice.device) · \(notice.title) · Needs you") { model.open(notice) }
+                            }
+                            ForEach(model.sessions) { entry in
+                                row("\(entry.deviceName ?? entry.device) · \(entry.title) · \(entry.status)") { model.open(entry) }
+                            }
+                        }.padding(.vertical, 4)
+                    }.frame(height: CGFloat(model.visibleRows * 27 + 8))
+                    .transition(.opacity)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .font(.system(size: 12, weight: .medium)).foregroundStyle(Color(white: 0.94))
+        .background(model.active ? Color.black : .clear)
+        .clipShape(IslandShape())
+        .animation(reduceMotion ? nil : .spring(response: 0.27, dampingFraction: 0.83), value: model.hovered)
+        .animation(reduceMotion ? nil : .spring(response: 0.27, dampingFraction: 0.83), value: model.popout)
+        .preferredColorScheme(.dark)
+    }
+
+    private func row(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).lineLimit(1).padding(.horizontal, 14)
+                .frame(maxWidth: .infinity, minHeight: 27, alignment: .leading)
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+}
+
+final class IslandHostingView: NSHostingView<IslandView> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+final class NotchPanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+}
+
+@MainActor final class Island: NSObject, NSApplicationDelegate {
+    private let model = IslandModel()
+    private let panel = NotchPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                                   backing: .buffered, defer: true)
+    private var timer: Timer?
+    private var lastCheck = Date.distantPast
+    private var lastFullscreenMatch = Date.distantPast
+    private var fullscreen = false
+    private var queued: [Notice] = []
+    private var expires = Date.distantPast
+    private var sounds = false
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        panel.title = "SymphonAI Notch"
+        panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)) + 3)
+        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+        panel.backgroundColor = .clear
+        panel.isOpaque = false
+        panel.hasShadow = false
+        panel.hidesOnDeactivate = false
+        panel.contentView = IslandHostingView(rootView: IslandView(model: model))
+        timer = Timer(timeInterval: 1 / 30, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refresh() }
+        }
+        if let timer { RunLoop.main.add(timer, forMode: .common) }
+        refresh()
+    }
+
+    func receive(_ envelope: Envelope) {
+        switch envelope.type {
+        case "state":
+            guard let sessions = envelope.sessions, sessions.count <= 256, sessions.allSatisfy(\.valid),
+                  Set(sessions.map(\.id)).count == sessions.count else { return }
+            model.sessions = sessions.sorted { $0.activeAt > $1.activeAt }
+        case "preferences":
+            if let value = envelope.sounds { sounds = value }
+        case "alert":
+            guard let notice = envelope.notice else { return }
+            if notice.kind == .needsYou {
+                if let existing = model.waiting.firstIndex(where: { $0.id == notice.id }) {
+                    model.waiting[existing] = notice
+                    break
+                }
+                model.waiting.append(notice)
+            }
+            if envelope.quiet != true && model.popout?.id != notice.id && !queued.contains(where: { $0.id == notice.id }) {
+                queued.append(notice)
+            }
+        case "clear":
+            guard let conversation = envelope.conversation, identifier(conversation),
+                  envelope.device.map(identifier) != false, envelope.key.map(validKey) != false else { return }
+            let matches: (Notice) -> Bool = { notice in
+                notice.conversation == conversation && (envelope.device == nil || notice.device == envelope.device)
+                    && (envelope.key == nil || notice.key == envelope.key)
+            }
+            model.waiting.removeAll(where: matches)
+            queued.removeAll(where: matches)
+            if let notice = model.popout, matches(notice) { model.popout = nil }
+        default: return
+        }
+        refresh()
+    }
+
+    private func hasFullscreenWindow() -> Bool {
+        guard let owner = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+              let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+                as? [[String: Any]] else { return false }
+        let displays = NSScreen.screens.compactMap { screen -> (bounds: CGRect, topInset: CGFloat)? in
+            guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { return nil }
+            return (CGDisplayBounds(number.uint32Value), screen.safeAreaInsets.top)
+        }
+        return list.contains { window in
+            guard window[kCGWindowOwnerPID as String] as? pid_t == owner,
+                  window[kCGWindowLayer as String] as? Int == 0,
+                  let bounds = window[kCGWindowBounds as String] as? [String: Any],
+                  let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { return false }
+            return displays.contains { display, topInset in
+                // Full-screen windows on notched displays can either cover the
+                // full display or start below the hardware safe area.
+                let startsAtTop = abs(rect.minY - display.minY) <= 2
+                    || (topInset > 0 && abs(rect.minY - display.minY - topInset) <= 2)
+                return startsAtTop && abs(rect.minX - display.minX) <= 2
+                    && abs(rect.maxX - display.maxX) <= 2 && abs(rect.maxY - display.maxY) <= 2
+            }
+        }
+    }
+
+    private func refresh() {
+        let now = Date()
+        if now.timeIntervalSince(lastCheck) > 0.2 {
+            lastCheck = now
+            if hasFullscreenWindow() { lastFullscreenMatch = now }
+            // WindowServer can omit the full-screen window for a frame during
+            // a Spaces transition. Wait for the normal window to settle.
+            fullscreen = now.timeIntervalSince(lastFullscreenMatch) < 0.75
+        }
+        guard !fullscreen, let screen = NSScreen.screens.first else {
+            if model.popout != nil { model.popout = nil }
+            if panel.isVisible { panel.orderOut(nil) }
+            if model.hovered { model.hovered = false }
+            return
+        }
+        if model.popout != nil && now >= expires { model.popout = nil }
+        if model.popout == nil && !queued.isEmpty {
+            let notice = queued.removeFirst()
+            model.popout = notice
+            expires = now.addingTimeInterval(4)
+            if sounds && notice.kind != .finished { NSSound(named: "Tink")?.play() }
+        }
+        let frame = screen.frame
+        let left = screen.auxiliaryTopLeftArea
+        let right = screen.auxiliaryTopRightArea
+        let gap = screen.safeAreaInsets.top > 0 ? max(0, (right?.minX ?? frame.midX) - (left?.maxX ?? frame.midX)) : 0
+        let center = gap > 0 ? (left!.maxX + right!.minX) / 2 : frame.midX
+        let cap = max(22, gap > 0 ? screen.safeAreaInsets.top : NSStatusBar.system.thickness)
+        let width = (gap > 0 ? gap + 150 : 182) + (model.waiting.isEmpty ? 0 : 38)
+        let resting = CGRect(x: center - width / 2, y: frame.maxY - cap, width: width, height: cap)
+        let hoverRegion = model.hovered ? panel.frame : resting
+        let active = model.active
+        let hovered = active && hoverRegion.contains(NSEvent.mouseLocation)
+        if model.hovered != hovered { model.hovered = hovered }
+        if model.gap != gap { model.gap = gap }
+        if model.cap != cap { model.cap = cap }
+        if model.width != width { model.width = width }
+        let visibleWidth = hovered || model.popout != nil ? min(frame.width, max(width, 410)) : width
+        let bodyHeight = (hovered && model.visibleRows > 0 ? CGFloat(model.visibleRows * 27 + 8) : 0)
+            + (model.popout == nil ? 0 : 27)
+        let height = active ? cap + bodyHeight : 1
+        let target = CGRect(x: center - visibleWidth / 2, y: frame.maxY - height, width: visibleWidth, height: height)
+        if panel.frame != target { panel.setFrame(target, display: true) }
+        panel.ignoresMouseEvents = !active
+        if !panel.isVisible { panel.orderFrontRegardless() }
+    }
+}
+
+MainActor.assumeIsolated {
+    let app = NSApplication.shared
+    let island = Island()
+    app.delegate = island
+    app.setActivationPolicy(.accessory)
+    DispatchQueue.global(qos: .utility).async {
+        var pending = Data()
+        var dropping = false
+        while true {
+            let bytes = FileHandle.standardInput.availableData
+            if bytes.isEmpty { break }
+            for byte in bytes {
+                if byte == 10 {
+                    if !dropping, let envelope = try? JSONDecoder().decode(Envelope.self, from: pending) {
+                        DispatchQueue.main.async { island.receive(envelope) }
+                    }
+                    pending.removeAll(keepingCapacity: true)
+                    dropping = false
+                } else if !dropping {
+                    pending.append(byte)
+                    if pending.count > 1_048_576 { dropping = true }
+                }
+            }
+        }
+        DispatchQueue.main.async { app.terminate(nil) }
+    }
+    app.run()
+}

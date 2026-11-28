@@ -8,7 +8,7 @@ import { debuggerAddress, pages } from './screens.mjs'
 const require = createRequire(join(repo, 'apps/shell/package.json'))
 const quote = value => "'" + value.replaceAll("'", "'\\''") + "'"
 
-export async function twoComputers(run, { defaultDevice = 'mac', providerOrigin, model = false, sessions = [], macRefs, ubuntuRefs, script } = {}) {
+export async function twoComputers(run, { defaultDevice = 'mac', providerOrigin, model = false, sessions = [], macRefs, ubuntuRefs, script, notchHelper, windowControl } = {}) {
   if (process.platform !== 'darwin') throw new Error('The Mac Electron fixture requires macOS.')
   if (!['mac', 'ubuntu'].includes(defaultDevice)) throw new Error('Fixture default device must be mac or ubuntu.')
   const remote = await host(run, { dir: join(run.dir, 'ubuntu'), role: 'ubuntu', providerOrigin, model, sessions, script, refs: ubuntuRefs })
@@ -21,10 +21,10 @@ export async function twoComputers(run, { defaultDevice = 'mac', providerOrigin,
   await cp(join(repo, 'apps/shell/lib'), join(appDir, 'lib'), { recursive: true })
   for (const item of ['package.json', 'node_modules', 'dist', 'apps/shell/node_modules']) await symlink(join(repo, item), join(stage, item))
   await writeFile(join(stage, 'fixture.json'), JSON.stringify({
-    ready: join(remote.dir, 'ready.json'), profile, preload: local.env.NODE_OPTIONS,
+    ready: join(remote.dir, 'ready.json'), profile, preload: local.env.NODE_OPTIONS, windowControl,
   }), { mode: 0o600 })
   await writeFile(join(stage, 'entry.mjs'), `
-    import { app } from 'electron'
+    import { app, BrowserWindow } from 'electron'
     import { readFile } from 'node:fs/promises'
     import { RemoteConnection } from './apps/shell/lib/remote-connection.js'
     const config = JSON.parse(await readFile(new URL('./fixture.json', import.meta.url), 'utf8'))
@@ -37,6 +37,30 @@ export async function twoComputers(run, { defaultDevice = 'mac', providerOrigin,
       const response = await fetch(url, { redirect: 'manual' })
       const cookie = response.headers.getSetCookie().map(row => row.split(';')[0]).join('; ')
       return { url, cookie, closed: new Promise(() => {}) }
+    }
+    if (config.windowControl) {
+      let applied
+      const timer = setInterval(async () => {
+        const action = await readFile(config.windowControl, 'utf8').catch(() => undefined)
+        const window = BrowserWindow.getAllWindows()[0]
+        if (action && action !== applied && window) {
+          applied = action
+          const focus = () => {
+            if (window.isDestroyed()) return
+            window.show()
+            app.focus({ steal: true })
+            window.focus()
+          }
+          if (action !== 'fullscreen' && window.isFullScreen()) {
+            window.once('leave-full-screen', () => setTimeout(focus, 350))
+            window.setFullScreen(false)
+          } else {
+            focus()
+            window.setFullScreen(action === 'fullscreen')
+          }
+        }
+      }, 150)
+      timer.unref()
     }
     await import('./apps/shell/lib/main.js')
   `)
@@ -72,10 +96,10 @@ exec ${quote(process.execPath)} ${quote(join(appDir, 'lib/server.js'))} "$option
   await writeFile(sshConfig, 'Host fixture-ubuntu\n HostName 127.0.0.1\n Port 1\n IdentityAgent none\n StrictHostKeyChecking yes\n', { mode: 0o600 })
   const task = track(run, require('electron'), [
     '--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1', '--user-data-dir=' + profile, join(stage, 'entry.mjs'),
-  ], { env: { ...local.env, SYMPHONAI_SSH_CONFIG: sshConfig }, stdio: 'ignore' })
+  ], { env: { ...local.env, SYMPHONAI_SSH_CONFIG: sshConfig, ...(notchHelper ? { SYMPHONAI_NOTCH_HELPER: notchHelper } : {}) }, stdio: 'ignore' })
   const debuggerUrl = await debuggerAddress(profile, task)
   const targets = () => pages(debuggerUrl)
   await wait(async () => (await targets()).some(target => target.type === 'page' && /^http:\/\/127\.0\.0\.1:\d+/.test(target.url)),
     'Electron did not open a fixture Harness page.', 80_000, task)
-  return { local, remote, debuggerUrl, targets, closed: task.closed }
+  return { local, remote, debuggerUrl, targets, closed: task.closed, async stop() { task.proc.kill('SIGTERM'); await task.closed } }
 }

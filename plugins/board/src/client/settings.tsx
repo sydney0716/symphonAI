@@ -1,6 +1,6 @@
 import { hubSettings, useHubSettings } from './hub-settings.js'
 import { registerRemoteSettings, remoteSettings } from './shared-settings.js'
-import { Button, Input } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, Input, Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import { Phones } from './phones.js'
 import { SettingsActions, SettingsMenuItem, SettingsSelect, SettingsWarning as InlineWarning, settingsTableStyles } from './settings-controls.js'
 import { SymphonAIMark } from './brand.js'
@@ -9,6 +9,9 @@ import { AwakeSetting } from './awake.js'
 import { providerKeys, type ProviderKeys } from './provider-keys.js'
 import { ProvidersSettings } from './providers.js'
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import type { NotchActivity, NotchPreferences } from '../../../../apps/shell/src/computer-contract.js'
 import type { Context } from '@deepseek-ai/cordis'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
@@ -57,6 +60,113 @@ function ComputerSettings() {
   </section>
 }
 
+function NotchSettings() {
+  const bridge = computerBridge()
+  const [preferences, setPreferences] = useState<NotchPreferences>()
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState(false)
+  useEffect(() => {
+    if (!bridge?.notchPreferences) return
+    let live = true
+    void bridge.notchPreferences().then(value => { if (live) setPreferences(value) }, () => { if (live) setError(true) })
+    return () => { live = false }
+  }, [bridge])
+  if (!bridge?.notchPreferences) return null
+  const change = async (key: keyof NotchPreferences, value: boolean) => {
+    setError(false)
+    setSaving(true)
+    try { setPreferences(await bridge.notchPreferences({ [key]: value })) }
+    catch { setError(true) }
+    finally { setSaving(false) }
+  }
+  return <section aria-label="Notch">
+    <div className="settings-heading"><span>Notch island<InlineWarning message={error ? 'Could not update notch settings.' : undefined}/></span>
+      <Switch label="Notch island" checked={preferences?.enabled ?? true} disabled={!preferences || saving}
+        onChange={value => void change('enabled', value)}/>
+    </div>
+    <div className="settings-heading"><span>Sounds</span>
+      <Switch label="Sounds" checked={preferences?.sounds ?? false} disabled={!preferences || saving}
+        onChange={value => void change('sounds', value)}/>
+    </div>
+  </section>
+}
+
+function registerNotchActivity(ctx: Context) {
+  const bridge = computerBridge()
+  if (!bridge?.notchActivity) return
+  const sessions = (ctx.sessions as unknown as ISessions).list
+  ctx.inject(['remote'], scope => {
+    scope.remote.$on('api-session/error', (session: SessionId) => {
+      const { byId } = sessions.getSnapshot()
+      void bridge.notchFailure?.(byId[session]?.parentId ?? session).catch(() => {})
+    })
+  })
+  ctx.effect(() => {
+    let previous = ''
+    let started = new Map<string, number>()
+    const publish = () => {
+      const { byId, ids, projectionsBySession } = sessions.getSnapshot()
+      const preset = (id: SessionId) => projectionsBySession[id]?.values.agentPreset ?? byId[id]?.projectionValues?.agentPreset
+      const labels = new Map<string, NotchActivity['label']>([['leader', 'Leader'], ['implementer', 'Imp'], ['explorer', 'Exp'], ['reviewer', 'Rev']])
+      const children = new Map<SessionId, { root: SessionId; label?: string }>()
+      for (const id of ids) {
+        for (const child of projectionsBySession[id]?.values.subagentCatalog ?? []) {
+          children.set(child.id, { root: id, label: child.label })
+        }
+      }
+      const next = new Map<string, number>()
+      const active: NotchActivity[] = []
+      for (const row of Object.values(byId)) {
+        if (!row.running) continue
+        const related = children.get(row.id)
+        const parent = row.parentId ?? related?.root
+        const root = parent ?? row.id
+        const owner = byId[root]
+        const kind = preset(row.id)
+        const namedRole = related?.label?.match(/^(implementer|explorer|reviewer)\b/i)?.[1].toLowerCase()
+        const label = labels.get(kind ?? namedRole ?? '')
+        if (!label || !owner || (!parent && kind !== 'leader') || (parent && preset(root) !== 'leader')) continue
+        const since = started.get(row.id) ?? Date.now()
+        next.set(row.id, since)
+        active.push({ agent: row.id, conversation: root, title: owner.displayTitle, label, activeAt: Math.max(row.updatedAt, since) })
+      }
+      started = next
+      const serialized = JSON.stringify(active)
+      if (serialized === previous) return
+      previous = serialized
+      void bridge.notchActivity(active).catch(() => { if (previous === serialized) previous = '' })
+    }
+    let reveal: { session: string; item: string } | undefined
+    const mounted = ctx.sidebarRight.mounted
+    const revealInConversation = () => {
+      const target = reveal
+      if (!target || mounted.getSnapshot() !== target.session) return
+      // The mounted value changes during render. Open after the session's
+      // sidebar scope and store have finished mounting.
+      queueMicrotask(() => {
+        if (reveal !== target || mounted.getSnapshot() !== target.session) return
+        if (target.item !== 'conversation') {
+          const hash = '#symphonai-' + target.item
+          const oldURL = location.href
+          if (location.hash !== hash) history.replaceState(history.state, '', hash)
+          ctx.sidebarRight.openTab('symphonai-agents')
+          window.dispatchEvent(new HashChangeEvent('hashchange', { oldURL, newURL: location.href }))
+        }
+        reveal = undefined
+      })
+    }
+    const stopActions = bridge.receive(action => {
+      if (action.type !== 'open' || !action.reveal) return
+      reveal = { session: action.sessionId, item: action.reveal }
+      revealInConversation()
+    })
+    const stopMounted = mounted.subscribe(revealInConversation)
+    const stopSessions = sessions.subscribe(publish)
+    publish()
+    return () => { reveal = undefined; stopActions(); stopMounted(); stopSessions() }
+  })
+}
+
 function SymphonAISettings({ form }: { form: RolesForm }) {
   const hub = useHubSettings()
   const [harnessVersion, setHarnessVersion] = useState<string>()
@@ -78,7 +188,7 @@ function SymphonAISettings({ form }: { form: RolesForm }) {
     <header className="settings-heading"><h2>SymphonAI<InlineWarning message={hub.unavailable ? 'Home is offline' : undefined}/></h2>
       {harnessVersion && <span>Harness {harnessVersion}</span>}
     </header>
-    {<ComputerSettings/>}<RolesSettings form={form}/>{hub.remote && <Phones/>}{remoteSettings() && <AwakeSetting/>}
+    {<ComputerSettings/>}<RolesSettings form={form}/><NotchSettings/>{hub.remote && <Phones/>}{remoteSettings() && <AwakeSetting/>}
   </div>
 }
 
@@ -196,6 +306,7 @@ function RolesSettings({ form }: { form: RolesForm }) {
 
 export function registerSettings(ctx: Context): void {
   registerRemoteSettings(ctx)
+  registerNotchActivity(ctx)
   const id = 'symphonai'
   ctx.slots.inject('settings.section', () => ctx.slots.register({
     name: 'settings.section', id, label: 'SymphonAI', order: 30,

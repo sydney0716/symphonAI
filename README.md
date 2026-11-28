@@ -537,3 +537,7 @@ for the paired server and its numeric preview subdomains.
 Run `pnpm run mobile:web` and open the localhost address printed by Expo to
 browse the same screens with sample data. You can also open that address as a
 local web preview from SymphonAI.
+
+## Mac notch island
+
+The Mac desktop shows working Leader conversations in the notch or in a small top-center bar on displays without a notch. Hover to see the list. Click a conversation to open it. **Settings → SymphonAI → Notch island** stops or starts the native helper. The island briefly shows completed loops, decisions waiting for you, and work that needs attention. Waiting decisions keep a badge until answered. Alerts wait while an app is full screen. The **Sounds** switch defaults to off and enables a short sound for waiting and attention alerts. The desktop builds the helper with the installed Xcode toolchain for local development and signs it into the app for installation.
