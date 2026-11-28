@@ -78,12 +78,33 @@ function fence(value: string, minimum: number) {
   return String.fromCharCode(96).repeat(Math.max(minimum, ...Array.from(value.matchAll(/\x60+/gu), match => match[0].length + 1)))
 }
 
+function cleanCopyHtml(html: string) {
+  // The picker supplies serialized HTML. Consume quoted attributes and
+  // comments intact so text resembling a tag or attribute stays untouched.
+  const tokens = /<!--[\s\S]*?(?:-->|$)|(<(style|script)(?=[\s>])(?:[^"'<>]|"[^"]*"|'[^']*')*>)[\s\S]*?(<\/\2\s*>|$)|<[a-z](?:[^"'<>]|"[^"]*"|'[^']*')*>/giu
+  return html.replace(tokens, (token, opening?: string, name?: string, closing?: string) => {
+    if (token.startsWith('<!--')) return token
+    const tag = opening ?? token
+    const shortened = tag.replace(/"[^"]*"|'[^']*'|\sstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/giu,
+      (attribute, doubleQuoted?: string, singleQuoted?: string) => {
+        const value = doubleQuoted ?? singleQuoted
+        if (value === undefined || Array.from(value).length <= 100) return attribute
+        const safe = hideCredentials(value).replaceAll(doubleQuoted === undefined ? "'" : '"',
+          doubleQuoted === undefined ? '&#39;' : '&quot;')
+        const characters = Array.from(safe)
+        const excerpt = characters.length > 100 ? characters.slice(0, 99).join('') + '…' : safe
+        return attribute.slice(0, -value.length - 1) + excerpt + attribute.slice(-1)
+      })
+    return opening ? shortened + (closing || '</' + name + '>') : shortened
+  })
+}
+
 export function previewCopyText(address: string, notes: readonly PreviewNote[]) {
   const blocks = notes.map(({ text, element }) => {
     const selector = safeLine(element.selector)
     const inline = fence(selector, 1)
     const padding = selector.startsWith(String.fromCharCode(96)) || selector.endsWith(String.fromCharCode(96)) ? ' ' : ''
-    const html = Array.from(hideCredentials(element.copyHtml ?? element.html)).slice(0, 1500).join('')
+    const html = Array.from(hideCredentials(cleanCopyHtml(element.copyHtml ?? element.html))).slice(0, 1500).join('')
     const code = fence(html, 3)
     return [
       '### ' + safeLine(text),
