@@ -40,15 +40,8 @@ export type ComputerAction =
   | { type: 'open'; sessionId: string; reveal?: string }
   | { type: 'new'; draft: string }
 
-export interface ComputerEstimate {
-  id: string
-  label: string
-  estimate?: { month: number; amounts: Record<string, number | null>; partial: boolean }
-}
-
 export interface ComputersBridge {
   snapshot(): Promise<ComputerSnapshot>
-  providerEstimates(): Promise<ComputerEstimate[]>
   publishConversationIds(ids: string[]): Promise<void>
   subscribe(listener: () => void): () => void
   receive(listener: (action: ComputerAction) => void): () => void
@@ -56,7 +49,6 @@ export interface ComputersBridge {
   activeConversation(id: string, title: string): Promise<void>
   openConfiguration(): Promise<void>
   openConversation(computerId: string, sessionId: string): Promise<void>
-  activate(computerId: string): Promise<void>
   start(computerId: string, draft: string): Promise<void>
   reconnect(computerId: string): Promise<void>
   copyCommand(computerId: string): Promise<void>
@@ -65,7 +57,6 @@ export interface ComputersBridge {
   rename(computerId: string, label: string): Promise<void>
   remove(computerId: string): Promise<void>
   makeDefault(computerId: string): Promise<void>
-  providerBilling(): Promise<unknown>
   notchPreferences(change?: Partial<NotchPreferences>): Promise<NotchPreferences>
   notchActivity(rows: NotchActivity[]): Promise<void>
   notchFailure(session: string): Promise<void>

@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
 import { exportedModelRows } from './model-settings.js'
-import { credentialDocument, inferenceReference, referenceName, ubuntuCredentialError } from './server.js'
+import { inferenceReference, referenceName, ubuntuCredentialError } from './server.js'
 
 interface Layer { key: string; digest: string }
 interface Version { version: string; commit: string; content: string; dsh: string; bundle: Layer; platforms: Record<string, Layer> }
@@ -320,34 +320,6 @@ function macAnchor() {
   return packaged && !process.defaultApp ? join(packaged, 'runtime', 'package.json') : import.meta.url
 }
 
-async function macCredentials() {
-  const refs = new Map<string, string>()
-  const file = join(process.env.DSH_HOME || join(homedir(), '.symphonai-app'), '.credentials.yaml')
-  const raw = await readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== 'ENOENT') throw new Error('Could not read this Mac’s credential file.')
-  })
-  if (raw === undefined) return refs
-  try {
-    for (const [name, value] of Object.entries(credentialDocument(macAnchor(), raw).refs)) {
-      if (inferenceReference(name)) refs.set(name, value)
-    }
-  } catch { throw new Error('This Mac’s credential file could not be parsed.') }
-  return refs
-}
-
-export async function macCredentialSnapshot(names: unknown) {
-  const allowed = new Set(credentialNames(names).filter(inferenceReference))
-  const refs = [...await macCredentials()].filter(([name]) => allowed.has(name))
-  return JSON.stringify({ refs: Object.fromEntries(refs.sort(([left], [right]) => left.localeCompare(right))) })
-}
-
-export async function syncCredentials(host: string, snapshot: string) {
-  const raw = await sshRead(host, credentialRemote('--sync-credentials'), 'Could not sync API keys to Ubuntu.', snapshot)
-  return credentialNames(credentialReply(raw).replaced)
-}
-
-type CredentialPlan = { added: string[]; replace: string[] }
-type CredentialResult = { added: string[]; replaced: string[]; skipped: string[] }
 const credentialRemote = (option: string) => scriptCommand(`
 home="$HOME/.symphonai-app"
 root="$home/server/current"
@@ -363,10 +335,10 @@ function credentialProcess(host: string | undefined, command: string) {
     : spawn(process.execPath, [fileURLToPath(new URL('./server.js', import.meta.url)), command], { env, stdio: ['pipe', 'pipe', 'ignore'] })
 }
 
-async function transferCredentials(host: string, names: unknown, migrate: boolean) {
+export async function pullHubCredentials(host: string, names: unknown) {
   const allowed = credentialNames(names).filter(inferenceReference)
-  const from = credentialProcess(migrate ? undefined : host, migrate ? '--export-hub-state' : '--export-inference')
-  const to = credentialProcess(migrate ? host : undefined, migrate ? '--import-hub-state' : '--sync-credentials')
+  const from = credentialProcess(host, '--export-inference')
+  const to = credentialProcess(undefined, '--sync-credentials')
   const complete = (child: typeof from) => new Promise<void>((resolve, reject) => {
     child.once('error', reject)
     child.once('close', code => code === 0 ? resolve() : reject(new Error('Credential process failed.')))
@@ -389,9 +361,6 @@ async function transferCredentials(host: string, names: unknown, migrate: boolea
   finally { clearTimeout(timeout); from.kill(); to.kill() }
 }
 
-export const pullHubCredentials = (host: string, names: unknown) => transferCredentials(host, names, false)
-export const migrateHubCredentials = (host: string, names: unknown) => transferCredentials(host, names, true)
-
 export async function clearMacBilling() {
   const child = credentialProcess(undefined, '--strip-local-billing')
   child.stdin.end('{}')
@@ -408,7 +377,7 @@ function credentialReply(raw: string): Record<string, unknown> {
   catch { throw new Error('Ubuntu did not return a credential status.') }
   if (!reply || typeof reply !== 'object') throw new Error('Ubuntu did not return a credential status.')
   if (reply.error === ubuntuCredentialError) throw new Error(ubuntuCredentialError)
-  if (reply.error) throw new Error('Could not copy API keys to Ubuntu.')
+  if (reply.error) throw new Error('Could not apply credential settings.')
   return reply as Record<string, unknown>
 }
 
@@ -417,24 +386,6 @@ function credentialNames(value: unknown): string[] {
     throw new Error('Ubuntu did not return API key names.')
   }
   return value
-}
-
-export async function planCredentialCopy(host: string, allowed?: readonly string[]): Promise<CredentialPlan> {
-  const local = await macCredentials()
-  const raw = await sshRead(host, credentialRemote('--credential-names'), 'Could not inspect Ubuntu’s API key names.')
-  const existing = new Set(credentialNames(credentialReply(raw).names))
-  const names = [...local.keys()].filter(name => !allowed || allowed.includes(name)).sort()
-  return { added: names.filter(name => !existing.has(name)), replace: names.filter(name => existing.has(name)) }
-}
-
-export async function copyCredentials(host: string, plan: CredentialPlan, overwrite: boolean) {
-  const names = overwrite ? [...plan.added, ...plan.replace] : plan.added
-  const local = await macCredentials()
-  const refs = Object.fromEntries(names.filter(name => referenceName.test(name) && local.has(name)).map(name => [name, local.get(name)!]))
-  const raw = await sshRead(host, credentialRemote('--merge-credentials'), 'Could not copy API keys to Ubuntu.',
-    JSON.stringify({ refs, replace: overwrite ? plan.replace : [] }))
-  const result = credentialReply(raw)
-  return { added: credentialNames(result.added), replaced: credentialNames(result.replaced), skipped: credentialNames(result.skipped) } satisfies CredentialResult
 }
 
 export async function ensureServer(sshHost: string, progress: Progress = () => {}): Promise<void> {

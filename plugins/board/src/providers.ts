@@ -17,7 +17,6 @@ export function billingRef(id: Provider): string | undefined {
   const row = providers[id]
   return 'billingKey' in row ? row.billingKey : undefined
 }
-export type ProviderEstimates = { month: number; amounts: Record<Provider, number | null>; partial: boolean }
 
 export type Money = { amount: number; currency: 'USD' | 'CNY' }
 export interface ProviderRow {

@@ -4,7 +4,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { validateSizes } from './limits.js'
 import { leanAnswer, recordDelivery } from './messages.js'
-import { answerSchema, answerText, type Entry } from './work.js'
+import { answerSchema, type Entry } from './work.js'
 import type {} from './index.js'
 
 const latestQuestion = (entries: readonly Entry[]) => entries.findLast(entry => entry.question !== undefined && entry.error === undefined)

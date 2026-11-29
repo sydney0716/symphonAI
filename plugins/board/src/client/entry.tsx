@@ -19,7 +19,11 @@ function WorkEntryBody({ entry, waiting }: { entry: Entry; waiting: boolean }) {
       {entry.plan.verification ? <><h4>How it will be checked</h4><p>{entry.plan.verification}</p></> : null}
       {entry.plan.assumptions?.length ? <><h4>Assumptions</h4><ul>{entry.plan.assumptions.map((value,index)=><li key={index}>{value}</li>)}</ul></> : null}
       {entry.plan.shared ? <><h4>Shared ({entry.plan_id})</h4><p>{entry.plan.shared}</p></> : null}
-      <p role="status">{entry.plan.decision?.state === 'approved' ? 'Approved' : entry.plan.decision?.state === 'cancelled' ? 'Cancelled' : entry.plan.decision?.state === 'revise' ? entry.plan.decision.note ? `Keep planning: ${entry.plan.decision.note}` : 'Keep planning' : 'Waiting for approval'}</p>
+      <p role="status">{entry.plan.decision?.state === 'approved' ? 'Approved'
+        : entry.plan.decision?.state === 'cancelled' ? 'Cancelled'
+        : entry.plan.decision?.state === 'revise'
+          ? entry.plan.decision.note ? `Keep planning: ${entry.plan.decision.note}` : 'Keep planning'
+          : 'Waiting for approval'}</p>
       <ol>{entry.plan.drafts.map((draft, index) => <li key={index}>
         <h4>{entry.plan_id}.{index + 1} · {draft.description} · {draft.sent_as ? `Sent as ${draft.sent_as}` : entry.plan!.decision?.state === 'cancelled' ? 'Cancelled' : entry.plan!.decision?.state === 'approved' ? 'Approved; not sent' : 'Waiting for approval'}</h4>
         <p>Goal: {draft.goal}</p><p>Edit only: {draft.edit}</p>
@@ -73,7 +77,19 @@ function WorkEntryBody({ entry, waiting }: { entry: Entry; waiting: boolean }) {
     {entry.report ? <section aria-label="Report"><h3>Report</h3><h4>Outcome</h4><p>{entry.report.outcome ?? 'completed'}</p>
       {'criteria' in entry.report ? <>
         <h4>Acceptance criteria</h4><ol>{entry.report.criteria.map(item => <li key={item.number} value={item.number}><span aria-label={item.met ? 'Met' : 'Not met'}>{item.met ? '✓' : '✗'}</span> {item.evidence}</li>)}</ol>
-        {entry.report.checks?.length ? <><h4>Checks</h4><ol>{entry.report.checks.map(item => <li key={item.number} value={item.number}>{'source' in item ? <details><summary title={item.timed_out ? 'Timeout' : item.aborted ? 'Cancelled' : `Exit code · ${item.exit_code ?? 'unavailable'}`}>{item.passed ? '✓' : '✗'} Run by the system: {item.command}</summary><pre>{item.output}</pre></details> : <><span aria-label={item.passed ? 'Passed' : 'Failed'}>{item.passed ? '✓' : '✗'}</span> Agent-claimed: {item.evidence}</>}</li>)}</ol></> : <p>{entry.spec && 'no_checks' in entry.spec && entry.spec.no_checks ? entry.spec.no_checks : 'No checks'}</p>}
+        {entry.report.checks?.length ? <>
+          <h4>Checks</h4>
+          <ol>{entry.report.checks.map(item => <li key={item.number} value={item.number}>
+            {'source' in item ? <details>
+              <summary title={item.timed_out ? 'Timeout' : item.aborted ? 'Cancelled' : `Exit code · ${item.exit_code ?? 'unavailable'}`}>
+                {item.passed ? '✓' : '✗'} Run by the system: {item.command}
+              </summary>
+              <pre>{item.output}</pre>
+            </details> : <>
+              <span aria-label={item.passed ? 'Passed' : 'Failed'}>{item.passed ? '✓' : '✗'}</span> Agent-claimed: {item.evidence}
+            </>}
+          </li>)}</ol>
+        </> : <p>{entry.spec && 'no_checks' in entry.spec && entry.spec.no_checks ? entry.spec.no_checks : 'No checks'}</p>}
       </> : null}
       <h4>Summary</h4><p>{entry.report.summary}</p>
       <h4>Changed files</h4>{entry.report.changed_files.length ? <ul>{entry.report.changed_files.map((file, index) => <li key={index}>{file}</li>)}</ul> : <p>None.</p>}

@@ -3,7 +3,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { leanReview, recordDelivery } from './messages.js'
-import { findingsSchema, sortFindings, reviewText, type Entry } from './work.js'
+import { findingsSchema, sortFindings, type Entry } from './work.js'
 import type {} from './index.js'
 const latestReview = (entries: readonly Entry[]) => entries.findLast(entry => entry.review && !entry.error)
 export function registerReviews(ctx: Context): void {
@@ -40,7 +40,16 @@ export function registerReviews(ctx: Context): void {
       })
       const deliveredText = leanReview(saved)
       let delivered = false
-      try { if(ctx.symphonaiBoard.stops.isHeld(root.id))await ctx.symphonaiBoard.stops.keep(root.id,deliveredText);else await ctx.subagents.sendMessage(agent, root.id as Agent['id'], [{ type: 'text', text: deliveredText }], { signal: exec.signal }); delivered = !ctx.symphonaiBoard.stops.isHeld(root.id); if(delivered)await recordDelivery(ctx.symphonaiBoard.store, root.id, agent.id, saved.id, 'review', deliveredText) } catch { if(ctx.symphonaiBoard.stops.isHeld(root.id))await ctx.symphonaiBoard.stops.keep(root.id,deliveredText); /* Preserve the review and conclude, as for reports. */ }
+      try {
+        if (ctx.symphonaiBoard.stops.isHeld(root.id)) await ctx.symphonaiBoard.stops.keep(root.id, deliveredText)
+        else
+          await ctx.subagents.sendMessage(agent, root.id as Agent['id'], [{ type: 'text', text: deliveredText }], { signal: exec.signal })
+        delivered = !ctx.symphonaiBoard.stops.isHeld(root.id)
+        if (delivered) await recordDelivery(ctx.symphonaiBoard.store, root.id, agent.id, saved.id, 'review', deliveredText)
+      } catch {
+        if (ctx.symphonaiBoard.stops.isHeld(root.id))
+          await ctx.symphonaiBoard.stops.keep(root.id, deliveredText) /* Preserve the review and conclude, as for reports. */
+      }
       turns.set(agent.session, { nudged: true, concluded: true })
       exec.concludeTurn()
       return { entryId: saved.id, reviewId: saved.review_id!, saved: true, delivered, round: saved.review!.round, ...(ctx.symphonaiBoard.stops.isHeld(root.id)?{held:true}:delivered ? {} : { error: 'Review saved, but delivery to the Leader failed. Your turn is ending.' }) }

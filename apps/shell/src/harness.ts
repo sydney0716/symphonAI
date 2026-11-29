@@ -14,7 +14,7 @@ export class Harness extends HostRunner {
     const bin = runtime ? join(runtime, 'bin') : fileURLToPath(new URL('../node_modules/.bin/', import.meta.url))
     super({
       home: resolve(process.env.DSH_HOME || join(userHome, defaultHomeName)),
-      legacy: process.env.DSH_HOME ? undefined : join(userHome, '.dsh'),
+      requireHomeMarker: !process.env.DSH_HOME,
       userHome, bin,
       node: runtime ? join(bin, 'node') : 'node',
       cli: runtime ? join(bin, 'dsh') : join(repo, 'node_modules', '.bin', 'dsh'),

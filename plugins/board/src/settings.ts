@@ -8,7 +8,7 @@ import { roleDefaults, type RoleSettings, type Role, type ModelChoice } from './
 
 import { catalogPrices, type PriceOverride, type Prices } from './usage.js'
 
-export interface Config { roles: Volatile<RoleSettings>; prices: Volatile<{ overrides: PriceOverride[] }>; billing: Volatile<{ apiKeyId: string }> }
+export interface Config { roles: Volatile<RoleSettings>; prices: Volatile<{ overrides: PriceOverride[] }> }
 const roleSchema = (limit: number) => z.object({
   model: z.union([z.const(''), z.object({ provider: z.string().min(1).required(), model: z.string().min(1).required() })]).default(''),
   limit: z.number().step(1).min(1).max(3).default(limit),
@@ -21,7 +21,6 @@ const priceOverride = z.object({
 export const Config: z<Config> = z.object({
   roles: z.object({ implementer: roleSchema(3), explorer: roleSchema(1), reviewer: roleSchema(1) }).default(roleDefaults()).volatile(),
   prices: z.object({ overrides: z.array(priceOverride).default([]) }).default({ overrides: [] }).volatile(),
-  billing: z.object({ apiKeyId: z.string().pattern(/^(?:apikey_[A-Za-z0-9_-]{1,120})?$/).default('') }).default({ apiKeyId: '' }).volatile(),
 })
 
 export function roleService(ctx: Context, config: Config) {

@@ -895,11 +895,11 @@ async function mergeCredentials(incoming: CredentialRefs, allowed: string[], syn
       const managed = new Set<string>([...previous, ...Object.keys(incoming)])
       if (managed.size !== previous.length) await publish(managedFile, JSON.stringify([...managed].sort()))
       for (const name of previous) {
-        if (!Object.hasOwn(incoming, name) && doc.deleteIn(['refs', name])) result.removed.push(name)
+        if (!Object.hasOwn(incoming, name) && Object.hasOwn(refs, name) && doc.deleteIn(['refs', name])) result.removed.push(name)
       }
     }
     for (const name of deleteNames) {
-      if (doc.deleteIn(['refs', name])) result.removed.push(name)
+      if (Object.hasOwn(refs, name) && doc.deleteIn(['refs', name])) result.removed.push(name)
     }
     for (const [name, value] of Object.entries(incoming)) {
       const existing = Object.hasOwn(refs, name)
@@ -937,7 +937,7 @@ async function readCredentialInput() {
     if (bytes > 4 * 1024 * 1024) throw new Error('Credential transfer is too large.')
     chunks.push(chunk)
   }
-  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')) as { rows?: unknown; refs?: unknown; replace?: unknown; names?: unknown; ledger?: unknown } }
+  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')) as { rows?: unknown; refs?: unknown; replace?: unknown; names?: unknown } }
   catch { throw new Error('Invalid credential transfer.') }
 }
 
@@ -951,42 +951,13 @@ function inferenceNames(input: unknown) {
   return input as string[]
 }
 
-async function mergeBillingLedger(value: unknown) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid billing ledger.')
-  const current = JSON.parse(await optional(billingLedger) ?? '{}') as Record<string, Record<string, unknown>>
-  const conflicts: string[] = []
-  for (const provider of ['anthropic', 'openai', 'deepseek', 'moonshot', 'xai']) {
-    if (!Object.hasOwn(value, provider)) continue
-    const incoming = (value as Record<string, Record<string, unknown>>)[provider]
-    if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) throw new Error('Invalid billing ledger.')
-    const entry = current[provider] ?? {}
-    for (const key of ['entries', 'drops', 'sample', 'since', 'team', 'keyId']) {
-      if (!Object.hasOwn(incoming, key)) continue
-      if (entry[key] === undefined || Array.isArray(entry[key]) && !(entry[key] as unknown[]).length) entry[key] = incoming[key]
-      else if (JSON.stringify(entry[key]) !== JSON.stringify(incoming[key])) conflicts.push(provider + ' ' + key)
-    }
-    current[provider] = entry
-  }
-  await mkdir(join(state, 'billing'), { recursive: true, mode: 0o700 })
-  await publish(billingLedger, JSON.stringify(current))
-  return conflicts
-}
-
 async function credentialCommand(command: string) {
   try {
-    if (command === '--credential-names') {
-      const { refs } = await ubuntuCredentials()
-      console.log(JSON.stringify({ names: Object.keys(refs) }))
-      return
-    }
     const input = await readCredentialInput()
-    if (command === '--export-inference' || command === '--export-hub-state') {
+    if (command === '--export-inference') {
       const { refs } = await ubuntuCredentials()
-      const names = inferenceNames(input.names)
-      const migrate = command === '--export-hub-state'
-      const allowed = new Set(migrate ? [...names, ...billingNames] : names)
-      process.stdout.write(JSON.stringify({ refs: Object.fromEntries(Object.entries(refs).filter(([name]) => allowed.has(name))),
-        ...(migrate ? { ledger: JSON.parse(await optional(billingLedger) ?? '{}') } : {}) }))
+      const allowed = new Set(inferenceNames(input.names))
+      process.stdout.write(JSON.stringify({ refs: Object.fromEntries(Object.entries(refs).filter(([name]) => allowed.has(name))) }))
       return
     }
     if (command === '--strip-local-billing') {
@@ -995,16 +966,10 @@ async function credentialCommand(command: string) {
       console.log('{}')
       return
     }
-    if ((command === '--sync-credentials' || command === '--import-hub-state') && input.refs === undefined) {
+    if (command === '--sync-credentials' && input.refs === undefined) {
       throw new Error('Credential export failed.')
     }
     const refs = referenceMap(input.refs ?? {})
-    if (command === '--import-hub-state') {
-      if (Object.keys(refs).some(name => !inferenceReference(name) && !billingNames.includes(name))) throw new Error('Invalid credential transfer.')
-      const result = await mergeCredentials(refs, [])
-      console.log(JSON.stringify({ kept: [...result.skipped, ...await mergeBillingLedger(input.ledger)] }))
-      return
-    }
     if (command === '--sync-credentials') {
       if (Object.keys(refs).some(name => !inferenceReference(name))) throw new Error('Invalid credential transfer.')
       console.log(JSON.stringify(await mergeCredentials(refs, Object.keys(refs), true)))
@@ -1022,7 +987,7 @@ async function credentialCommand(command: string) {
     }
     console.log(JSON.stringify(await mergeCredentials(refs, input.replace as string[])))
   } catch (error) {
-    const message = error instanceof Error && error.message === ubuntuCredentialError ? ubuntuCredentialError : 'Could not copy API keys to Ubuntu.'
+    const message = error instanceof Error && error.message === ubuntuCredentialError ? ubuntuCredentialError : 'Could not apply credential settings.'
     console.log(JSON.stringify({ error: message }))
   }
 }
@@ -1148,7 +1113,7 @@ async function leaseMac() {
 const entry = basename(process.argv[1] ?? '')
 if (entry === 'server.mjs' || entry === 'server.js') {
   const command = process.argv[2] ?? ''
-  const credentialCommands = ['--credential-names', '--merge-credentials', '--sync-credentials', '--import-install-state', '--export-inference', '--export-hub-state', '--import-hub-state', '--strip-local-billing']
+  const credentialCommands = ['--merge-credentials', '--sync-credentials', '--import-install-state', '--export-inference', '--strip-local-billing']
   const task = command === '--mobile-relay' ? relayMac()
     : credentialCommands.includes(command) ? credentialCommand(command)
     : process.argv.includes('--run-caddy') ? runCaddy(false)

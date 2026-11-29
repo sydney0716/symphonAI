@@ -6,22 +6,19 @@ import { connect as connectTLS } from 'node:tls'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, powerMonitor, shell, WebContentsView, type IpcMainInvokeEvent, type WebContents } from 'electron'
 import { isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { ComputerAction, ComputerCatalog, ComputerEstimate, ComputerRow, ComputerSnapshot, NotchActivity, NotchPreferences } from './computer-contract.js'
+import type { ComputerAction, ComputerCatalog, ComputerRow, ComputerSnapshot, NotchActivity, NotchPreferences } from './computer-contract.js'
 import { installPreview, registerPreviewIpc } from './preview.js'
 import { Harness } from './harness.js'
 import { NotchHelper, islandSessions, parseNotchActivity } from './notch.js'
 import { NotchAlerts } from './notch-alerts.js'
 import { memoryChannel } from './memory-channel.js'
-import { HomeMigrationError } from './home-data.js'
+import { HomeOwnershipError } from './home-data.js'
 import { localComputer, readComputers, saveComputers, sshAliases, type Computers } from './computers.js'
 import { freeLocalPort, RemoteConnection, type Computer } from './remote-connection.js'
-import { copyCredentials, clearMacBilling, migrateHubCredentials, planCredentialCopy, pullHubCredentials, RemoteError, sshArguments } from './remote-install.js'
+import { clearMacBilling, pullHubCredentials, RemoteError, sshArguments } from './remote-install.js'
 
 app.setName('SymphonAI')
 const actionScheme = 'symphonai-computer:'
-const billedProviders = [
-  'deepseek', 'moonshot', 'anthropic', 'openai', 'xai',
-]
 const html = (text: string) => text.replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]!)
 const page = (content: string) => 'data:text/html;charset=utf-8,' + encodeURIComponent(`<!doctype html>
 <meta charset="utf-8"><meta name="color-scheme" content="light dark">
@@ -103,7 +100,6 @@ type Machine = {
   settingsError?: string
   credentialAttempt?: string
   credentialError?: string
-  credentialReplacement?: string
   sharedSettings?: string
   command?: string
   generation: number
@@ -156,7 +152,6 @@ async function run() {
   let offlineTarget: string | undefined
   let missingSession = false
   let selection = 0
-  let keyPlan: { selection: number; plan: Awaited<ReturnType<typeof planCredentialCopy>> } | undefined
   let quitting = false
   let quitAllowed = false
   let refreshing = false
@@ -303,7 +298,7 @@ async function run() {
         ungrouped: machine.catalog.ungrouped.filter(visible),
       }
       return { ...machine.computer, state: machine.state, catalog,
-        error: machine.socketError, settingsError: [machine.settingsError, machine.credentialError, machine.credentialReplacement].filter(Boolean).join(' · ') || undefined, canCopy: !!machine.command, collapsed: computers.collapsed?.[machine.computer.id] === true }
+        error: machine.socketError, settingsError: [machine.settingsError, machine.credentialError].filter(Boolean).join(' · ') || undefined, canCopy: !!machine.command, collapsed: computers.collapsed?.[machine.computer.id] === true }
     }) }
   }
 
@@ -323,7 +318,6 @@ async function run() {
     if (selected !== machine.computer.id) {
       selected = machine.computer.id
       selection++
-      keyPlan = undefined
     }
     window.setTitle(machine.sessionTitle ?? 'SymphonAI')
     for (const view of machines.values()) view.view?.setVisible(view === machine)
@@ -499,29 +493,6 @@ async function run() {
     }
   }
 
-  async function fetchProviderEstimate(machine: Machine): Promise<ComputerEstimate | undefined> {
-    const { origin, cookie, generation, computer } = machine
-    if (machine.state !== 'connected') return
-    const result = { id: computer.id, label: computer.label }
-    if (!origin || !cookie) return result
-    try {
-      const response = await fetch(origin + '/symphonai/provider-estimates', {
-        headers: { Cookie: cookie }, redirect: 'error', signal: AbortSignal.timeout(8000),
-      })
-      if (!response.ok) return result
-      const data = await response.json() as NonNullable<ComputerEstimate['estimate']>
-      if (!Number.isSafeInteger(data.month) || typeof data.partial !== 'boolean' || !data.amounts) return result
-      const amounts: Record<string, number | null> = {}
-      for (const id of billedProviders) {
-        const amount = data.amounts[id]
-        if (amount !== null && !(typeof amount === 'number' && Number.isFinite(amount))) return result
-        amounts[id] = amount
-      }
-      if (machine.generation !== generation || machine.state !== 'connected' || machines.get(computer.id) !== machine) return
-      return { ...result, estimate: { month: data.month, partial: data.partial, amounts } }
-    } catch { return result }
-  }
-
   async function poll() {
     clearTimeout(pollTimer)
     if (quitting || refreshing || !window.isFocused()) return
@@ -542,8 +513,6 @@ async function run() {
   }
 
   const settingsURL = '/symphonai/shared-settings'
-  const migrationFile = join(app.getPath('userData'), 'hub-migration.json')
-  const migrated: Record<string, string[]> = await readFile(migrationFile, 'utf8').then(JSON.parse).catch(() => ({}))
   const cacheFile = join(app.getPath('userData'), 'hub-settings-cache.json')
   const cached: Record<string, unknown> = await readFile(cacheFile, 'utf8').then(JSON.parse).catch(() => ({}))
   const hubCache = new Map(Object.entries(cached))
@@ -587,25 +556,6 @@ async function run() {
       const localGeneration = localMachine.generation
       const current = () => hub() === source && source.generation === generation &&
         localMachine.generation === localGeneration && source.state === 'connected'
-      if (!Object.hasOwn(migrated, source.computer.id)) {
-        const [names, localSettings] = await Promise.all([
-          request(localMachine, '/symphonai/inference-references'),
-          request(localMachine, settingsURL + '?mode=migration'),
-        ])
-        if (!current()) return
-        const credentials = await migrateHubCredentials(source.computer.id, names)
-        const settings = await request(source, settingsURL + '?mode=fill', localSettings)
-        if (!current()) return
-        const kept = [...(Array.isArray(credentials.kept) ? credentials.kept : []), ...(Array.isArray(settings.kept) ? settings.kept : [])]
-          .filter((name): name is string => typeof name === 'string' && /^[A-Za-z0-9_ -]{1,128}$/.test(name))
-        const next = { ...migrated, [source.computer.id]: kept }
-        const staged = migrationFile + '.pending'
-        await writeFile(staged, JSON.stringify(next), { mode: 0o600 })
-        await rename(staged, migrationFile)
-        Object.assign(migrated, next)
-        source.credentialReplacement = kept.length ? 'Home kept its existing values: ' + kept.join(', ') : undefined
-        publish()
-      }
       const transfer = source.computer.id + ':' + source.generation + ':' + localGeneration
       if (cleanedFor !== transfer) {
         await clearMacBilling()
@@ -642,7 +592,6 @@ async function run() {
     machine.cookie = cookie
     machine.sharedSettings = undefined
     machine.credentialAttempt = undefined
-    machine.credentialReplacement = undefined
     machine.command = undefined
     machine.socketError = undefined
     machine.retries = 0
@@ -736,7 +685,7 @@ async function run() {
   async function startLocal() {
     localMachine.generation++
     try {
-      const host = await local.start(message => dialog.showMessageBox(window, { type: 'info', message, buttons: ['Continue'] }))
+      const host = await local.start()
       if (quitting) return
       const admission = await fetch(host.url, { redirect: 'manual', signal: AbortSignal.timeout(4000) })
       if (quitting) return
@@ -750,7 +699,7 @@ async function run() {
     } catch (error) {
       if (quitting) return
       localMachine.state = 'offline'
-      localMachine.socketError = error instanceof HomeMigrationError ? error.message : 'The local Harness host could not start.'
+      localMachine.socketError = error instanceof HomeOwnershipError ? error.message : 'The local Harness host could not start.'
       if (startup === 'local' || selected === 'local') offlineTarget = 'local'
       publish()
     }
@@ -822,8 +771,8 @@ async function run() {
     if (typeof path !== 'string' || path.length > 4096) throw new Error('Invalid settings route.')
     const target = new URL(path, 'http://localhost')
     const reads = ['/symphonai/providers', '/symphonai/provider-keys', '/symphonai/shared-settings',
-      '/symphonai/models', '/symphonai/prices', '/symphonai/phone', '/symphonai/billing']
-    const writes = ['/symphonai/providers', '/symphonai/provider-keys', '/symphonai/phone', '/symphonai/billing']
+      '/symphonai/models', '/symphonai/prices', '/symphonai/phone']
+    const writes = ['/symphonai/providers', '/symphonai/provider-keys', '/symphonai/phone']
     if (target.origin !== 'http://localhost' || !(value === undefined ? reads.includes(target.pathname) :
       writes.includes(target.pathname) || target.pathname === settingsURL && target.search === '?mode=roles')) {
       throw new Error('Invalid settings route.')
@@ -838,12 +787,6 @@ async function run() {
     if (value === undefined) rememberHubValue(key, result)
     else void syncSettings()
     return result
-  }
-
-  async function providerEstimates() {
-    const current = selection
-    const reports = await Promise.all([...machines.values()].map(fetchProviderEstimate))
-    return current === selection ? reports.filter(row => row !== undefined) : []
   }
 
   function previewGuest(event: IpcMainInvokeEvent, origin?: unknown) {
@@ -874,8 +817,6 @@ async function run() {
     if (!guest) return
     if (action === 'snapshot') return { ...snapshot(), selected: guest.computer.id }
     if (action === 'notch-preferences') return notchPreferences
-    if (action === 'provider-estimates') return providerEstimates()
-    if (action === 'provider-billing') return hubSettings('/symphonai/providers')
     if (action === 'hub-settings') return hubSettings(path)
   })
 
@@ -968,8 +909,7 @@ async function run() {
       })
       return
     }
-    if (action === 'hub-settings' || action === 'provider-billing') return hubSettings(action === 'provider-billing' ? '/symphonai/providers' : id, value)
-    if (action === 'provider-estimates') return providerEstimates()
+    if (action === 'hub-settings') return hubSettings(id, value)
     if (action === 'add') { await addComputer(); return }
     const machine = typeof id === 'string' ? machines.get(id) : undefined
     if (!machine) throw new Error('Computer is unavailable.')
@@ -980,8 +920,7 @@ async function run() {
       if (machine.state !== 'connected' || !machine.view) throw new Error('Computer is unavailable.')
       if (typeof value !== 'string' || value.length > 1_000_000) throw new Error('Invalid conversation draft.')
       open(machine, { type: 'new', draft: value })
-    } else if (action === 'activate') return
-    else if (action === 'copy' && machine.command) clipboard.writeText(machine.command)
+    } else if (action === 'copy' && machine.command) clipboard.writeText(machine.command)
     else if (action === 'retry' && machine.remote && machine.state !== 'connected') {
       machine.retries = 0
       void connect(machine, true)
@@ -1011,7 +950,6 @@ async function run() {
       if (selected === machine.computer.id) {
         selected = 'local'
         selection++
-        keyPlan = undefined
         choose(localMachine)
       }
       publish()
@@ -1023,34 +961,6 @@ async function run() {
     if (sender.computer.id !== selected) throw new Error('Remote settings access refused.')
     const source = hub()
     if (!source?.remote) throw new Error('Remote settings access refused.')
-    if (action === 'keys-plan') {
-      const current = selection
-      keyPlan = undefined
-      const plan = await planCredentialCopy(source.computer.id)
-      if (current !== selection) throw new Error('The connected computer changed.')
-      keyPlan = { selection: current, plan }
-      return plan
-    }
-    if (action === 'keys-copy' && (data === 'new' || data === 'replace')) {
-      const pending = keyPlan
-      if (!pending || pending.selection !== selection) throw new Error('Review the API key names again before copying.')
-      const host = source.computer
-      keyPlan = undefined
-      const { plan } = pending
-      const overwrite = data === 'replace'
-      const sections = [
-        ...(plan.added.length ? ['Add: ' + plan.added.join(', ')] : []),
-        ...(overwrite && plan.replace.length ? ['Replace: ' + plan.replace.join(', ')] : []),
-      ]
-      if (!sections.length) return { added: [], replaced: [], skipped: [] }
-      const { response } = await dialog.showMessageBox(window, {
-        type: 'question', message: `Copy API keys to ${host.label}?`, detail: sections.join('\n'),
-        buttons: ['Cancel', overwrite ? 'Copy and replace' : 'Copy'], defaultId: 0, cancelId: 0,
-      })
-      if (response !== 1) { if (selection === pending.selection) keyPlan ??= pending; return { canceled: true } }
-      if (selection !== pending.selection) throw new Error('The connected computer changed.')
-      return copyCredentials(host.id, plan, overwrite)
-    }
     if (action === 'reconnect') { source.remote.disconnect(); return }
     if (action !== 'pairing-qr' && action !== 'check') throw new Error('Invalid phone settings request.')
     let url: URL

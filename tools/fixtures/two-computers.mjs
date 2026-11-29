@@ -71,9 +71,7 @@ option=""
 
 for entry do
   case "$entry" in
-    *--credential-names*) option=--credential-names ;;
     *--export-inference*) option=--export-inference ;;
-    *--import-hub-state*) option=--import-hub-state ;;
     *--sync-credentials*) option=--sync-credentials ;;
     *--merge-credentials*) option=--merge-credentials ;;
   esac

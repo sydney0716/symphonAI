@@ -30,7 +30,6 @@ if (computer) {
   }
   const computerTree: ComputersBridge = {
     snapshot: () => read('snapshot'),
-    providerEstimates: () => read('provider-estimates'),
     publishConversationIds: ids => command('conversation-ids', ids),
     subscribe(listener) {
       const relay = () => listener()
@@ -47,7 +46,6 @@ if (computer) {
     openConfiguration: () => command('open-configuration'),
     openConversation: (id, sessionId) => readOnlyPreview
       ? ipcRenderer.invoke('symphonai:preview:navigate', id, sessionId) : command('open', id, sessionId),
-    activate: id => command('activate', id),
     start: (id, draft) => readOnlyPreview ? ipcRenderer.invoke('symphonai:preview:navigate', id) : command('new', id, draft),
     reconnect: id => command('retry', id),
     copyCommand: id => command('copy', id),
@@ -61,7 +59,6 @@ if (computer) {
     notchFailure: session => command('notch-failure', session),
     notchActivity: rows => command('notch-activity', rows),
     hubSettings: (path, body) => body === undefined ? read('hub-settings', path) : command('hub-settings', path, body),
-    providerBilling: () => read('provider-billing'),
   }
   electron.contextBridge.exposeInMainWorld('symphonaiShell', Object.freeze({
     version: process.versions.electron,

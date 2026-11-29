@@ -53,22 +53,21 @@ function containsCredential(value: unknown, key = '', seen = new Set<object>()):
 }
 
 export function selectModelRows(rows: PatchRow[]) {
-    const copied: PatchRow[] = []
-    const ids = new Set<string>()
-    const select = (row: PatchRow) => {
-      if (!row?.id || !modelRows.has(row.id)) return false
-      if (containsCredential(row)) throw new Error(`Desktop model settings import stopped at ${row.id}. Use a credential reference in Desktop Settings.`)
-      ids.add(row.id)
-      return true
-    }
-    for (const row of rows) {
-      if (Array.isArray(row.insert)) {
-        const insert = row.insert.filter(select)
-        if (insert.length) copied.push({ id: row.id, insert })
-      } else if (select(row)) copied.push(row)
-    }
-    return { copied, ids }
+  const copied: PatchRow[] = []
+  const select = (row: PatchRow) => {
+    if (!row?.id || !modelRows.has(row.id)) return false
+    if (containsCredential(row)) throw new Error(`Model settings transfer stopped at ${row.id}. Use a credential reference in Settings.`)
+    return true
+  }
+  for (const row of rows) {
+    if (Array.isArray(row.insert)) {
+      const insert = row.insert.filter(select)
+      if (insert.length) copied.push({ id: row.id, insert })
+    } else if (select(row)) copied.push(row)
+  }
+  return copied
 }
+
 export async function exportedModelRows(file: string, anchor: string) {
   const info = await lstat(file).catch(missing)
   if (!info) return []
@@ -77,5 +76,5 @@ export async function exportedModelRows(file: string, anchor: string) {
   let rows: PatchRow[]
   try { rows = codec.parse(await readFile(file, 'utf8')) }
   catch { throw new Error('Cannot read the local profile model settings.') }
-  return selectModelRows(rows).copied
+  return selectModelRows(rows)
 }

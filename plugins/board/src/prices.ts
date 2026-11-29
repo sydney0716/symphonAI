@@ -101,8 +101,6 @@ export function routerId(route: ModelRoute): string | undefined {
   return Object.hasOwn(modelAliases, id) ? author + '/' + modelAliases[id] : id
 }
 
-export const providerPricingPage = (route: ModelRoute) => pricingPages[routerId(route)?.split('/')[0] ?? '']
-
 type Rule = { prices: Prices; threshold?: number; inclusive?: boolean; long?: Prices }
 const xaiStandard: Prices = { inputTokens: 2, outputTokens: 6, cacheReadTokens: 0.5 }
 const xaiLong: Prices = { inputTokens: 4, outputTokens: 12, cacheReadTokens: 1 }

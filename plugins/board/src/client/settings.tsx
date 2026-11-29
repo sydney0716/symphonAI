@@ -13,7 +13,6 @@ import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { NotchActivity, NotchPreferences } from '../../../../apps/shell/src/computer-contract.js'
 import type { Context } from '@deepseek-ai/cordis'
-import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
 import { roles, roleDefaults, modelKey, type ModelChoice, type RoleSettings } from '../roles.js'
 

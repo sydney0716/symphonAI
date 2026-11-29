@@ -15,7 +15,6 @@
     "harness:check": "node tools/harness-check.mjs",
     "android:setup": "sh apps/mobile/setup-tools.sh",
     "android:build": "sh apps/mobile/build-release.sh",
-    "android:build:legacy": "sh apps/android/build-release.sh",
     "mobile:web": "pnpm --filter @symphonai/mobile run web"
   },
   "devDependencies": {

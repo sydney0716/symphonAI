@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { runCheck, type CheckShell } from './check-runner.js'
 import { validateSizes, shorten } from './limits.js'
 export const WORK_ROUTE = '/symphonai/work'
 const text = z.string().trim().min(1).max(20000)
@@ -43,7 +44,24 @@ export const planInputSchema = z.object({ summary: text, outcome: text, verifica
   if (plan.drafts.some((_, index) => !visit(index + 1))) ctx.addIssue({ code: 'custom', message: 'Draft dependencies must not contain a cycle.' })
 })
 const decisionSchema = z.object({ state: z.enum(['approved', 'revise', 'cancelled']), question_id: z.string(), selected: z.array(z.string()), note: z.string().max(20000).optional() })
-const savedPlanSchema = z.object({ summary: text, outcome: optionalText, verification: optionalText, shared: optionalText, assumptions: list.optional(), drafts: z.array(savedSpecSchema.extend({ after: z.array(z.number().int()).optional(), agent_id: z.string().optional(), sent_as: z.string().optional() })).min(1).max(256), decision: decisionSchema.optional() })
+const savedPlanSchema = z.object({
+  summary: text,
+  outcome: optionalText,
+  verification: optionalText,
+  shared: optionalText,
+  assumptions: list.optional(),
+  drafts: z
+    .array(
+      savedSpecSchema.extend({
+        after: z.array(z.number().int()).optional(),
+        agent_id: z.string().optional(),
+        sent_as: z.string().optional(),
+      }),
+    )
+    .min(1)
+    .max(256),
+  decision: decisionSchema.optional(),
+})
 export const planningSchema = z.object({ goal: text, context: optionalText })
 const legacySpecSchema = z.object({ ...commonSpec, scope: z.string().trim().max(20000), acceptance_criteria: text, validation: optionalText })
 const evidence = text
@@ -75,40 +93,197 @@ function phaseRecord(input: unknown): unknown {
   if (record.phase !== undefined || typeof legacyId !== 'string' || !/^G[1-9]\d*$/u.test(legacyId)) return input
   return { ...record, phase: { ...record.goal, key: Number(legacyId.slice(1)) } }
 }
-export const entrySchema = z.preprocess(phaseRecord, z.object({
-  phase: phaseLinkSchema.optional(),
-  created_at: z.number().optional(), id: z.string().uuid(), resolving:z.boolean().optional(), continuing:z.boolean().optional(), stopped:z.boolean().optional(), integrating:z.boolean().optional(), loop_id: z.string().optional(), request_source: z.string().optional(), worktree: z.string().optional(), work_branch: z.string().optional(), worktree_removed: z.boolean().optional(), commit: z.string().optional(), integration: z.enum(['pending','done','conflict']).optional(), request: z.string().max(500).optional(), request_changed: z.boolean().optional(), own_fields: z.array(z.string()).optional(), deliveries: z.array(z.object({ kind: z.string(), characters: z.number().int().min(0) })).optional(), plan_id: z.string().regex(/^P[1-9]\d{0,8}$/).optional(), planning: planningSchema.optional(), plan: savedPlanSchema.optional(), draft_id: z.string().max(32).optional(), batch_id: z.string().max(256).optional(), review_id: z.string().regex(/^R[1-9]\d{0,8}$/).optional(), review: reviewRequestSchema.extend({ round: z.number().int().min(1).max(2), automatic: z.boolean() }).optional(), findings: findingsSchema.optional(), cap_notice: z.boolean().optional(), question_id: z.string().regex(/^Q[1-9]\d{0,8}$/).optional(), question: questionSchema.optional(), answer: answerSchema.optional(), spec_id: z.string().regex(/^S[1-9]\d{0,8}(?:F[1-9]\d{0,8})?$/).optional(), follows: z.string().max(32).optional(), spec: z.union([savedSpecSchema, legacySpecSchema]).optional(), follow_up: text.optional(),
-  notes: z.array(z.object({ id: z.string().uuid(), text, error: z.string().max(1000).optional() })).max(256).optional(),
-  check_results: z.array(systemCheckSchema).optional(), report: z.union([systemReportSchema, numberedReportSchema, legacyReportSchema]).optional(), unformatted: z.string().max(20000).optional(), error: z.string().max(1000).optional(), stop_reason: z.string().max(100).optional(),
-}).refine(value => [value.spec, value.question, value.review, value.planning, value.follow_up].filter(item => item !== undefined).length === 1 && (value.answer === undefined || value.question !== undefined) && (value.findings === undefined || value.review !== undefined) && (value.plan === undefined || value.planning !== undefined), 'Entry needs exactly one spec, question or legacy follow-up; answers need a question.'))
+export const entrySchema = z.preprocess(
+  phaseRecord,
+  z
+    .object({
+      phase: phaseLinkSchema.optional(),
+      created_at: z.number().optional(),
+      id: z.string().uuid(),
+      resolving: z.boolean().optional(),
+      continuing: z.boolean().optional(),
+      stopped: z.boolean().optional(),
+      integrating: z.boolean().optional(),
+      loop_id: z.string().optional(),
+      request_source: z.string().optional(),
+      worktree: z.string().optional(),
+      work_branch: z.string().optional(),
+      worktree_removed: z.boolean().optional(),
+      commit: z.string().optional(),
+      integration: z.enum(['pending', 'done', 'conflict']).optional(),
+      request: z.string().max(500).optional(),
+      request_changed: z.boolean().optional(),
+      own_fields: z.array(z.string()).optional(),
+      deliveries: z.array(z.object({ kind: z.string(), characters: z.number().int().min(0) })).optional(),
+      plan_id: z
+        .string()
+        .regex(/^P[1-9]\d{0,8}$/)
+        .optional(),
+      planning: planningSchema.optional(),
+      plan: savedPlanSchema.optional(),
+      draft_id: z.string().max(32).optional(),
+      batch_id: z.string().max(256).optional(),
+      review_id: z
+        .string()
+        .regex(/^R[1-9]\d{0,8}$/)
+        .optional(),
+      review: reviewRequestSchema.extend({ round: z.number().int().min(1).max(2), automatic: z.boolean() }).optional(),
+      findings: findingsSchema.optional(),
+      cap_notice: z.boolean().optional(),
+      question_id: z
+        .string()
+        .regex(/^Q[1-9]\d{0,8}$/)
+        .optional(),
+      question: questionSchema.optional(),
+      answer: answerSchema.optional(),
+      spec_id: z
+        .string()
+        .regex(/^S[1-9]\d{0,8}(?:F[1-9]\d{0,8})?$/)
+        .optional(),
+      follows: z.string().max(32).optional(),
+      spec: z.union([savedSpecSchema, legacySpecSchema]).optional(),
+      follow_up: text.optional(),
+      notes: z
+        .array(z.object({ id: z.string().uuid(), text, error: z.string().max(1000).optional() }))
+        .max(256)
+        .optional(),
+      check_results: z.array(systemCheckSchema).optional(),
+      report: z.union([systemReportSchema, numberedReportSchema, legacyReportSchema]).optional(),
+      unformatted: z.string().max(20000).optional(),
+      error: z.string().max(1000).optional(),
+      stop_reason: z.string().max(100).optional(),
+    })
+    .refine(
+      value =>
+        [value.spec, value.question, value.review, value.planning, value.follow_up].filter(item => item !== undefined).length === 1 &&
+        (value.answer === undefined || value.question !== undefined) &&
+        (value.findings === undefined || value.review !== undefined) &&
+        (value.plan === undefined || value.planning !== undefined),
+      'Entry needs exactly one spec, question or legacy follow-up; answers need a question.',
+    ),
+)
 
-export const queueSchema = z.object({ id: z.string().uuid(), work_id: z.string(), role: z.enum(['implementer','explorer','reviewer','planner']), entry: entrySchema, args: z.record(z.string(), z.unknown()), reason: z.string(), queued_at: z.number(), target_agent: z.string().optional(), state: z.enum(['queued','held','delivered','blocked','removed']) })
+export const queueSchema = z.object({
+  id: z.string().uuid(),
+  work_id: z.string(),
+  role: z.enum(['implementer', 'explorer', 'reviewer', 'planner']),
+  entry: entrySchema,
+  args: z.record(z.string(), z.unknown()),
+  reason: z.string(),
+  queued_at: z.number(),
+  target_agent: z.string().optional(),
+  state: z.enum(['queued', 'held', 'delivered', 'blocked', 'removed']),
+})
 export type QueueItem = z.infer<typeof queueSchema>
-export const loopSchema = z.preprocess(phaseRecord, z.object({ phase:phaseLinkSchema.optional(), id:z.string(), plan_id:z.string(), repo:z.string(), branch:z.string(), base:z.string(), integration_path:z.string(), batch_id:z.string(), original_batch:z.string(), state:z.enum(['running','needs_attention','checking','awaiting_decision','kept','discarded','cancelled','paused']), creation_pending:z.boolean().optional(), initial_queued:z.boolean().optional(), paused_from:z.enum(['running','checking']).optional(), decision_pending:z.boolean().optional(), cancel_requested:z.boolean().optional(), resumed:z.boolean().optional(), unknown_worktrees:z.array(z.string()).optional(), final_checks:z.array(z.object({spec_id:z.string(),command:z.string(),exit_code:z.number().nullable(),output:z.string().max(500),passed:z.boolean()})).optional(), decision:z.enum(['Keep','Discard']).optional(), left:z.boolean().optional(), merged:z.object({into:z.string(),commit:z.string(),time:z.number(),branch_deleted:z.boolean().optional()}).optional(), question_id:z.string().optional(), reason:z.string().optional(), conflict_spec:z.string().optional(), conflict_files:z.array(z.string()).optional(), warnings:z.array(z.string()).optional() }))
+export const loopSchema = z.preprocess(
+  phaseRecord,
+  z.object({
+    phase: phaseLinkSchema.optional(),
+    id: z.string(),
+    plan_id: z.string(),
+    repo: z.string(),
+    branch: z.string(),
+    base: z.string(),
+    integration_path: z.string(),
+    batch_id: z.string(),
+    original_batch: z.string(),
+    state: z.enum(['running', 'needs_attention', 'checking', 'awaiting_decision', 'kept', 'discarded', 'cancelled', 'paused']),
+    creation_pending: z.boolean().optional(),
+    initial_queued: z.boolean().optional(),
+    paused_from: z.enum(['running', 'checking']).optional(),
+    decision_pending: z.boolean().optional(),
+    cancel_requested: z.boolean().optional(),
+    resumed: z.boolean().optional(),
+    unknown_worktrees: z.array(z.string()).optional(),
+    final_checks: z
+      .array(
+        z.object({
+          spec_id: z.string(),
+          command: z.string(),
+          exit_code: z.number().nullable(),
+          output: z.string().max(500),
+          passed: z.boolean(),
+        }),
+      )
+      .optional(),
+    decision: z.enum(['Keep', 'Discard']).optional(),
+    left: z.boolean().optional(),
+    merged: z.object({ into: z.string(), commit: z.string(), time: z.number(), branch_deleted: z.boolean().optional() }).optional(),
+    question_id: z.string().optional(),
+    reason: z.string().optional(),
+    conflict_spec: z.string().optional(),
+    conflict_files: z.array(z.string()).optional(),
+    warnings: z.array(z.string()).optional(),
+  }),
+)
 
 export type Loop = z.infer<typeof loopSchema>
-export const fileSchema = z.preprocess(phaseRecord, z.object({ phase:phaseLinkSchema.optional(), version: z.literal(1), preview:z.object({
-  target:z.string().max(8192), request:z.string().uuid().optional(),
-  source:z.discriminatedUnion('kind', [
-    z.object({kind:z.literal('file'),file:z.string().max(8192)}),
-    z.object({kind:z.literal('launch'),name:z.string().max(120)}),
-  ]).optional(),
-}).optional(), stop:z.object({active:z.boolean(),time:z.number(),interrupted:z.array(z.string()),names:z.array(z.string()).optional(),agents:z.array(z.string()),queued:z.number(),loops:z.array(z.object({id:z.string(),state:z.enum(['running','checking'])})),notice_due:z.boolean()}).optional(), held_messages:z.array(z.object({id:z.string(),time:z.number(),text:z.string()})).optional(), queue: z.array(queueSchema).optional(), loops: z.array(loopSchema).optional(), agents: z.array(z.object({ id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/), label: z.string().max(200), shared_plans: z.array(z.string()).optional(), role: z.enum(['leader', 'implementer', 'explorer', 'reviewer', 'planner']).optional(), model: z.object({ provider: z.string(), model: z.string(), name: z.string(), providerName: z.string() }).optional(), number: z.number().int().min(1).max(256).optional(), entries: z.array(entrySchema).max(256) })).max(256) }).superRefine((value, context) => {
-  const agents = new Set<string>(), entries = new Set<string>(), specs = new Set<string>()
-  for (const agent of value.agents) {
-    if (agents.has(agent.id)) context.addIssue({ code: 'custom', message: 'Duplicate agent id.' })
-    agents.add(agent.id)
-    for (const entry of agent.entries) {
-      if (entries.has(entry.id)) context.addIssue({ code: 'custom', message: 'Duplicate entry id.' })
-      entries.add(entry.id)
-      const workId = entry.spec_id ?? entry.question_id ?? entry.review_id ?? entry.plan_id
-      if (workId !== undefined) {
-        if (specs.has(workId)) context.addIssue({ code: 'custom', message: 'Duplicate spec id.' })
-        specs.add(workId)
+export const fileSchema = z.preprocess(
+  phaseRecord,
+  z
+    .object({
+      phase: phaseLinkSchema.optional(),
+      version: z.literal(1),
+      preview: z
+        .object({
+          target: z.string().max(8192),
+          request: z.string().uuid().optional(),
+          source: z
+            .discriminatedUnion('kind', [
+              z.object({ kind: z.literal('file'), file: z.string().max(8192) }),
+              z.object({ kind: z.literal('launch'), name: z.string().max(120) }),
+            ])
+            .optional(),
+        })
+        .optional(),
+      stop: z
+        .object({
+          active: z.boolean(),
+          time: z.number(),
+          interrupted: z.array(z.string()),
+          names: z.array(z.string()).optional(),
+          agents: z.array(z.string()),
+          queued: z.number(),
+          loops: z.array(z.object({ id: z.string(), state: z.enum(['running', 'checking']) })),
+          notice_due: z.boolean(),
+        })
+        .optional(),
+      held_messages: z.array(z.object({ id: z.string(), time: z.number(), text: z.string() })).optional(),
+      queue: z.array(queueSchema).optional(),
+      loops: z.array(loopSchema).optional(),
+      agents: z
+        .array(
+          z.object({
+            id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/),
+            label: z.string().max(200),
+            shared_plans: z.array(z.string()).optional(),
+            role: z.enum(['leader', 'implementer', 'explorer', 'reviewer', 'planner']).optional(),
+            model: z.object({ provider: z.string(), model: z.string(), name: z.string(), providerName: z.string() }).optional(),
+            number: z.number().int().min(1).max(256).optional(),
+            entries: z.array(entrySchema).max(256),
+          }),
+        )
+        .max(256),
+    })
+    .superRefine((value, context) => {
+      const agents = new Set<string>(),
+        entries = new Set<string>(),
+        specs = new Set<string>()
+      for (const agent of value.agents) {
+        if (agents.has(agent.id)) context.addIssue({ code: 'custom', message: 'Duplicate agent id.' })
+        agents.add(agent.id)
+        for (const entry of agent.entries) {
+          if (entries.has(entry.id)) context.addIssue({ code: 'custom', message: 'Duplicate entry id.' })
+          entries.add(entry.id)
+          const workId = entry.spec_id ?? entry.question_id ?? entry.review_id ?? entry.plan_id
+          if (workId !== undefined) {
+            if (specs.has(workId)) context.addIssue({ code: 'custom', message: 'Duplicate spec id.' })
+            specs.add(workId)
+          }
+        }
       }
-    }
-  }
-}))
+    }),
+)
 export type Spec = z.infer<typeof savedSpecSchema> | z.infer<typeof legacySpecSchema>
 export type Report = z.infer<typeof systemReportSchema> | z.infer<typeof numberedReportSchema> | z.infer<typeof legacyReportSchema>
 export type Entry = z.infer<typeof entrySchema>
@@ -144,9 +319,14 @@ export function checkText(item: SystemCheck): string {
   return `${item.number}. ${item.passed ? '✓' : '✗'} System: ${item.command}\n${item.timed_out ? 'Timeout' : item.aborted ? 'Cancelled' : `Exit code: ${item.exit_code ?? 'unavailable'}`}\n${item.output}`
 }
 export function reportText(report: Report): string {
-  const results = 'criteria' in report
-    ? `## Acceptance criteria\n\n${report.criteria.map(item => `${item.number}. ${item.met ? '✓' : '✗'} ${item.evidence}`).join('\n')}${report.checks?.length ? `\n\n## Checks\n\n${report.checks.map(item => 'source' in item ? checkText(item) : `${item.number}. ${item.passed ? '✓' : '✗'} Agent-claimed: ${item.evidence}`).join('\n\n')}` : '\n\nNo checks'}`
-    : `## Acceptance criteria\n\n${report.acceptance_criteria}\n\n## Validation\n\n${report.validation}`
+  const results =
+    'criteria' in report
+      ? `## Acceptance criteria\n\n${report.criteria.map(item => `${item.number}. ${item.met ? '✓' : '✗'} ${item.evidence}`).join('\n')}${report.checks?.length
+          ? `\n\n## Checks\n\n${report.checks.map(item => ('source' in item
+            ? checkText(item)
+            : `${item.number}. ${item.passed ? '✓' : '✗'} Agent-claimed: ${item.evidence}`)).join('\n\n')}`
+          : '\n\nNo checks'}`
+      : `## Acceptance criteria\n\n${report.acceptance_criteria}\n\n## Validation\n\n${report.validation}`
   return `## Outcome\n\n${report.outcome}\n\n${results}\n\n## Summary\n\n${report.summary}\n\n## Changed files\n\n${report.changed_files.length ? report.changed_files.map(file => `- ${file}`).join('\n') : 'None.'}${report.risks_and_notes ? `\n\n## Risks and notes\n\n${report.risks_and_notes}` : ''}`
 }
 
@@ -183,29 +363,23 @@ export function reviewPrompt(entry: Entry, agents: readonly WorkAgent[]): string
   }).join('\n') + (entry.review!.context ? `\nContext: ${firstLine(entry.review!.context)}` : '')
 }
 export function reviewText(entry: Entry): string {
-  return `## Review ${entry.review_id} · round ${entry.review!.round} of 2\n\n` + (entry.findings!.length ? sortFindings(entry.findings!).map(finding => `### ${finding.severity} · ${finding.spec_id}\n${finding.finding}\nEvidence: ${finding.evidence}`).join('\n\n') : 'No findings.')
-    + (entry.findings!.some(finding => finding.severity === 'must_fix') ? entry.review!.round === 2 ? '\n\nReview cap reached: this is the second review for this batch. Stop and tell the person about the remaining must_fix findings; do not start another automatic review.' : '\n\nSend each must_fix as a follow-up spec with follows set to its spec id, to its original agent. Put suggestions in the final summary.' : '\n\nPut any suggestions in the final summary.')
+  return (
+    `## Review ${entry.review_id} · round ${entry.review!.round} of 2\n\n` +
+    (entry.findings!.length
+      ? sortFindings(entry.findings!)
+          .map(finding => `### ${finding.severity} · ${finding.spec_id}\n${finding.finding}\nEvidence: ${finding.evidence}`)
+          .join('\n\n')
+      : 'No findings.') +
+    (entry.findings!.some(finding => finding.severity === 'must_fix')
+      ? entry.review!.round === 2
+        ? '\n\nReview cap reached: this is the second review for this batch. Stop and tell the person about the remaining must_fix findings; do not start another automatic review.'
+        : '\n\nSend each must_fix as a follow-up spec with follows set to its spec id, to its original agent. Put suggestions in the final summary.'
+      : '\n\nPut any suggestions in the final summary.')
+  )
 }
 
 export function nextPlanId(agents: readonly WorkAgent[]): string {
   return `P${1 + Math.max(0, ...agents.flatMap(agent => agent.entries.flatMap(entry => entry.plan_id ? [Number(entry.plan_id.slice(1))] : [])))}`
-}
-/** The same bounded outline goes to both the Leader and the approval question. */
-export function planText(entry: Entry): string {
-  const plan = entry.plan!
-  const lines = [`Plan ${entry.plan_id} · ${shorten(plan.summary, 200)}`]
-  if (plan.assumptions?.length) lines.push(`Assumes: ${shorten(plan.assumptions.join('; '), 300)}`)
-  plan.drafts.slice(0, 12).forEach((draft, index) => lines.push(`${entry.plan_id}.${index + 1} · ${shorten(draft.description, 80)}${draft.after?.length ? ` · after ${draft.after.map(number => `${entry.plan_id}.${number}`).join(', ')}` : ''}`))
-  if (plan.drafts.length > 12) lines.push(`… ${plan.drafts.length - 12} more drafts in the Agents panel.`)
-  return lines.join('\n') + '\nFull drafts are in the Agents panel.'
-}
-
-// Structural public service faces keep this plugin independent of shell backend
-// packages. They mirror the installed 0.2.2-rc.5 shell/tool-bash contract.
-interface CheckShell {
-  sandboxMode?: string
-  resolve(request: { command: string; workdir: string; timeoutMs: number; signal: AbortSignal; dshEnv: unknown; sandboxPolicy?: unknown }): unknown
-  execute(spec: unknown): Promise<{ readOutput(): { delta: string }; result(): Promise<{ exitCode: number | null; timedOut: boolean; aborted: boolean }> }>
 }
 export function createCheckRunner(ctx: import('@deepseek-ai/cordis').Context) {
   const active = new Map<string, Promise<SystemCheck[]>>()
@@ -247,15 +421,18 @@ export function createCheckRunner(ctx: import('@deepseek-ai/cordis').Context) {
           else {
             const workdir = await cwdService.ensure(agent, signal)
             const policy = policyService?.resolve({ session: agent.session })
-            const resolved = shell.resolve({ command: commands[index]!, workdir, timeoutMs: Math.min(120000, remaining), signal, dshEnv: environment.collect(exec), ...(policy === undefined ? {} : { sandboxPolicy: policy }) })
-            const execution = await shell.execute(resolved)
-            const read = () => { try { output = (output + execution.readOutput().delta).slice(-4000) } catch { /* handle teardown may retire the reader */ } }
-            const timer = setInterval(read, 25)
-            try {
-              const result = await execution.result()
-              read()
-              record = { ...record, exit_code: result.exitCode, timed_out: result.timedOut || setTimeoutSignal.aborted, aborted: result.aborted && !setTimeoutSignal.aborted, passed: result.exitCode === 0 && !result.timedOut && !result.aborted && !setTimeoutSignal.aborted, output }
-            } finally { clearInterval(timer) }
+            const check = await runCheck(shell, {
+              command: commands[index]!, workdir, timeoutMs: Math.min(120000, remaining), signal,
+              dshEnv: environment.collect(exec), ...(policy === undefined ? {} : { sandboxPolicy: policy }),
+            }, 4000)
+            output = check.output
+            if (!check.result) throw new Error('Check execution failed.')
+            const { exitCode, timedOut, aborted } = check.result
+            record = {
+              ...record, exit_code: exitCode, timed_out: timedOut || setTimeoutSignal.aborted,
+              aborted: aborted && !setTimeoutSignal.aborted,
+              passed: exitCode === 0 && !timedOut && !aborted && !setTimeoutSignal.aborted, output,
+            }
           }
         } catch {
           record = { ...record, timed_out: setTimeoutSignal.aborted, aborted: exec.signal.aborted || shutdown.signal.aborted, output: output || 'Check could not execute under the implementer shell policy.' }

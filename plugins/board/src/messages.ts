@@ -37,7 +37,11 @@ export function leanReport(id: string, report: NonNullable<Entry['report']>): st
   let text = `${id} · ${report.outcome}\n${firstLine(report.summary, 600)}\nFiles: ${report.changed_files.join(', ') || 'none'}`
   if ('criteria' in report) {
     for (const item of report.criteria.filter(item => !item.met)) text += `\nCriterion ${item.number} failed: ${item.evidence}`
-    for (const item of report.checks?.filter(item => !item.passed) ?? []) text += 'source' in item ? `\nCheck ${item.number} failed: ${item.command} · ${item.timed_out ? 'timeout' : item.aborted ? 'cancelled' : `exit ${item.exit_code ?? 'unavailable'}`}\n${item.output.slice(-500)}` : `\nCheck ${item.number} failed: ${item.evidence}`
+    for (const item of report.checks?.filter(item => !item.passed) ?? [])
+      text +=
+        'source' in item
+          ? `\nCheck ${item.number} failed: ${item.command} · ${item.timed_out ? 'timeout' : item.aborted ? 'cancelled' : `exit ${item.exit_code ?? 'unavailable'}`}\n${item.output.slice(-500)}`
+          : `\nCheck ${item.number} failed: ${item.evidence}`
   }
   return text + `\nFull report: read_report ${id}`
 }
@@ -51,14 +55,50 @@ export function leanReview(entry: Entry): string {
     + (fixes.length ? entry.review!.round === 2 ? '\nReview cap reached. Stop and tell the person about remaining must_fix findings.' : '\nSend must_fix follow-ups with follows set to their spec id.' : '')
 }
 export async function recordDelivery(store: WorkStore, root: string, child: string, id: string, kind: string, text: string, sharedPlan?: string): Promise<void> {
-  await store.transact(root, current => ({ data: { ...current, queue: current.queue?.map(item => item.entry.id === id && item.state !== 'delivered' ? { ...item, entry: { ...item.entry, deliveries: [...item.entry.deliveries ?? [], { kind, characters: text.length }] } } : item), agents: current.agents.map(agent => agent.id === child ? {
-    ...agent, ...(sharedPlan ? { shared_plans: [...new Set([...agent.shared_plans ?? [], sharedPlan])] } : {}),
-    entries: agent.entries.map(entry => entry.id === id ? { ...entry, deliveries: [...entry.deliveries ?? [], { kind, characters: text.length }] } : entry),
-  } : agent) }, result: undefined }))
+  await store.transact(root, current => ({
+    data: {
+      ...current,
+      queue: current.queue?.map(item =>
+        item.entry.id === id && item.state !== 'delivered'
+          ? { ...item, entry: { ...item.entry, deliveries: [...(item.entry.deliveries ?? []), { kind, characters: text.length }] } }
+          : item,
+      ),
+      agents: current.agents.map(agent =>
+        agent.id === child
+          ? {
+              ...agent,
+              ...(sharedPlan ? { shared_plans: [...new Set([...(agent.shared_plans ?? []), sharedPlan])] } : {}),
+              entries: agent.entries.map(entry =>
+                entry.id === id ? { ...entry, deliveries: [...(entry.deliveries ?? []), { kind, characters: text.length }] } : entry,
+              ),
+            }
+          : agent,
+      ),
+    },
+    result: undefined,
+  }))
 }
 
 export function fullPlan(entry: Entry): string {
-  return `Plan ${entry.plan_id}\n${entry.plan!.summary}${entry.plan!.outcome ? `\n\nOutcome: ${entry.plan!.outcome}` : ''}${entry.plan!.verification ? `\n\nHow it will be checked: ${entry.plan!.verification}` : ''}${entry.plan!.assumptions?.length ? `\n\n## Assumptions\n${entry.plan!.assumptions.map((value,index)=>`${index+1}. ${value}`).join('\n')}` : ''}${entry.plan!.shared ? `\n\n## Shared (${entry.plan_id})\n${entry.plan!.shared}` : ''}\nState: ${entry.plan!.decision?.state ?? 'waiting for approval'}${entry.plan!.decision?.note ? `\nNote: ${entry.plan!.decision.note}` : ''}\n\n` + entry.plan!.drafts.map((draft, index) => `Description: ${draft.description}\n${prompt(draft, `${entry.plan_id}.${index + 1}`).replace(/^Spec /, 'Draft ')}\nAfter: ${draft.after?.join(', ') || 'none'}${draft.cwd ? `\nDirectory: ${draft.cwd}` : ''}${draft.agent_id ? `\nAgent: ${draft.agent_id}` : ''}${draft.sent_as ? `\nSent as ${draft.sent_as}` : ''}`).join('\n\n')
+  return (
+    `Plan ${entry.plan_id}\n${entry.plan!.summary}${
+      entry.plan!.outcome ? `\n\nOutcome: ${entry.plan!.outcome}` : ''
+    }${
+      entry.plan!.verification ? `\n\nHow it will be checked: ${entry.plan!.verification}` : ''
+    }${
+      entry.plan!.assumptions?.length ? `\n\n## Assumptions\n${entry.plan!.assumptions.map((value, index) => `${index + 1}. ${value}`).join('\n')}` : ''
+    }${
+      entry.plan!.shared ? `\n\n## Shared (${entry.plan_id})\n${entry.plan!.shared}` : ''
+    }\nState: ${entry.plan!.decision?.state ?? 'waiting for approval'}${entry.plan!.decision?.note ? `\nNote: ${entry.plan!.decision.note}` : ''}\n\n` +
+    entry
+      .plan!.drafts.map(
+        (draft, index) =>
+          `Description: ${draft.description}\n${prompt(draft, `${entry.plan_id}.${index + 1}`).replace(/^Spec /, 'Draft ')}\nAfter: ${draft.after?.join(', ') || 'none'}${
+            draft.cwd ? `\nDirectory: ${draft.cwd}` : ''
+          }${draft.agent_id ? `\nAgent: ${draft.agent_id}` : ''}${draft.sent_as ? `\nSent as ${draft.sent_as}` : ''}`,
+      )
+      .join('\n\n')
+  )
 }
 /** Resolve inherited text without storing another copy in each follow-up. */
 export function effectiveSpec(entry: Entry, agents: readonly WorkAgent[], seen = new Set<string>()): Spec {
@@ -74,7 +114,9 @@ export function fullSpec(entry: Entry, agents: readonly WorkAgent[]): string {
   if (entry.spec) {
     const plan = entry.draft_id ? agents.flatMap(agent => agent.entries).find(plan => plan.plan_id === entry.draft_id!.split('.')[0]) : undefined
     const spec = effectiveSpec(entry, agents)
-    return `${entry.request === undefined ? '' : quoteRequest(entry.request) + '\n\n'}${prompt(spec, entry.spec_id ?? 'legacy', false, entry.follows)}\nDescription: ${entry.spec.description}${entry.spec.cwd ? `\nDirectory: ${entry.spec.cwd}` : ''}${entry.follows ? `\nParent: ${entry.follows}` : ''}${plan?.plan?.shared ? `\n\n## Shared (${plan.plan_id})\n${plan.plan.shared}` : ''}`
+    return `${entry.request === undefined ? '' : quoteRequest(entry.request) + '\n\n'}${prompt(spec, entry.spec_id ?? 'legacy', false, entry.follows)}\nDescription: ${entry.spec.description}${
+      entry.spec.cwd ? `\nDirectory: ${entry.spec.cwd}` : ''
+    }${entry.follows ? `\nParent: ${entry.follows}` : ''}${plan?.plan?.shared ? `\n\n## Shared (${plan.plan_id})\n${plan.plan.shared}` : ''}`
   }
   if (entry.question) return questionPrompt(entry.question, entry.question_id!, entry.follows ?? 'new')
   if (entry.plan) return fullPlan(entry)

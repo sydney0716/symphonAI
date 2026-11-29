@@ -21,7 +21,7 @@ import { createQueue } from './queue.js'
 import { createPlanService } from './plans.js'
 import { createReviewCoordinator } from './reviews.js'
 import { roleService, type Config } from './settings.js'
-import { billingHandler, createBilling } from './billing.js'
+import { registerProviderBilling } from './provider-billing.js'
 import { conversationUsage } from './usage.js'
 export { Config } from './settings.js'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
@@ -45,6 +45,31 @@ declare module '@deepseek-ai/cordis' {
   interface Context { symphonaiBoard: BoardService }
   interface Events { 'symphonai/board-changed'(session: string): void }
 }
+
+function json(value: unknown, status = 200) {
+  return Response.json(value, { status, headers: { 'Cache-Control': 'no-store' } })
+}
+
+function boardResource(
+  reject: (request: Request) => number | undefined,
+  denied: string | ((status: number) => string),
+  read: (request: Request, session: Agent['id']) => Promise<Response>,
+  options: { getOnly?: boolean; invalidSession?: () => Response } = {},
+) {
+  return async (request: Request) => {
+    const status = reject(request)
+    if (status !== undefined) return new Response(typeof denied === 'string' ? denied : denied(status), { status })
+    if (options.getOnly && request.method !== 'GET') return new Response(null, { status: 405, headers: { Allow: 'GET' } })
+    const id = options.invalidSession ? new URL(request.url).searchParams.get('session') ?? '' : ''
+    if (options.invalidSession) {
+      try { validateSessionId(id) } catch { return options.invalidSession() }
+    }
+    return read(request, id as Agent['id'])
+  }
+}
+
+const invalidSession = () => new Response('Invalid conversation id.', { status: 400 })
+const unavailableDiff = () => Response.json({ message: 'The saved Git changes are unavailable.' }, { status: 400 })
 
 export function apply(ctx: Context, config: Config): void {
   registerComputerSessions(ctx)
@@ -95,13 +120,7 @@ export function apply(ctx: Context, config: Config): void {
   registerSharedSettings(ctx)
   registerMobile(ctx)
   ctx.inject(['webServer', 'connection', 'credentials', 'settings'], scope => {
-    const billing = createBilling(scope, () => ({
-      apiKeyId: config.billing.get().apiKeyId,
-      overrides: config.prices.get().overrides,
-    }))
-    const reject = (request: import('node:http').IncomingMessage) => scope.connection.requestRejection(request)
-    scope.effect(() => scope.webServer.register({ kind: 'exact', path: '/symphonai/billing', handler: billingHandler(billing, reject) }))
-    scope.effect(() => scope.webServer.register({ kind: 'exact', path: '/symphonai/billing/credential', handler: billingHandler(billing, reject, true) }))
+    registerProviderBilling(scope, () => config.prices.get().overrides)
   })
   ctx.inject(['webServer', 'connection'], scope => {
     if (process.platform === 'linux' && process.env.SYMPHONAI_UBUNTU_SERVER === '1') {
@@ -121,24 +140,19 @@ export function apply(ctx: Context, config: Config): void {
     scope.effect(() => scope.webServer.register({ kind: 'exact', path: '/symphonai/memory', handler: memoryHandler(ctx, request => scope.connection.requestRejection(request)) }))
     scope.effect(() => scope.webServer.register({ kind: 'exact', path: '/symphonai/roadmap', handler: roadmapHandler(ctx, request => scope.connection.requestRejection(request)) }))
     scope.effect(() => scope.webServer.register({ kind: 'exact', path: '/symphonai/decide', handler: decisionHandler(ctx, request => scope.connection.requestRejection(request)) }))
+    const reject = (request: Request) => scope.connection.requestRejection(request)
     scope.effect(() => scope.webServer.register({
       kind: 'exact', path: '/symphonai/models',
-      resource: async request => {
-        const rejection = scope.connection.requestRejection(request)
-        if (rejection !== undefined) return new Response('unauthorized', { status: rejection })
-        try { return Response.json(await roleSettings.catalog(), { headers: { 'Cache-Control': 'no-store' } }) }
+      resource: boardResource(reject, 'unauthorized', async () => {
+        try { return json(await roleSettings.catalog()) }
         catch { return new Response('Models unavailable.', { status: 503 }) }
-      },
+      }),
     }))
     scope.effect(() => scope.webServer.register({
       kind: 'exact', path: '/symphonai/diff',
-      resource: async request => {
-        const rejection = scope.connection.requestRejection(request)
-        if (rejection !== undefined) return new Response('Access refused.', { status: rejection })
-        const params = new URL(request.url).searchParams
+      resource: boardResource(reject, 'Access refused.', async (request, id) => {
+        const item = new URL(request.url).searchParams.get('item') ?? ''
         try {
-          const id = validateSessionId(params.get('session') ?? '') as Agent['id']
-          const item = params.get('item') ?? ''
           const snapshot = await store.read(id)
           const owner = snapshot.agents.find(agent => agent.entries.some(entry => entry.id === item || entry.spec_id === item))
           const entry = owner?.entries.find(entry => entry.id === item || entry.spec_id === item)
@@ -147,39 +161,31 @@ export function apply(ctx: Context, config: Config): void {
             const session = await ctx.sessionQuery.readSession(owner!.id as Agent['id']).catch(() => ctx.sessionQuery.readSession(id))
             directory = session.session.cwd
           }
-          return Response.json(await workDiff(snapshot, item, directory), { headers: { 'Cache-Control': 'no-store' } })
+          return json(await workDiff(snapshot, item, directory))
         } catch {
-          return Response.json({ message: 'The saved Git changes are unavailable.' }, { status: 400 })
+          return unavailableDiff()
         }
-      },
+      }, { invalidSession: unavailableDiff }),
     }))
     scope.effect(() => scope.webServer.register({
       kind: 'exact', path: '/symphonai/usage',
-      resource: async request => {
-        const rejection = scope.connection.requestRejection(request)
-        if (rejection !== undefined) return new Response('Access refused.', { status: rejection })
-        if (request.method !== 'GET') return new Response(null, { status: 405, headers: { Allow: 'GET' } })
-        const id = new URL(request.url).searchParams.get('session') ?? ''
-        try { validateSessionId(id) } catch { return new Response('Invalid conversation id.', { status: 400 }) }
+      resource: boardResource(reject, 'Access refused.', async (_request, id) => {
         try {
-          return Response.json(await conversationUsage(ctx, id as Agent['id'], await store.read(id), config.prices.get().overrides), { headers: { 'Cache-Control': 'no-store' } })
+          return json(await conversationUsage(ctx, id, await store.read(id), config.prices.get().overrides))
         } catch { return new Response('Usage is unavailable.', { status: 503 }) }
-      },
+      }, { getOnly: true, invalidSession }),
     }))
     scope.effect(() => scope.webServer.register({
       kind: 'exact', path: WORK_ROUTE,
-      resource: async request => {
-        const rejection = scope.connection.requestRejection(request)
-        if (rejection !== undefined) return new Response(rejection === 401 ? 'unauthorized' : 'forbidden', { status: rejection })
-        const id = new URL(request.url).searchParams.get('session') ?? ''
-        try { validateSessionId(id) } catch { return new Response('Invalid conversation id.', { status: 400 }) }
+      resource: boardResource(reject, status => status === 401 ? 'unauthorized' : 'forbidden', async (_request, id) => {
         try {
-          const leader=ctx.agents.get(id as Agent['id']);if(leader&&ctx.agentPresets.composedPreset(leader.ctx)==='leader')loops?.recovery.schedule(leader)
-          return Response.json({ ...await store.read(id), pending: pendingFor(id) }, { headers: { 'Cache-Control': 'no-store' } })
+          const leader = ctx.agents.get(id)
+          if (leader && ctx.agentPresets.composedPreset(leader.ctx) === 'leader') loops?.recovery.schedule(leader)
+          return json({ ...await store.read(id), pending: pendingFor(id) })
         } catch {
-          return Response.json({ version: 1, agents: [], error: 'Specs and reports could not be loaded.' }, { status: 503, headers: { 'Cache-Control': 'no-store' } })
+          return json({ version: 1, agents: [], error: 'Specs and reports could not be loaded.' }, 503)
         }
-      },
+      }, { invalidSession }),
     }))
   })
 }

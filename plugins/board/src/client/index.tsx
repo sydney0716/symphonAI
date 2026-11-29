@@ -82,7 +82,13 @@ function AgentsPanel(props: ScopeStandardProps<'session'> & Actions) {
   return <section className="symphonai-agents-panel" aria-label="Agents">
     <h2>Agents<InlineWarning message={snapshot?.error ?? (unavailable ? 'Work history is unavailable.' : undefined)}/></h2>
     {usage && <UsageHeader total={usage.total}/>}
-    <Lanes session={root} conversation={id => id !== root && props.openAgent({parentSessionId: root, childSessionId: id as SessionId, mode: 'continuable'})} snapshot={snapshot} usage={usage} running={new Set([...rows.filter(agent => agent.running).map(agent => String(agent.id)), ...leaderRunning ? [root] : []])}/>
+    <Lanes
+      session={root}
+      conversation={id => id !== root && props.openAgent({ parentSessionId: root, childSessionId: id as SessionId, mode: 'continuable' })}
+      snapshot={snapshot}
+      usage={usage}
+      running={new Set([...rows.filter(agent => agent.running).map(agent => String(agent.id)), ...leaderRunning ? [root] : []])}
+    />
     <h2>Team</h2>
     <ul>{rows.map(agent => {
       const saved = snapshot?.agents.find(value => value.id === agent.id)

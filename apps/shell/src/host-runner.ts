@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { createWriteStream, type WriteStream } from 'node:fs'
-import { lstat, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url'
 import { createInterface } from 'node:readline'
 import { patchCodec, selectModelRows } from './model-settings.js'
 import { loginEnvironment } from './launch-environment.js'
-import { HomeMigrationError, inspectHome, migrationNotice, pendingNotice, prepareHome } from './home-data.js'
+import { prepareHome } from './home-data.js'
 
 const profile = 'symphonai'
 // This overlay plugin starts even when the Preview plugin's services are unavailable.
@@ -58,7 +58,7 @@ export interface HarnessHost {
 
 export interface HostOptions {
   home: string
-  legacy?: string
+  requireHomeMarker?: boolean
   userHome: string
   bin: string
   node: string
@@ -80,7 +80,6 @@ export class HostRunner {
   private stopped = false
   private readonly sensitive = new Set<string>()
   private readonly home: string
-  private readonly legacy?: string
   private readonly bin: string
   private readonly node: string
   private readonly cli: string
@@ -90,9 +89,8 @@ export class HostRunner {
   private login?: NodeJS.ProcessEnv
 
   constructor(private readonly options: HostOptions) {
-    const { home, legacy, bin, node, cli, archive, plugin, anchor } = options
+    const { home, bin, node, cli, archive, plugin, anchor } = options
     this.home = home
-    this.legacy = legacy
     this.bin = bin
     this.node = node
     this.cli = cli
@@ -136,45 +134,7 @@ export class HostRunner {
     return running
   }
 
-  private async copyModelSettings(home: string, from: string, report = true): Promise<number> {
-    const profiles = join(home, 'profiles')
-    const target = join(profiles, profile, 'cordis.patch.yml')
-    const marker = join(profiles, profile, '.desktop-model-settings-imported')
-    if (await stat(marker).catch(missing)) return 0
-    const read = (path: string) => readFile(path, 'utf8').catch(missing)
-    const sourceProfiles = join(from, 'profiles')
-    const sourceProfile = join(sourceProfiles, 'desktop')
-    const desktop = join(sourceProfile, 'cordis.patch.yml')
-    for (const directory of [sourceProfiles, sourceProfile]) {
-      const info = await lstat(directory).catch(missing)
-      if (!info) return 0
-      if (!info.isDirectory()) throw new Error('Cannot read the Desktop profile patch for model settings import.')
-    }
-    const info = await lstat(desktop).catch(missing)
-    if (!info) return 0
-    if (!info.isFile()) throw new Error('Cannot read the Desktop profile patch for model settings import.')
-    const codec = patchCodec(this.anchor)
-    const parse = (text: string | void, name: string) => {
-      try { return text === undefined ? [] : codec.parse(text) }
-      catch { throw new Error(`Cannot read the ${name} profile patch for model settings import.`) }
-    }
-    const current = parse(await read(target), profile)
-    if (current.some(row => row.id === 'llm-pi-ai' || row.insert?.some(entry => entry.id === 'llm-pi-ai'))) return 0
-
-    const { copied, ids } = selectModelRows(parse(await read(desktop), 'Desktop'))
-    if (!copied.length) return 0
-
-    const temporary = target + '.' + randomUUID()
-    try {
-      await writeFile(temporary, codec.dump([...copied, ...current]), { flag: 'wx', mode: 0o600 })
-      await rename(temporary, target)
-      await writeFile(marker, '', { mode: 0o600 })
-      if (report) this.write(`Imported Desktop model settings: ${[...ids].join(', ')}`)
-      return copied.reduce((count, row) => count + (row.insert?.length ?? 1), 0)
-    } finally { await rm(temporary, { force: true }) }
-  }
-
-  async start(showMigrationNotice?: (message: string) => Promise<unknown>): Promise<HarnessHost> {
+  async start(): Promise<HarnessHost> {
     this.sensitive.clear()
     const logs = join(this.options.userHome, 'Library', 'Logs', 'SymphonAI')
     if (this.stopped) throw new Error('Shell is closing.')
@@ -184,7 +144,7 @@ export class HostRunner {
       log.on('error', () => { if (this.log === log) this.log = undefined })
       this.log = log
     }
-    await inspectHome(this.home, this.legacy, line => this.write(line))
+    await prepareHome(this.home, this.options.requireHomeMarker, line => this.write(line))
     let version = ''
     if (this.options.loginEnvironment) this.login ??= await loginEnvironment(this.node, () => this.write('Login shell environment unavailable. Using the launch environment and standard local paths.'))
     const check = this.launch(this.node, ['--version'], line => { version = line.trim() }, this.options.userHome)
@@ -197,22 +157,6 @@ export class HostRunner {
       if (await this.launch(this.cli, args, undefined, home).closed !== 0) throw new Error('Harness profile setup failed.')
     }
     const initialize = (home: string) => runAt(home, '--profile', profile, '--from-default-profile', 'web', '--dump-config')
-    await prepareHome(this.home, this.legacy, async (stage, legacy) => {
-      await initialize(stage)
-      try { return await this.copyModelSettings(stage, legacy, false) }
-      catch (error) {
-        if (error instanceof Error && /^(?:Cannot read|Desktop model settings import stopped)/.test(error.message)) {
-          throw new HomeMigrationError(error.message, { cause: error })
-        }
-        throw error
-      }
-    }, line => this.write(line))
-    const notice = join(this.home, pendingNotice)
-    if (showMigrationNotice && await stat(notice).catch(missing)) {
-      await showMigrationNotice(migrationNotice)
-      if (this.stopped) throw new Error('Shell is closing.')
-      await rm(notice, { force: true })
-    }
     const run = (...args: string[]) => runAt(this.home, ...args)
     const manifest = join(this.home, 'profiles', profile, 'package.json')
     const loadManifest = async () => JSON.parse(await readFile(manifest, 'utf8')) as { dependencies?: Record<string, unknown> }
@@ -224,19 +168,12 @@ export class HostRunner {
       await initialize(this.home)
       settings = await loadManifest()
     }
-    try { await this.copyModelSettings(this.home, this.home) }
-    catch (error) {
-      const message = error instanceof Error && /^(?:Cannot read|Desktop model settings import stopped)/.test(error.message)
-        ? error.message : 'Desktop model settings import failed.'
-      this.write(message)
-      throw new Error(message)
-    }
     if (this.options.port !== undefined) {
       const incoming = join(this.home, 'symphonai', '.incoming-model-rows.json')
       const raw = await readFile(incoming, 'utf8').catch(missing)
       if (raw !== undefined) {
         const codec = patchCodec(this.anchor)
-        const { copied } = selectModelRows(codec.parse(raw))
+        const copied = selectModelRows(codec.parse(raw))
         const target = join(this.home, 'profiles', profile, 'cordis.patch.yml')
         const present = await readFile(target, 'utf8').catch(missing)
         const rows = present === undefined ? [] : codec.parse(present)

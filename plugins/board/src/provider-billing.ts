@@ -7,8 +7,8 @@ import { credentialKey, credentialRef } from '@deepseek-ai/dsh-credentials'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import { z } from 'zod'
 import { matchesKeyHint, ProviderHttpError, readBalance, readCosts, readKeyHints, readKeySpend } from './provider-api.js'
-import { billingRef, providerFor, providerIds, providers, type Provider, type ProviderEstimates, type ProviderRow } from './providers.js'
-import { addUsage, emptyUsage, loadPrices, modelSteps, promptTokens, registerPriceFeed, routeFor, stepUsage, type PriceOverride } from './usage.js'
+import { billingRef, providerFor, providerIds, providers, type Provider, type ProviderRow } from './providers.js'
+import { registerPriceFeed, type PriceOverride } from './usage.js'
 
 const minute = 60000
 const hour = 60 * minute
@@ -27,32 +27,9 @@ const firstOfMonth = (now: number) => {
   const date = new Date(now)
   return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1)
 }
-const unknownEstimates = () => Object.fromEntries(providerIds.map(id => [id, null])) as Record<Provider, null>
 const emptyLedger = (): Ledger => ({ entries: [], drops: [] })
 const anchor = (data: Ledger) => data.entries.findLast(item => item.kind === 'set') ?? data.entries[0]
 const isBalanceProvider = (id: Provider): id is 'deepseek' | 'moonshot' => id === 'deepseek' || id === 'moonshot'
-
-export async function estimateProviders(ctx: Context, overrides: readonly PriceOverride[], month: number) {
-  const readPrice = await loadPrices(ctx, [], overrides)
-  const totals = new Map(providerIds.map(id => [id, emptyUsage()]))
-  const sessions = await ctx.sessionQuery.listSessions()
-  const ids = [...new Set(sessions.map(session => session.header.id))]
-  const now = Date.now()
-  let partial = false
-  for (let index = 0; index < ids.length; index += 8) {
-    await Promise.all(ids.slice(index, index + 8).map(async id => {
-      const log = await ctx.sessionQuery.readSession(id).catch(() => { partial = true; return undefined })
-      if (!log) return
-      for (const event of modelSteps(log)) {
-        if (event.time < month || event.time > now) continue
-        const route = routeFor(event)
-        const provider = providerFor(route.provider)
-        if (provider) addUsage(totals.get(provider)!, stepUsage(event, readPrice(route, promptTokens(event))))
-      }
-    }))
-  }
-  return { amounts: Object.fromEntries([...totals].map(([id, total]) => [id, total.estimated])) as Record<Provider, number | null>, partial }
-}
 
 const xaiPrepaidResponse = z.object({
   total: z.object({ val: z.string().regex(/^-?\d+$/).max(16) }).nullish(),
@@ -91,7 +68,7 @@ function inferenceReferences(ctx: Context) {
   }))
 }
 
-export function createProviderBilling(ctx: Context, overrides: () => readonly PriceOverride[], fetcher: typeof fetch = fetch,
+export function createProviderBilling(ctx: Context, fetcher: typeof fetch = fetch,
   file = dshHomePath('symphonai', 'billing', 'providers.json')) {
   const initial = readFile(file, 'utf8').then(data => disk.parse(JSON.parse(data))).catch(() => ({} as z.infer<typeof disk>))
   let state: z.infer<typeof disk> = {}
@@ -120,7 +97,6 @@ export function createProviderBilling(ctx: Context, overrides: () => readonly Pr
     state = parsed.data
     ledgerModified = info.mtimeMs
   }
-  let estimate: { at: number; month: number; prices: string; result: ReturnType<typeof estimateProviders> } | undefined
   const transaction = (id: Provider, update: (current: Ledger) => Ledger) => {
     const work = queue.then(async () => {
       const next = { ...state, [id]: update(state[id] ?? emptyLedger()) }
@@ -265,16 +241,6 @@ export function createProviderBilling(ctx: Context, overrides: () => readonly Pr
     return task
   }
 
-  const monthlyEstimate = async (now = Date.now()): Promise<ProviderEstimates> => {
-    const month = firstOfMonth(now)
-    const priceOverrides = overrides()
-    const prices = JSON.stringify(priceOverrides)
-    if (!estimate || estimate.month !== month || estimate.prices !== prices || now - estimate.at > minute) {
-      estimate = { at: now, month, prices, result: estimateProviders(ctx, priceOverrides, month).catch(() => ({ amounts: unknownEstimates(), partial: true })) }
-    }
-    return { month, ...await estimate.result }
-  }
-
   const rows = async (force?: Provider) => {
     if (managedByHub) return []
     const now = Date.now(), month = firstOfMonth(now)
@@ -369,7 +335,7 @@ export function createProviderBilling(ctx: Context, overrides: () => readonly Pr
     lastAttempt.delete(id)
   }
   return {
-    rows, operate, monthlyEstimate, setManaged: (value: boolean) => { managedByHub = value },
+    rows, operate, setManaged: (value: boolean) => { managedByHub = value },
     background: () => {
       if (managedByHub) return Promise.resolve([])
       const now = Date.now()
@@ -407,7 +373,7 @@ async function readAction(request: IncomingMessage) {
 }
 
 export function registerProviderBilling(ctx: Context, overrides: () => readonly PriceOverride[]) {
-  const billing = createProviderBilling(ctx, overrides)
+  const billing = createProviderBilling(ctx)
   const credentialEpoch = randomUUID()
   let credentialRevision = 0
   ctx.on('credentials/reference-updated', () => { credentialRevision++ })
@@ -496,15 +462,6 @@ export function registerProviderBilling(ctx: Context, overrides: () => readonly 
         ...[...inferenceReferences(ctx).values()].flat()])]
       const revision = new URL(request.url ?? '/', 'http://localhost').searchParams.has('revision')
       return Response.json(revision ? { names, revision: credentialEpoch + ':' + credentialRevision } : names, { headers: { 'Cache-Control': 'no-store' } })
-    },
-  }))
-  ctx.effect(() => ctx.webServer.register({
-    kind: 'exact', path: '/symphonai/provider-estimates',
-    async resource(request) {
-      const rejection = ctx.connection.requestRejection(request)
-      if (rejection !== undefined) return new Response(null, { status: rejection })
-      if (request.method !== 'GET') return new Response(null, { status: 405, headers: { Allow: 'GET' } })
-      return Response.json(await billing.monthlyEstimate(), { headers: { 'Cache-Control': 'no-store' } })
     },
   }))
   ctx.effect(() => ctx.webServer.register({
