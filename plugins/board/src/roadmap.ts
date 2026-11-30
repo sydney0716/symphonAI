@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
@@ -8,6 +8,7 @@ import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { z } from 'zod'
 import { validateSessionId } from './store.js'
+import { readSavedWork, roadmapWork, workspaceLeaders, type RoadmapWork } from './read-work.js'
 import type { BoardSnapshot } from './work.js'
 import type {} from './index.js'
 
@@ -23,9 +24,14 @@ const metadata = {
   done: z.object({ time: z.number(), note: note.optional() }).optional(),
   blocked: z.object({ reason }).optional(),
 }
-const runSchema = z.object({ session: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/u), started_at: z.number(), abandoned: z.boolean().optional() })
+const runSchema = z.object({
+  session: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/u),
+  started_at: z.number(),
+  abandoned: z.boolean().optional(),
+  plan_entry: z.uuid().optional(),
+})
 const phaseSchema = z.object({
-  key: id, title, gives: z.string().max(500), check: z.string().max(500), ...metadata,
+  key: id, title, gives: z.string().max(20000), check: z.string().max(20000), ...metadata,
   runs: z.array(runSchema).optional(),
 })
 const common = { project: z.string(), next: id }
@@ -56,13 +62,14 @@ type Phase = z.infer<typeof phaseSchema>
 type State = 'Planned' | 'Blocked' | 'Done' | 'Planning' | 'Needs you' | 'Running'
 type Progress = { state: State; note?: string; loop?: { id: string; branch: string } }
 export type RoadmapView = { project: string; phases: (Phase & Progress & { position: number })[] }
+export type RoadmapWorkView = RoadmapView & { work: Record<number, RoadmapWork[]>; other: RoadmapWork[]; skipped: number }
 
 function currentWork(phase: Phase, snapshot?: BoardSnapshot) {
   const run = phase.runs?.at(-1)
   if (run?.abandoned) return {}
   const entries = snapshot?.agents.flatMap(agent => agent.entries) ?? []
   const plans = entries.filter(entry => entry.plan && entry.phase?.key === phase.key &&
-    (!run || entry.created_at === undefined || entry.created_at >= run.started_at))
+    (run?.plan_entry ? entry.id === run.plan_entry : !run || entry.created_at === undefined || entry.created_at >= run.started_at))
   const plan = plans.at(-1)?.plan
   const loop = snapshot?.loops?.findLast(loop => loop.phase?.key === phase.key &&
     (plans.some(entry => entry.plan_id === loop.plan_id) ||
@@ -131,7 +138,8 @@ export async function phaseFinishNotice(_ctx: Context, _session: string, branch:
   const next = data.phases[index + 1]
   const ending = next ? `The next phase is Phase ${index + 2} (${next.title}). Do not start it until the person says so.` : 'This was the last phase on the roadmap.'
   const checkText = phase.check ? `, and to run its check: ${phase.check}` : ''
-  return ` This was Phase ${index + 1} (${phase.title}). Tell the person it is finished on ${branch}, to merge it${checkText}. ${ending}`
+  const origin = phase.runs?.some(run => run.plan_entry) ? ' This phase was added from the approved plan.' : ''
+  return ` This was Phase ${index + 1} (${phase.title}).${origin} Tell the person it is finished on ${branch}, to merge it${checkText}. ${ending}`
 }
 
 async function projectFor(ctx: Context, session: string) {
@@ -200,9 +208,43 @@ function edit(data: Roadmap, action: Exclude<Action, {action:'start'}>, now: num
   if (typeof action.blocked === 'string') phase.blocked = { reason: action.blocked }
 }
 
+async function saveRoadmap(file: string, data: Roadmap) {
+  const valid = roadmapSchema.parse(data)
+  await mkdir(dirname(file), { recursive: true, mode: 0o700 })
+  const temporary = file + '.' + randomUUID()
+  try {
+    await writeFile(temporary, JSON.stringify(valid) + '\n', { flag: 'wx', mode: 0o600, flush: true })
+    await rename(temporary, file)
+  } finally {
+    await rm(temporary, { force: true })
+  }
+}
+
+export async function phaseFromPlan(ctx: Context, session: string, entryId: string, plan: {
+  summary: string; outcome: string; verification: string
+}) {
+  const project = await projectFor(ctx, session)
+  const file = roadmapFile(project.id)
+  return serial(file, async () => {
+    const data = await load(file, project.path)
+    let phase = data.phases.find(phase => phase.runs?.some(run => run.session === session && run.plan_entry === entryId))
+    if (!phase) {
+      const now = Date.now()
+      edit(data, {
+        action: 'add', title: plan.summary.replace(/\s+/gu, ' ').slice(0, 80).trimEnd(),
+        gives: plan.outcome, check: plan.verification,
+      }, now)
+      phase = data.phases.at(-1)!
+      phase.runs = [{ session, started_at: now, plan_entry: entryId }]
+      await saveRoadmap(file, data)
+    }
+    return { project: project.id, key: phase.key, title: phase.title, gives: phase.gives }
+  })
+}
+
 type PlanMode = { set(agent: Agent, active: boolean): unknown }
 
-export async function roadmap(ctx: Context, session: string, action: Action, leader?: Agent): Promise<RoadmapView> {
+export async function roadmap(ctx: Context, session: string, action: Action, leader?: Agent, read?: (id: string) => Promise<BoardSnapshot | undefined>): Promise<RoadmapView> {
   const project = await projectFor(ctx,session)
   const directory = dshHomePath('symphonai','roadmaps')
   const file = join(directory,project.id + '.json')
@@ -212,7 +254,7 @@ export async function roadmap(ctx: Context, session: string, action: Action, lea
     const store = ctx.symphonaiBoard.store
     const snapshotFor = async (phase: Phase) => {
       const last = phase.runs?.at(-1)
-      return last && !last.abandoned ? store.read(last.session) : undefined
+      return last && !last.abandoned ? (read ? read(last.session) : store.read(last.session)) : undefined
     }
     const progressFor = async (phase: Phase) => phaseProgress(phase, await snapshotFor(phase))
     if (action.action === 'remove') {
@@ -267,20 +309,49 @@ export async function roadmap(ctx: Context, session: string, action: Action, lea
       }
       return { ...phase, ...progress, position: index + 1 }
     }))
-    if (dirty) {
-      const valid = roadmapSchema.parse(data)
-      await mkdir(directory,{recursive:true,mode:0o700})
-      const temporary = file + '.' + randomUUID()
-      try {
-        await writeFile(temporary,JSON.stringify(valid) + '\n',{flag:'wx',mode:0o600,flush:true})
-        await rename(temporary,file)
-      } finally {
-        await rm(temporary,{force:true})
-      }
-    }
+    if (dirty) await saveRoadmap(file, data)
     if (mode && leader) mode.set(leader,true)
     return {project:project.path,phases}
   })
+}
+
+async function roadmapWithWork(ctx: Context, session: Agent['id']): Promise<RoadmapWorkView> {
+  const snapshots = new Map<string, Promise<BoardSnapshot | undefined>>()
+  const skipped = new Set<string>()
+  const read = (id: string) => {
+    let snapshot = snapshots.get(id)
+    if (!snapshot) {
+      snapshot = readSavedWork(ctx, id).then(value => {
+        if (!value) skipped.add(id)
+        return value
+      })
+      snapshots.set(id, snapshot)
+    }
+    return snapshot
+  }
+  const [view, leaders] = await Promise.all([
+    roadmap(ctx, session, { action: 'list' }, undefined, read),
+    workspaceLeaders(ctx, session),
+  ])
+  const members = new Set<string>(leaders)
+  const runs = new Map(view.phases.map(phase => [phase.key, new Map((phase.runs ?? []).map(run => [run.session, run.started_at]))]))
+  const project = projectId(view.project)
+  const sessions = new Set([...members, ...view.phases.flatMap(phase => phase.runs?.map(run => run.session) ?? [])])
+  const work: RoadmapWorkView['work'] = {}
+  const other: RoadmapWork[] = []
+  for (const [id, snapshot] of await Promise.all([...sessions].map(async id => [id, await read(id)] as const))) {
+    if (!snapshot) continue
+    for (const { row, phases } of roadmapWork(ctx, id, snapshot)) {
+      if (!phases.length && row.kind === 'spec' && members.has(id)) other.push(row)
+      for (const key of new Set(phases.filter(link => link.project === project).map(link => link.key))) {
+        const started = runs.get(key)?.get(id)
+        if (started !== undefined) (work[key] ??= []).push({ ...row, date: row.date ?? started })
+      }
+    }
+  }
+  for (const rows of Object.values(work)) rows.sort((a, b) => (a.date ?? 0) - (b.date ?? 0))
+  other.sort((a, b) => (b.date ?? 0) - (a.date ?? 0))
+  return { ...view, work, other, skipped: skipped.size }
 }
 
 const messageOf = (error: unknown) => error instanceof z.ZodError ? 'Invalid roadmap fields.' : error instanceof Error ? error.message : 'The roadmap could not be loaded.'
@@ -300,7 +371,7 @@ export function roadmapHandler(ctx: Context, reject: (request: IncomingMessage) 
       }
       const session = new URL(request.url ?? '/', 'http://localhost').searchParams.get('session')
       if (!session) return fail(400,'A conversation is required.')
-      return send(200,await roadmap(ctx,session,{action:'list'}))
+      return send(200,await roadmapWithWork(ctx,validateSessionId(session) as Agent['id']))
     } catch (error) {
       return fail(400,messageOf(error))
     }

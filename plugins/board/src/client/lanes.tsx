@@ -1,26 +1,22 @@
-import { InlineWarning } from './inline-warning.js'
 import { costLabel } from './usage.js'
 import type { UsageResponse } from '../usage.js'
-import { useRoadmap } from './roadmap.js'
 import type { RoadmapView } from '../roadmap.js'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import type { BoardSnapshot, WorkResponse, Entry, Loop, QueueItem } from '../work.js'
-import { agentName, cardWarning } from './presentation.js'
+import { agentName } from './presentation.js'
 import { DecisionButtons } from './decision-buttons.js'
 import { CardDetail } from './detail.js'
 
-const lanes = ['Needs you', 'Running', 'Queued', 'Done'] as const
 export type Card = {
   id: string
   title: string
   state: string
   status: string
-  lane: typeof lanes[number]
+  lane: 'Needs you' | 'Running' | 'Queued' | 'Done'
   owner?: string
   entry?: Entry
   loop?: Loop
   queue?: QueueItem
-  date?: number
 }
 
 export const entryId = (entry: Entry) => entry.spec_id ?? entry.question_id ?? entry.review_id ?? entry.plan_id ?? entry.id
@@ -67,7 +63,7 @@ export function cardsFor(snapshot: BoardSnapshot | undefined, running: Set<strin
       else if (entry.findings) status = entry.findings.length ? `${entry.findings.length} ${entry.findings.length === 1 ? 'finding' : 'findings'}, ${entry.findings.filter(item => item.severity === 'must_fix').length} must-fix` : 'No findings'
       else if (!active) status = 'No result'
       cards.push({
-        id: entryId(entry), title: entryTitle(entry), entry, owner: agent.id, date: entry.created_at,
+        id: entryId(entry), title: entryTitle(entry), entry, owner: agent.id,
         lane: pending ? 'Needs you' : active ? 'Running' : 'Done',
         state: status,
         status: [status, agent.role === 'leader' ? 'Leader' : agentName(agent, index), agent.role === 'leader' ? agent.model?.name : undefined, entry.loop_id, phaseLabel(roadmap, entry.phase), usage?.items[entryId(entry)] && costLabel(usage.items[entryId(entry)])].filter(Boolean).join(' · '),
@@ -94,7 +90,7 @@ export function cardsFor(snapshot: BoardSnapshot | undefined, running: Set<strin
       cancelled: 'Cancelled',
     }
     const total = usage?.loops[loop.id]
-    cards.push({ id: loop.id, title: plan?.plan?.summary ?? loop.branch, loop, date: loop.merged?.time ?? plan?.created_at,
+    cards.push({ id: loop.id, title: plan?.plan?.summary ?? loop.branch, loop,
       state: states[loop.state],
       status: `${loop.branch} · ${done.size} of ${plan?.plan?.drafts.length ?? specs.length} specs done · ${states[loop.state]}${phaseLabel(roadmap, loop.phase) ? ' · ' + phaseLabel(roadmap, loop.phase) : ''}${total ? ' · ' + costLabel(total) : ''}`,
       lane: needs ? 'Needs you' : ['running', 'checking', 'paused'].includes(loop.state) ? 'Running' : 'Done' })
@@ -111,20 +107,16 @@ export function cardsFor(snapshot: BoardSnapshot | undefined, running: Set<strin
   return cards
 }
 
-export function Lanes({ snapshot, running, session, conversation, usage }: {
+export function useWorkDetails({ snapshot, running, session, conversation, usage, view, panel }: {
   snapshot?: WorkResponse; usage?: UsageResponse; running: Set<string>; session: string; conversation?(id: string): void
+  view?: RoadmapView; panel: RefObject<HTMLElement | null>
 }) {
-  const [all, setAll] = useState(false)
   const [stack, setStack] = useState<{ id: string; scroll: number }[]>([])
-  const container = useRef<HTMLDivElement>(null)
   const restore = useRef(0)
-  const linked = snapshot?.loops?.some(loop => loop.phase) || snapshot?.agents.some(agent => agent.entries.some(entry => entry.phase))
-  const { view } = useRoadmap(session, Boolean(linked))
   const cards = cardsFor(snapshot, running, view, usage)
   const selected = cards.find(card => card.id === stack.at(-1)?.id)
-  const panel = () => container.current?.closest('.symphonai-agents-panel')
   const open = (id: string) => {
-    const scroll = panel()?.scrollTop ?? 0
+    const scroll = panel.current?.scrollTop ?? 0
     restore.current = 0
     setStack(previous => [...previous, { id, scroll }])
   }
@@ -135,45 +127,24 @@ export function Lanes({ snapshot, running, session, conversation, usage }: {
   useEffect(() => {
     const fromHash = () => {
       const hash = window.location.hash
-      if (hash.startsWith('#symphonai-')) open(hash.slice('#symphonai-'.length))
+      if (hash.startsWith('#symphonai-')) {
+        history.replaceState(history.state, '', location.pathname + location.search)
+        open(hash.slice('#symphonai-'.length))
+      }
     }
     fromHash()
     window.addEventListener('hashchange', fromHash)
     return () => window.removeEventListener('hashchange', fromHash)
   }, [session])
   useLayoutEffect(() => {
-    const element = panel()
+    const element = panel.current
     if (element) element.scrollTop = restore.current
   }, [stack])
-  const actions = (card: Card) => <DecisionButtons key={card.id} card={card} session={session} pending={snapshot?.pending?.find(item => item.item === card.id)} stopped={snapshot?.stop?.active}/>
-  if (selected) {
-    const phase = selected.loop?.phase ?? selected.entry?.phase
-    return <div ref={container}>
-      <CardDetail card={selected} loopUsage={selected.loop && usage?.loops[selected.id]} cards={cards} session={session} open={open} back={back} conversation={conversation} actions={<>
-        {phase && <p>From {phaseLabel(view, phase)}{view?.phases.some(item => item.key === phase.key) && phase.title && ': ' + phase.title}</p>}
-        {actions(selected)}
-      </>}/>
-    </div>
-  }
-  if (!cards.length) return <p>No work yet.</p>
-  return <div ref={container}>{lanes.map(lane => {
-    const items = cards.filter(card => card.lane === lane)
-    if (!items.length) return null
-    if (lane === 'Done') items.sort((a,b) => (b.date ?? -1) - (a.date ?? -1))
-    return <section key={lane}>
-      <h2>{lane}</h2>
-      {(lane === 'Done' && !all ? items.slice(0,10) : items).map(card =>
-        <div key={card.id} id={`symphonai-${card.id}`}>
-          <button className="symphonai-agents-row" onClick={() => open(card.id)}>
-            <span className="symphonai-agents-label">
-              <span className="symphonai-agents-title" title={card.id + ' · ' + card.title}>{card.id} · {card.title}</span>
-              <InlineWarning message={cardWarning(card)}/>
-            </span>
-            <span className="symphonai-agents-status" title={[card.status, card.queue && card.queue.state !== 'blocked' && card.queue.reason].filter(Boolean).join(' · ')}>{card.state}</span>
-          </button>
-          {actions(card)}
-        </div>)}
-      {lane === 'Done' && !all && items.length > 10 && <button onClick={() => setAll(true)}>Show all {items.length}</button>}
-    </section>
-  })}</div>
+  const phase = selected?.loop?.phase ?? selected?.entry?.phase
+  const detail = selected && <CardDetail card={selected} loopUsage={selected.loop && usage?.loops[selected.id]}
+    cards={cards} session={session} open={open} back={back} conversation={conversation} actions={<>
+      {phase && <p>From {phaseLabel(view, phase)}{view?.phases.some(item => item.key === phase.key) && phase.title && ' · ' + phase.title}</p>}
+      <DecisionButtons key={selected.id} card={selected} session={session} pending={snapshot?.pending?.find(item => item.item === selected.id)} stopped={snapshot?.stop?.active}/>
+    </>}/>
+  return { open, detail }
 }

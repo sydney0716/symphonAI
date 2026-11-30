@@ -1,10 +1,16 @@
 import { InlineWarning } from './inline-warning.js'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import type { RoadmapView } from '../roadmap.js'
+import type { RoadmapWorkView } from '../roadmap.js'
+import type { RoadmapWork } from '../read-work.js'
+import type { UsageResponse } from '../usage.js'
+import type { WorkResponse } from '../work.js'
+import { useWorkDetails } from './lanes.js'
+import { TeamIcon } from './team.js'
 
-export function useRoadmap(sessionId: string, enabled = true) {
-  const [view, setView] = useState<RoadmapView>()
+function useRoadmap(sessionId: string) {
+  const [view, setView] = useState<RoadmapWorkView>()
   const [error, setError] = useState('')
   useEffect(() => {
     const controller = new AbortController()
@@ -16,24 +22,46 @@ export function useRoadmap(sessionId: string, enabled = true) {
         const response = await fetch(url, { cache: 'no-store', signal: controller.signal })
         const data = await response.json()
         if (!response.ok) throw new Error(data.message ?? 'The roadmap could not be loaded.')
-        setView(data)
-        setError('')
+        if (!controller.signal.aborted) {
+          setView(data)
+          setError('')
+        }
       } catch (cause) {
         if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : String(cause))
       } finally {
         if (!controller.signal.aborted) timer = setTimeout(() => void refresh(), 2500)
       }
     }
-    if (enabled) void refresh()
+    void refresh()
     return () => { controller.abort(); clearTimeout(timer) }
-  }, [sessionId, enabled])
+  }, [sessionId])
   return { view, error }
 }
 
-export function RoadmapTab({ sessionId, open }: { sessionId: SessionId; open(id: SessionId): void }) {
+const stateLabel = { waiting: 'Waiting for you', running: 'Running', completed: 'Finished', failed: 'Failed', idle: 'Queued' }
+
+export function RoadmapTab({ sessionId, open, snapshot, running, usage, conversation }: {
+  sessionId: SessionId; open(id: SessionId): void; snapshot?: WorkResponse; running: Set<string>; usage?: UsageResponse
+  conversation(id: string): void
+}) {
   const { view, error } = useRoadmap(sessionId)
-  return <section className="symphonai-agents-panel" aria-label="Roadmap">
+  const panel = useRef<HTMLElement>(null)
+  const details = useWorkDetails({ session: sessionId, snapshot, running, usage, view, panel, conversation })
+  const work = (row: RoadmapWork) => {
+    const state = stateLabel[row.state]
+    return <Tooltip key={row.session + '/' + row.id} label={row.title + ' · ' + state}>
+      <button type="button" className="symphonai-roadmap-row" data-kind={row.kind} aria-label={row.title + ' · ' + state}
+        onClick={() => row.session === sessionId ? details.open(row.id) : open(row.session as SessionId)}>
+        <TeamIcon role={row.kind === 'plan' ? 'leader' : row.kind === 'review' ? 'reviewer' : 'implementer'} state={row.state} result/>
+        <span className="symphonai-roadmap-title">{row.title}</span>
+        {row.state === 'waiting' && <span className="symphonai-team-status" data-state="waiting">{state}</span>}
+      </button>
+    </Tooltip>
+  }
+  return <section className="symphonai-agents-panel" aria-label="Roadmap" ref={panel}>
     <h2>{view?.project.split(/[\\/]/u).filter(Boolean).at(-1) ?? 'Roadmap'}<InlineWarning message={error}/></h2>
+    {!!view?.skipped && <p role="status">Work could not be loaded from {view.skipped} {view.skipped === 1 ? 'conversation' : 'conversations'}.</p>}
+    {details.detail ?? <>
     {view?.phases.length === 0 && <p>No roadmap yet. Ask Leader to plan the phases with you.</p>}
     {view?.phases.map(phase => {
       const run = phase.runs?.at(-1)
@@ -42,8 +70,15 @@ export function RoadmapTab({ sessionId, open }: { sessionId: SessionId; open(id:
         <p>Gives: {phase.gives}</p>
         <p>Check: {phase.check}</p>
         {phase.note && <p>{phase.note}</p>}
+        {phase.loop && run?.session === sessionId && <button type="button" onClick={() => details.open(phase.loop!.id)}>Open loop</button>}
         {run && run.session !== sessionId && <button onClick={() => open(run.session as SessionId)}>Open conversation</button>}
+        {!!view.work[phase.key]?.length && <div className="symphonai-roadmap-work">{view.work[phase.key].map(work)}</div>}
       </article>
     })}
+    {!!view?.other.length && <section className="symphonai-roadmap-work" aria-label="Other work">
+      <h2>Other work</h2>
+      {view.other.map(work)}
+    </section>}
+    </>}
   </section>
 }

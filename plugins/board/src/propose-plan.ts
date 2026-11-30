@@ -1,4 +1,4 @@
-import { planningPhase } from './roadmap.js'
+import { phaseFromPlan, planningPhase } from './roadmap.js'
 import { askWithPanel } from './decide.js'
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
@@ -56,15 +56,26 @@ export function registerProposals(ctx: Context): void {
         validateSizes(args)
         const plan = planInputSchema.parse(args), store = ctx.symphonaiBoard.store
         const phase = await planningPhase(ctx, leader.id)
+        let approvedPhase = phase
         const entry = await store.mutate(leader.id, agents => {
           const entry: Entry = { phase, id: randomUUID(), plan_id: nextPlanId(agents), planning: { goal: plan.summary }, batch_id: batchFor(leader), plan }
           const owner = agents.find(agent => agent.id === leader.id)
           return { agents: owner ? agents.map(agent => agent.id === leader.id ? { ...agent, entries: [...agent.entries, entry] } : agent) : [...agents, { id: leader.id, role: 'leader' as const, label: 'Leader', entries: [entry] }], result: entry }
         })
         const execution = await ctx.symphonaiBoard.loops.preview(leader, entry), id = randomUUID()
-        const save = (decision: NonNullable<NonNullable<Entry['plan']>['decision']>) => store.mutate(leader.id, agents => ({
-          agents: agents.map(agent => ({ ...agent, entries: agent.entries.map(value => value.id === entry.id ? { ...value, plan: { ...value.plan!, decision } } : value) })), result: decision,
-        }))
+        const save = (decision: NonNullable<NonNullable<Entry['plan']>['decision']>) => store.transact(leader.id, current => {
+          const link = decision.state === 'approved' ? approvedPhase : phase
+          return {
+            data: {
+              ...current,
+              phase: decision.state === 'approved' && !phase ? link : current.phase,
+              agents: current.agents.map(agent => ({
+                ...agent, entries: agent.entries.map(value => value.id === entry.id ? { ...value, phase: link, plan: { ...value.plan!, decision } } : value),
+              })),
+            },
+            result: decision,
+          }
+        })
         const revise = async (note?: string, selected: string[] = []) => {
           await save({ state: 'revise', question_id: id, selected, ...(note ? { note } : {}) })
           return { planId: entry.plan_id!, state: 'keep planning', ...(note ? { note } : {}), next: note
@@ -82,6 +93,7 @@ export function registerProposals(ctx: Context): void {
           if (note) return revise(note, answer.selected)
           if (answer.custom !== undefined || answer.selected.length === 0 || (answer.selected.length === 1 && answer.selected[0] === 'Keep planning')) return revise(undefined, answer.selected)
           if (answer.selected.length !== 1 || answer.selected[0] !== 'Start the work') throw new Error('No explicit approval was received; the plan remains unapproved.')
+          approvedPhase ??= await phaseFromPlan(ctx, leader.id, entry.id, plan)
           await save({ state: 'approved', question_id: id, selected: ['Start the work'] })
         } catch (error) {
           // rc.5 closes generic cards with ASK_CANCELLED; a stop must not become a revision.
@@ -89,7 +101,7 @@ export function registerProposals(ctx: Context): void {
           return revise()
         }
         mode.set(leader, false)
-        const started = await ctx.symphonaiBoard.loops.start(leader, { ...entry, plan: { ...plan, decision: { state: 'approved', question_id: id, selected: ['Start the work'] } } })
+        const started = await ctx.symphonaiBoard.loops.start(leader, { ...entry, phase: approvedPhase, plan: { ...plan, decision: { state: 'approved', question_id: id, selected: ['Start the work'] } } })
         return { planId: entry.plan_id!, state: 'approved', execution: started, next: execution.info ? 'Approved. The loop runs the drafts; do not send them with the agent tool.' : `Approved. There is no git commit, so no loop runs: send each draft now with the agent tool (draft: ${entry.plan_id}.<n>, follows: new), starting drafts only after the drafts they depend on have finished.` }
       }
       let pending = active.get(key)

@@ -95,7 +95,7 @@ export function DirectoryPicker({ list, create, close }: {
 
 type TreeProps = PropsRuntime<'sidebar.workspaces'> & { bridge: ComputersBridge }
 
-function ComputerTree({ bridge, useSessions, useSessionStatus, useWorkspaces, useSectionScroller, wide, expandSidebar }: TreeProps) {
+function ComputerTree({ bridge, useSessions, useSessionStatus, useWorkspaces, useSectionScroller, wide }: TreeProps) {
   const snapshot = useComputerSnapshot(bridge)
   const ownComputer = window.symphonaiShell?.computer?.id
   const list = useSessions(state => state)
@@ -140,7 +140,7 @@ function ComputerTree({ bridge, useSessions, useSessionStatus, useWorkspaces, us
       </li>
     })}
   </ul>
-  if (!wide) return <button type="button" aria-label="Show computers" title="Show computers" onClick={expandSidebar}>▤</button>
+  if (!wide) return null
   return <div className="symphonai-computer-tree" aria-label="Computers" ref={bindScrollerRef}>
     {snapshot?.computers.map(computer => {
       const active = computer.id === snapshot.selected

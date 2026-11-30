@@ -1,8 +1,85 @@
 import type { Context } from '@deepseek-ai/cordis'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { fullSpec, fullReport, recordDelivery } from './messages.js'
-import { prompt, workAgents } from './work.js'
+import { fileSchema, prompt, workAgents, type BoardSnapshot, type Entry, type PhaseLink } from './work.js'
+import { validateSessionId } from './store.js'
+import { pendingFor } from './decide.js'
 import type {} from './index.js'
+
+type Registry = { list(): { sessionIds: readonly SessionId[] }[] }
+
+export async function workspaceLeaders(ctx: Context, session: SessionId) {
+  const registry = ctx.get('workspaceRegistry') as Registry | undefined
+  const workspace = registry?.list().find(item => item.sessionIds.includes(session))
+  const leaders = new Set([session])
+  if (workspace) {
+    const members = new Set(workspace.sessionIds)
+    for (const { header } of await ctx.sessionQuery.listSessions()) {
+      if (members.has(header.id) && header.agentPreset === 'leader') leaders.add(header.id)
+    }
+  }
+  return leaders
+}
+
+export async function readSavedWork(ctx: Context, session: string): Promise<BoardSnapshot | undefined> {
+  try {
+    const file = join(ctx.symphonaiBoard.store.directory, validateSessionId(session) + '.json')
+    return fileSchema.parse(JSON.parse(await readFile(file, 'utf8')))
+  } catch {
+    return undefined
+  }
+}
+
+export type RoadmapWork = {
+  session: string
+  id: string
+  title: string
+  kind: 'plan' | 'spec' | 'review'
+  state: 'running' | 'waiting' | 'completed' | 'failed' | 'idle'
+  date?: number
+}
+
+export function roadmapWork(ctx: Context, session: string, snapshot: BoardSnapshot) {
+  const entries = snapshot.agents.flatMap(agent => agent.entries.map(entry => ({
+    entry, running: entry === agent.entries.at(-1) && ctx.agents.get(agent.id as SessionId)?.status === 'running', queued: false,
+  })))
+  const saved = new Set(entries.map(({ entry }) => entry.id))
+  for (const { entry, state } of snapshot.queue ?? []) {
+    if (state !== 'delivered' && state !== 'removed' && !saved.has(entry.id)) entries.push({ entry, running: false, queued: true })
+  }
+  const byId = new Map(entries.map(({ entry }) => [entry.spec_id ?? entry.plan_id, entry]))
+  const loops = new Map(snapshot.loops?.map(loop => [loop.id, loop.phase]))
+  const pending = new Set(pendingFor(session).map(item => item.item))
+  const phaseLinks = (entry: Entry, seen = new Set<string>()): PhaseLink[] => {
+    if (seen.has(entry.id)) return []
+    const direct = entry.phase ?? (entry.loop_id ? loops.get(entry.loop_id) : undefined)
+    if (direct) return [direct]
+    seen.add(entry.id)
+    const refs = [entry.draft_id?.split('.')[0], entry.follows, ...entry.review?.spec_ids ?? []]
+    return refs.flatMap(id => {
+      const parent = id ? byId.get(id) : undefined
+      return parent ? phaseLinks(parent, seen) : []
+    })
+  }
+  return entries.flatMap(({ entry, running, queued }) => {
+    const id = entry.spec_id ?? entry.review_id ?? entry.plan_id
+    if (!id || !(entry.spec || entry.review || entry.plan)) return []
+    const kind = entry.spec ? 'spec' : entry.review ? 'review' : 'plan'
+    const title = entry.spec?.description ?? entry.plan?.summary ??
+      'Review ' + entry.review?.spec_ids.map(id => byId.get(id)?.spec?.description ?? id).join(', ')
+    const failed = entry.error || entry.stopped || entry.stop_reason !== undefined && entry.stop_reason !== 'completed' ||
+      entry.report?.outcome === 'failed' || entry.findings?.some(finding => finding.severity === 'must_fix')
+    const state = pending.has(id) || entry.plan && !entry.plan.decision ? 'waiting'
+      : failed ? 'failed' : entry.plan || entry.report || entry.findings !== undefined ? 'completed'
+        : running ? 'running' : queued ? 'idle' : 'failed'
+    const row: RoadmapWork = { session, id, title, kind, state, date: entry.created_at }
+    return [{ row, phases: phaseLinks(entry) }]
+  })
+}
+
 export function registerReads(ctx: Context): void {
   for (const name of ['read_spec', 'read_report'] as const) ctx.tools.register(defineTool({
     name, description: `Read full saved ${name === 'read_spec' ? 'work, draft or shared plan' : 'report, answer, findings or plan'} by S/Q/R/P id, including P1.2. Reads only this Leader's work store. Implementers and Explorers can read only their own ids.`,

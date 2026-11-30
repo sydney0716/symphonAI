@@ -13,9 +13,9 @@ import { RoadmapTab } from './roadmap.js'
 import { registerSettings } from './settings.js'
 import { useEffect } from 'react'
 import { useWork } from './use-work.js'
-import { agentName } from './presentation.js'
+import { Team, useTeam } from './team.js'
 import { registerChat } from './chat.js'
-import { Lanes, cardsFor } from './lanes.js'
+import { cardsFor } from './lanes.js'
 
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { Context } from '@deepseek-ai/cordis'
@@ -30,6 +30,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 
 const ID = '@symphonai/board'
 const KIND = 'symphonai-agents'
+const roadmapId = 'symphonai-roadmap'
 
 // Retaining a parent while viewing an agent keeps the authoritative catalog live.
 declare module '@deepseek-ai/dsh-api-session-controller/client' {
@@ -39,6 +40,7 @@ declare module '@deepseek-ai/dsh-api-session-controller/client' {
 type SessionProps = ScopeStandardProps<'session'>
 export interface Actions {
   openAgents(): void
+  openWork(id: string): void
   openAgent(address: SubagentAddress): void
   retainLeader(id: SessionId): () => void
 }
@@ -75,31 +77,17 @@ function AgentsAction(props: SessionProps & Actions) {
 }
 
 function AgentsPanel(props: ScopeStandardProps<'session'> & Actions) {
-  const { root, agents, leaderRunning } = useAgents(props)
+  const { root } = useAgents(props)
   useEffect(() => props.retainLeader(root), [root, props.retainLeader])
   const { snapshot, unavailable } = useWork(root)
   const usage = useUsage(root, snapshot)
-  const rows = [...agents.filter(agent => agent.id !== root), ...(snapshot?.agents.filter(saved => saved.role !== 'leader' && !agents.some(agent => agent.id === saved.id)).map(saved => ({ id: saved.id as SessionId, label: saved.label, running: false })) ?? [])]
+  const { members, decision } = useTeam(props, root, snapshot)
   return <section className="symphonai-agents-panel" aria-label="Agents">
     <h2>Agents<InlineWarning message={snapshot?.error ?? (unavailable ? 'Work history is unavailable.' : undefined)}/></h2>
-    {usage && <UsageHeader total={usage.total}/>}
-    <Lanes
-      session={root}
-      conversation={id => id !== root && props.openAgent({ parentSessionId: root, childSessionId: id as SessionId, mode: 'continuable' })}
-      snapshot={snapshot}
-      usage={usage}
-      running={new Set([...rows.filter(agent => agent.running).map(agent => String(agent.id)), ...leaderRunning ? [root] : []])}
-    />
-    <h2>Team</h2>
-    <ul>{rows.map(agent => {
-      const saved = snapshot?.agents.find(value => value.id === agent.id)
-      return <li key={agent.id}>
-        <span>{[saved ? agentName({ ...saved, model: undefined }, snapshot!.agents.indexOf(saved)) : agent.label, saved?.role ?? 'implementer', saved?.model?.name].filter(Boolean).join(' · ')}</span>
-        <span> · {agent.running ? '● Running' : '○ Idle'}</span>
-        {saved?.role !== 'planner' && <button type="button" onClick={() => props.openAgent({parentSessionId: root, childSessionId: agent.id, mode: 'continuable'})}>Open conversation</button>}
-      </li>
-    })}</ul>
+    <Team key={root} members={members} decision={decision} root={root} stopped={snapshot?.stop?.active}
+      openAgent={props.openAgent} openWork={props.openWork}/>
     <MemoryPanel key={root} session={root}/>
+    {usage && <UsageHeader total={usage.total}/>}
   </section>
 }
 
@@ -116,6 +104,11 @@ export function apply(ctx: Context): void {
   registerPreview(ctx)
   const actions: Actions = {
     openAgents: () => ctx.sidebarRight.openTab(KIND),
+    openWork: id => {
+      history.replaceState(history.state, '', '#symphonai-' + id)
+      ctx.sidebarRight.openTab(roadmapId)
+      window.dispatchEvent(new HashChangeEvent('hashchange'))
+    },
     openAgent: address => ctx.uiWorkspace.openSession(address),
     retainLeader: id => {
       const reference = (ctx.sessions as unknown as ISessions).retain(id, { source: 'symphonaiAgents' })
@@ -130,7 +123,6 @@ export function apply(ctx: Context): void {
   ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
     name: 'sidebar.right.pane.tab', key: ID, inject: () => actions,
   }, AgentsPanel))
-  const roadmapId = 'symphonai-roadmap'
   const roadmapActions = {
     open: (id: SessionId) => ctx.uiWorkspace.openSession(id),
   }
@@ -142,7 +134,11 @@ export function apply(ctx: Context): void {
     name: 'sidebar.right.pane.tab', key: roadmapId, inject: () => roadmapActions,
   }, (props: SessionProps & typeof roadmapActions) => {
     const { root } = useAgents(props)
-    return <RoadmapTab key={root} sessionId={root} open={props.open}/>
+    const { snapshot } = useWork(root)
+    const usage = useUsage(root, snapshot)
+    const { running } = useTeam(props, root, snapshot)
+    return <RoadmapTab key={root} sessionId={root} open={props.open} snapshot={snapshot} running={running} usage={usage}
+      conversation={id => id !== root && actions.openAgent({ parentSessionId: root, childSessionId: id as SessionId, mode: 'continuable' })}/>
   }))
   ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
     name: 'conversation.session.header.actions', id: 'subagent-catalog', priority: -10, order: 10,
