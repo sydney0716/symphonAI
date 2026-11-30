@@ -21,7 +21,7 @@ declare module '@deepseek-ai/dsh-llm/message' {
   interface MessageSourceMap { 'symphonai-report-nudge': { kind: 'symphonai-report-nudge' } }
 }
 export const name = 'symphonai-work-tools'
-export const inject = ['tools', 'agentPresets', 'symphonaiBoard', 'subagents', 'symphonaiRouting', 'agents', 'shell', 'workingDirectory', 'shellEnv']
+export const inject = ['tools', 'agentPresets', 'symphonaiBoard', 'subagents', 'symphonaiRouting', 'agents', 'shell', 'workingDirectory', 'shellEnv', 'sessionQuery']
 export interface Config { role: 'leader' | 'implementer' | 'explorer' | 'reviewer' }
 const output = { schema: { type: 'json' as const }, render: (_args: unknown, value: unknown) => [{ type: 'text' as const, text: JSON.stringify(value) }] }
 const resultItems = (flag: 'met') => ({
