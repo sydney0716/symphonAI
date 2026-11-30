@@ -24,12 +24,13 @@ export async function workspaceLeaders(ctx: Context, session: SessionId) {
   return leaders
 }
 
-export async function readSavedWork(ctx: Context, session: string): Promise<BoardSnapshot | undefined> {
+export async function readSavedWork(ctx: Context, session: string): Promise<BoardSnapshot | 'unreadable' | undefined> {
   try {
     const file = join(ctx.symphonaiBoard.store.directory, validateSessionId(session) + '.json')
     return fileSchema.parse(JSON.parse(await readFile(file, 'utf8')))
-  } catch {
-    return undefined
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return undefined
+    return 'unreadable'
   }
 }
 

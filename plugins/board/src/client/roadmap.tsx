@@ -71,7 +71,6 @@ export function RoadmapTab({ sessionId, open, snapshot, running, usage, conversa
         <p>Check: {phase.check}</p>
         {phase.note && <p>{phase.note}</p>}
         {phase.loop && run?.session === sessionId && <button type="button" onClick={() => details.open(phase.loop!.id)}>Open loop</button>}
-        {run && run.session !== sessionId && <button onClick={() => open(run.session as SessionId)}>Open conversation</button>}
         {!!view.work[phase.key]?.length && <div className="symphonai-roadmap-work">{view.work[phase.key].map(work)}</div>}
       </article>
     })}

@@ -322,7 +322,10 @@ async function roadmapWithWork(ctx: Context, session: Agent['id']): Promise<Road
     let snapshot = snapshots.get(id)
     if (!snapshot) {
       snapshot = readSavedWork(ctx, id).then(value => {
-        if (!value) skipped.add(id)
+        if (value === 'unreadable') {
+          skipped.add(id)
+          return undefined
+        }
         return value
       })
       snapshots.set(id, snapshot)
