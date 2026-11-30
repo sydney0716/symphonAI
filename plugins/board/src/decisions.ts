@@ -627,7 +627,9 @@ export async function mergeWork(ctx: Context, session: string, branch: string, s
         const files = failure.stdout?.split('\0\0')[0].split('\0').slice(1).filter(Boolean) ?? []
         if (failure.code === 1 && files.length)
           throw refuse(
-            `Not merged: ${files.join(', ')} conflict between ${current} and ${loop.branch}. Nothing changed. They can resolve it themselves and ask again, or ask you to merge it in their folder and say which version to keep.`,
+            `Not merged: ${files.join(', ')} conflict between ${current} and ${loop.branch}. Nothing changed. They can resolve it themselves and ask again, or ask you to merge it in their folder and say which version to keep.` +
+              " If they say which version to keep, send an Implementer to merge the branch in the person's folder, keeping that version. Call merge_work again after the Implementer finishes." +
+              ' If the person merged it themselves, call merge_work again to record the merge and remove the branch.',
           )
         throw gitFailure(error)
       }
