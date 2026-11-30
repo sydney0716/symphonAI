@@ -1,4 +1,5 @@
 import { InlineWarning } from './inline-warning.js'
+import { IconFolderCloseRegular, IconFolderOpenRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import { useEffect, useState, useRef, type RefCallback } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type { PropsRuntime, SlotHookFactory } from '@deepseek-ai/dsh-client-ui-slots'
@@ -149,7 +150,10 @@ function ComputerTree({ bridge, useSessions, useSessionStatus, useWorkspaces, us
         const closed = !event.currentTarget.open
         if (closed !== computer.collapsed) run(bridge.setCollapsed(computer.id, closed), computer.id)
       }}>
-        <summary data-state={computer.state}><span className="symphonai-computer-dot" role="img" aria-label={computer.state} title={computer.state}/>
+        <summary data-state={computer.state}>
+          <span className="symphonai-computer-tree-icon">
+            <span className="symphonai-computer-dot" role="img" aria-label={computer.state} title={computer.state}/>
+          </span>
           <strong className="symphonai-computer-tree-title" title={computer.label}>{computer.label}</strong>
           <InlineWarning message={[computer.error, (failure?.id ? failure.id === computer.id : active) ? failure?.text : undefined].filter(Boolean).join(' · ')}/>
         </summary>
@@ -157,7 +161,13 @@ function ComputerTree({ bridge, useSessions, useSessionStatus, useWorkspaces, us
           {disabled && computer.remote && <button type="button" onClick={() => run(bridge.reconnect(computer.id), computer.id)}>Reconnect</button>}
           {computer.error && computer.canCopy && <button type="button" onClick={() => run(bridge.copyCommand(computer.id), computer.id)}>Copy command</button>}
           {catalog?.workspaces.filter(workspace => workspace.conversations.length > 0).map(workspace => <details key={workspace.id} open>
-            <summary><span className="symphonai-computer-tree-title" title={workspace.title}>{workspace.title}</span></summary>
+            <summary>
+              <span className="symphonai-computer-tree-icon" aria-hidden="true">
+                <IconFolderOpenRegular size={16}/>
+                <IconFolderCloseRegular size={16}/>
+              </span>
+              <span className="symphonai-computer-tree-title" title={workspace.title}>{workspace.title}</span>
+            </summary>
             {renderRows(computer.id, workspace.conversations, active, disabled)}
           </details>)}
           {catalog && renderRows(computer.id, catalog.ungrouped, active, disabled)}
