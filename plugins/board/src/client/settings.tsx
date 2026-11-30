@@ -2,7 +2,7 @@ import { hubSettings, useHubSettings } from './hub-settings.js'
 import { registerRemoteSettings, remoteSettings } from './shared-settings.js'
 import { Button, Input, Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import { Phones } from './phones.js'
-import { SettingsActions, SettingsMenuItem, SettingsSelect, SettingsWarning as InlineWarning, settingsTableStyles } from './settings-controls.js'
+import { SettingsActions, SettingsMenuItem, SettingsSelect, SettingsWarning as InlineWarning } from './settings-controls.js'
 import { SymphonAIMark } from './brand.js'
 import { computerBridge, useComputerSnapshot } from './computers.js'
 import { AwakeSetting } from './awake.js'
@@ -30,11 +30,11 @@ function ComputerSettings() {
     void operation.catch(() => setFailure({ id, text: 'Could not change the computer settings.' }))
   }
   return <section aria-labelledby="symphonai-settings-computers">
-    <header className="settings-heading">
+    <header className="symphonai-settings-heading">
       <h3 id="symphonai-settings-computers">Devices<InlineWarning message={failure && !failure.id ? failure.text : undefined}/></h3>
       <Button size="sm" variant="outline" type="button" title="Add computer" aria-label="Add computer" onClick={() => run(bridge.add())}>+</Button>
     </header>
-    <div className="settings-table-frame"><table className="settings-table"><thead><tr><th scope="col">Device</th><th className="settings-date-column" scope="col">Added</th><th className="settings-action-column" aria-label="Actions"/></tr></thead>
+    <div className="symphonai-settings-table-frame"><table className="symphonai-settings-table"><thead><tr><th scope="col">Device</th><th className="symphonai-settings-date-column" scope="col">Added</th><th className="symphonai-settings-action-column" aria-label="Actions"/></tr></thead>
       <tbody>{snapshot.computers.map(computer => <tr key={computer.id}>
         <td>{editing?.id === computer.id ? <form onSubmit={event => {
           event.preventDefault()
@@ -45,8 +45,8 @@ function ComputerSettings() {
           <Button size="sm" type="submit">Rename</Button>{' '}
           <Button size="sm" type="button" onClick={() => setEditing(undefined)}>Cancel</Button>
         </form> : <>
-          <span className="settings-dot" role="img" data-state={computer.state} aria-label={computer.state} title={computer.state}/>
-          {computer.label}<InlineWarning message={computer.settingsError}/> {snapshot.defaultId === computer.id && <small className="settings-muted">Default</small>}
+          <span className="symphonai-settings-dot" role="img" data-state={computer.state} aria-label={computer.state} title={computer.state}/>
+          {computer.label}<InlineWarning message={computer.settingsError}/> {snapshot.defaultId === computer.id && <small className="symphonai-settings-muted">Default</small>}
         </>}<InlineWarning message={failure?.id === computer.id ? failure.text : undefined}/></td>
         <td>{computer.addedAt ? new Date(computer.addedAt).toLocaleDateString() : '–'}</td>
         <td>{(computer.remote || snapshot.defaultId !== computer.id) && <SettingsActions label={`Actions for ${computer.label}`}>
@@ -79,11 +79,11 @@ function NotchSettings() {
     finally { setSaving(false) }
   }
   return <section aria-label="Notch">
-    <div className="settings-heading"><span>Notch island<InlineWarning message={error ? 'Could not update notch settings.' : undefined}/></span>
+    <div className="symphonai-settings-heading"><span>Notch island<InlineWarning message={error ? 'Could not update notch settings.' : undefined}/></span>
       <Switch label="Notch island" checked={preferences?.enabled ?? true} disabled={!preferences || saving}
         onChange={value => void change('enabled', value)}/>
     </div>
-    <div className="settings-heading"><span>Sounds</span>
+    <div className="symphonai-settings-heading"><span>Sounds</span>
       <Switch label="Sounds" checked={preferences?.sounds ?? false} disabled={!preferences || saving}
         onChange={value => void change('sounds', value)}/>
     </div>
@@ -183,8 +183,7 @@ function SymphonAISettings({ form }: { form: RolesForm }) {
     return () => controller.abort()
   }, [])
   return <div className="symphonai-settings" aria-label="SymphonAI settings">
-    <style>{settingsTableStyles}</style>
-    <header className="settings-heading"><h2>SymphonAI<InlineWarning message={hub.unavailable ? 'Home is offline' : undefined}/></h2>
+    <header className="symphonai-settings-heading"><h2>SymphonAI<InlineWarning message={hub.unavailable ? 'Home is offline' : undefined}/></h2>
       {harnessVersion && <span>Harness {harnessVersion}</span>}
     </header>
     {<ComputerSettings/>}<RolesSettings form={form}/><NotchSettings/>{hub.remote && <Phones/>}{remoteSettings() && <AwakeSetting/>}
@@ -265,11 +264,11 @@ function RolesSettings({ form }: { form: RolesForm }) {
   const disabled = hub.unavailable || !!saving || (bridged ? !hubRoles : state.status !== 'ready' || !state.writable)
   const reason = hub.unavailable ? (hub.remote && !remoteSettings() ? 'Managed by Home · Home is offline' : 'Home is offline') : hub.remote && !remoteSettings() ? 'Managed by Home' : undefined
       return <section aria-labelledby="symphonai-settings-roles">
-        <header className="settings-heading"><h3 id="symphonai-settings-roles">Roles{state.status === 'loading' && <span role="status"> · Loading…</span>}
+        <header className="symphonai-settings-heading"><h3 id="symphonai-settings-roles">Roles{state.status === 'loading' && <span role="status"> · Loading…</span>}
           <InlineWarning message={state.status !== 'ready' && state.status !== 'loading' ? 'Settings are unavailable.'
             : catalogFailed || directory?.partial ? 'Some models could not be loaded. Unavailable choices fall back to Leader.' : undefined}/>
         </h3></header>
-        <div className="settings-table-frame"><table className="settings-table"><thead><tr><th className="settings-role-column" scope="col">Role</th><th scope="col">Model</th><th className="settings-limit-column" scope="col">Limit</th></tr></thead>
+        <div className="symphonai-settings-table-frame"><table className="symphonai-settings-table"><thead><tr><th className="symphonai-settings-role-column" scope="col">Role</th><th scope="col">Model</th><th className="symphonai-settings-limit-column" scope="col">Limit</th></tr></thead>
           <tbody>{roles.map(role => {
             const label = role[0].toUpperCase() + role.slice(1)
             const current = values[role].model
@@ -281,7 +280,7 @@ function RolesSettings({ form }: { form: RolesForm }) {
             const modelControl = role + '-model'
             const limitControl = role + '-limit'
             return <tr key={role}><th scope="row">{label}</th>
-              <td><div className="settings-cell"><SettingsSelect label={label + ' model'} disabled={disabled} value={key}
+              <td><div className="symphonai-settings-cell"><SettingsSelect label={label + ' model'} disabled={disabled} value={key}
                 reason={reason}
                 items={[
                   { id: '', label: 'Same as Leader' },
@@ -293,7 +292,7 @@ function RolesSettings({ form }: { form: RolesForm }) {
                   void save(modelControl, { op: 'set', path: ['roles', role, 'model'],
                     value: selected ? { provider: selected.provider, model: selected.model } : '' })
                 }}/>{result(modelControl)}</div></td>
-              <td><div className="settings-cell"><SettingsSelect label={label + ' limit'} disabled={disabled} value={String(values[role].limit)}
+              <td><div className="symphonai-settings-cell"><SettingsSelect label={label + ' limit'} disabled={disabled} value={String(values[role].limit)}
                 reason={reason} items={['1', '2', '3'].map(id => ({ id, label: id }))}
                 onSelect={id => { void save(limitControl, { op: 'set', path: ['roles', role, 'limit'], value: Number(id) }) }}/>
                 {result(limitControl)}</div></td>
@@ -317,7 +316,7 @@ export function registerSettings(ctx: Context): void {
       inject: () => ({
         keys: providerKeys(scope, scope.configForms.describe()),
       }),
-    }, ({ keys }: { keys: ProviderKeys }) => <div className="symphonai-settings" aria-label="Providers settings"><style>{settingsTableStyles}</style><ProvidersSettings keys={keys}/></div>))
+    }, ({ keys }: { keys: ProviderKeys }) => <div className="symphonai-settings" aria-label="Providers settings"><ProvidersSettings keys={keys}/></div>))
   })
   ctx.slots.inject('settings.section.icon', () => ctx.slots.register({
     name: 'settings.section.icon', id,

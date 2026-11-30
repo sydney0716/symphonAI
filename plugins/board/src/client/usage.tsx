@@ -30,14 +30,12 @@ export function LoopCost({ loop }: { loop: LoopUsage }) {
   </>
   return <section aria-label="Cost">
     <h4>Cost</h4>
-    <div className="symphonai-cost-table">
-      <table><thead><tr>{['Role', 'Model', 'Input', 'Output', 'Cache read', 'Cache write', 'Steps', 'Estimated USD', 'Price source'].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
+    <table><thead><tr>{['Role', 'Model', 'Input', 'Output', 'Cache read', 'Cache write', 'Steps', 'Estimated USD', 'Price source'].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
         <tbody>{loop.byRoleModel.map(row => <tr key={JSON.stringify([row.role, row.provider, row.model])}>
           <th scope="row">{row.role[0]?.toUpperCase()}{row.role.slice(1)}</th><td>{row.provider} / {row.model}</td>{cells(row)}
         </tr>)}</tbody>
         <tfoot><tr><th scope="row" colSpan={2}>Total</th>{cells(loop)}</tr></tfoot>
-      </table>
-    </div>
+    </table>
   </section>
 }
 

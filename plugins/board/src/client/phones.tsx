@@ -204,8 +204,8 @@ export function Phones() {
   const close = () => { if (dialog === 'pair') cancelPairing(); else if (!saving) setDialog(undefined) }
 
   return <section aria-labelledby="symphonai-phones">
-    <header className="settings-heading"><h3 id="symphonai-phones">Phones<SettingsWarning message={warning}/></h3>
-      <div className="settings-provider-actions">
+    <header className="symphonai-settings-heading"><h3 id="symphonai-phones">Phones<SettingsWarning message={warning}/></h3>
+      <div className="symphonai-settings-provider-actions">
         {status.enabled && !hub.unavailable && <SettingsActions label="Phone access actions">
           {status.addressChoices && address && <SettingsMenuItem disabled={saving || hub.unavailable} onClick={() => void run(async () => {
             const result = await checkPublic(phone, address, status)
@@ -222,19 +222,19 @@ export function Phones() {
         }}>+</Button>
       </div>
     </header>
-    <div className="settings-table-frame"><table className="settings-table">
+    <div className="symphonai-settings-table-frame"><table className="symphonai-settings-table">
       <thead><tr><th scope="col">Name</th><th scope="col">Added</th><th scope="col">Expires</th><th aria-label="Actions"/></tr></thead>
       <tbody>{status.devices.map(device => <tr key={device.id}>
         <th scope="row">{device.name}<SettingsWarning message={failedDevice === device.id ? message : undefined}/></th>
         <td>{device.addedAt ? new Date(device.addedAt).toLocaleDateString() : '–'}</td>
         <td>{new Date(device.expires).toLocaleDateString()}</td>
-        <td className="settings-action-cell">{!hub.unavailable && <SettingsActions label={`Actions for ${device.name}`}>
+        <td className="symphonai-settings-action-cell">{!hub.unavailable && <SettingsActions label={`Actions for ${device.name}`}>
           <SettingsMenuItem disabled={saving || hub.unavailable} onClick={() => { if (!readOnly) { setMessage(''); setRemove(device) } }}>Remove</SettingsMenuItem>
         </SettingsActions>}</td>
       </tr>)}</tbody>
     </table></div>
     {editing && <Modal open title="Phone access" onClose={close} closeLabel="Cancel" className="symphonai-settings-modal">
-      <form className="settings-form" onSubmit={event => {
+      <form className="symphonai-settings-form" onSubmit={event => {
         event.preventDefault()
         if (dialog === 'change' && status.domain !== domain.trim().toLowerCase()) {
           setDialog('confirm-address')
@@ -242,7 +242,7 @@ export function Phones() {
         }
         void submitAddress()
       }}>
-        <div className="settings-form-status">Address <SettingsSelect label="Address" value={addressKind} items={addressOptions} disabled={saving || hub.unavailable}
+        <div className="symphonai-settings-form-status">Address <SettingsSelect label="Address" value={addressKind} items={addressOptions} disabled={saving || hub.unavailable}
           onSelect={id => {
             if (id === addressKind) return
             setAddressKind(id)
@@ -250,7 +250,7 @@ export function Phones() {
             if (dialog === 'confirm-address') setDialog('change')
             setMessage('')
           }}/></div>
-        <div className="settings-form-status">Route <SettingsSelect label="Route" value={route} items={routeOptions} disabled={saving || hub.unavailable}
+        <div className="symphonai-settings-form-status">Route <SettingsSelect label="Route" value={route} items={routeOptions} disabled={saving || hub.unavailable}
           onSelect={id => { setRoute(id); resetRelayCheck() }}/></div>
         <label>{addressKind === 'duckdns' ? 'DuckDNS name' : 'Domain or subdomain'}
           <Input key={addressKind} data-modal-autofocus="" required placeholder={addressKind === 'duckdns' ? 'name.duckdns.org' : 'phone.example.com'}
@@ -265,7 +265,7 @@ export function Phones() {
         {relay && <>
           <label>Public SSH key<Input readOnly value={publicKey}/></label>
           <code>GatewayPorts clientspecified</code>
-          <div className="settings-form-status">
+          <div className="symphonai-settings-form-status">
             <Button size="sm" disabled={!publicKey || saving} onClick={() => void run(() => navigator.clipboard.writeText(publicKey))}>Copy key</Button>
             <Button size="sm" disabled={!relayHost || !sshUser || !port || saving} onClick={() => void checkRelay()}>Check relay</Button>
             {relayChecked && <span role="status">Relay ready</span>}
@@ -273,7 +273,7 @@ export function Phones() {
           </div>
         </>}
         {dialog === 'confirm-address' && <div role="status">Changing the name means phones must pair again.</div>}
-        <div className="settings-form-actions"><SettingsWarning message={message || (addressKind === 'cloudflare'
+        <div className="symphonai-settings-form-actions"><SettingsWarning message={message || (addressKind === 'cloudflare'
           ? 'Cloudflare requires Zone Read and DNS Edit.' : undefined)}/>
           <Button size="sm" onClick={close} disabled={saving || hub.unavailable}>Cancel</Button>
           <Button size="sm" variant="primary" type="submit" disabled={saving || hub.unavailable}>{dialog === 'setup-first' ? 'Continue' : 'Save'}</Button>
@@ -283,12 +283,12 @@ export function Phones() {
     {dialog === 'pair' && <Modal open title="Add phone" onClose={close} closeLabel="Cancel" className="symphonai-settings-modal">
       {showQr ? <>
         <div>Scan with the SymphonAI Android app or your phone’s camera · {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}</div>
-        <img className="phones-qr" alt="Phone pairing QR code" src={'data:image/png;base64,' + pairing.png}/>
-        <div className="settings-form-actions"><Button size="sm" onClick={close}>Cancel</Button></div>
-      </> : status.pairingId ? <Button size="sm" onClick={close}>Cancel active pairing</Button> : <form className="settings-form"
+        <img className="symphonai-phones-qr" alt="Phone pairing QR code" src={'data:image/png;base64,' + pairing.png}/>
+        <div className="symphonai-settings-form-actions"><Button size="sm" onClick={close}>Cancel</Button></div>
+      </> : status.pairingId ? <Button size="sm" onClick={close}>Cancel active pairing</Button> : <form className="symphonai-settings-form"
         onSubmit={event => { event.preventDefault(); void beginPairing() }}>
         <label>Phone name<Input data-modal-autofocus="" required maxLength={64} value={name} onChange={event => setName(event.target.value)}/></label>
-        <div className="settings-form-actions"><SettingsWarning message={message}/>
+        <div className="symphonai-settings-form-actions"><SettingsWarning message={message}/>
           <Button size="sm" onClick={close}>Cancel</Button>
           <Button size="sm" variant="primary" type="submit" disabled={saving || hub.unavailable}>Show QR code</Button>
         </div>

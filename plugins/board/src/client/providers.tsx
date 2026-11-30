@@ -148,8 +148,8 @@ export function ProvidersSettings({ keys }: { keys: ProviderKeys }) {
   const warning = [hub.unavailable && 'Home is offline', keyError && 'Provider directory unavailable.', error].filter(Boolean).join(' · ')
 
   return <section aria-labelledby="symphonai-providers">
-    <header className="settings-heading"><h2 id="symphonai-providers">Providers<InlineWarning message={warning}/></h2>
-      <div className="settings-provider-actions">
+    <header className="symphonai-settings-heading"><h2 id="symphonai-providers">Providers<InlineWarning message={warning}/></h2>
+      <div className="symphonai-settings-provider-actions">
         <Button size="sm" variant="outline" onClick={() => setShowPrices(true)}>Prices</Button>
         <Button size="sm" variant="outline" aria-label="Add provider" disabled={hub.unavailable || busy || !directory || (!rows && !error)} title={hub.unavailable ? 'Home is offline' : 'Add provider'}
           onClick={() => { setSearch(''); setShowPicker(true) }}>+</Button>
@@ -157,8 +157,8 @@ export function ProvidersSettings({ keys }: { keys: ProviderKeys }) {
     </header>
     {showPrices && <PricePopup providerIds={(directory ?? []).filter(row => row.priceConfigured).map(row => row.id)} close={() => setShowPrices(false)}/>}
     {!rows && !error && <p role="status">Loading providers…</p>}
-    <div className="settings-table-frame">
-      <table className="settings-table settings-finance-table">
+    <div className="symphonai-settings-table-frame">
+      <table className="symphonai-settings-table">
         <thead><tr>
         {['Provider', 'Balance', 'Spent this month'].map(label => <th scope="col" key={label}>{label}</th>)}
         <th aria-label="Actions"/>
@@ -181,14 +181,14 @@ export function ProvidersSettings({ keys }: { keys: ProviderKeys }) {
             !configured.length && (row.billingId === 'deepseek' || row.billingId === 'moonshot') ? 'Add an API key to see balance.' : undefined,
           ].filter(Boolean).join(' · ')
           return <tr key={row.id}>
-            <th scope="row"><span className="provider-name-row"><span title={name}>{name}</span>
+            <th scope="row"><span className="symphonai-provider-name-row"><span title={name}>{name}</span>
               <InlineWarning message={warning}/>
             </span></th>
             <td>{row.balance
               ? <Amount text={money(row.balance)} detail={[balanceSource, row.note].filter(Boolean).join(' · ')}/>
               : row.id === 'google' ? <a href="https://aistudio.google.com/" target="_blank" rel="noreferrer">AI Studio ↗</a> : '—'}</td>
             <td><Amount text={row.spent ? money(row.spent) : '—'} detail={spendSource}/></td>
-            <td className="settings-action-cell">{actions && <SettingsActions label={`Actions for ${name}`}>
+            <td className="symphonai-settings-action-cell">{actions && <SettingsActions label={`Actions for ${name}`}>
               {row.manualBalance && <SettingsMenuItem disabled={busy || hub.unavailable} onClick={() => {
                 setCurrency(row.balance?.currency ?? 'USD'); setRowMessage(undefined); setEditor({ row, action: 'balance' })
               }}>Edit balance</SettingsMenuItem>}
@@ -203,7 +203,7 @@ export function ProvidersSettings({ keys }: { keys: ProviderKeys }) {
       </tbody></table>
     </div>
     {showPicker && <Modal open title="Add provider" closeLabel="Close provider picker" onClose={() => setShowPicker(false)} className="symphonai-settings-modal">
-      <div className="settings-provider-picker">
+      <div className="symphonai-settings-provider-picker">
         <Input type="search" data-modal-autofocus="" aria-label="Search providers" placeholder="Search providers" value={search}
           onChange={event => setSearch(event.target.value)}/>
         {choices.length ? <ul>{choices.map(row => {
@@ -215,7 +215,7 @@ export function ProvidersSettings({ keys }: { keys: ProviderKeys }) {
     </Modal>}
     {editor && !confirmation && <Modal open title={`${labels[editor.action]} · ${editor.row.name}`} closeLabel="Cancel"
       onClose={() => { if (!busy) setEditor(undefined) }} className="symphonai-settings-modal">
-      <form className="settings-form" onSubmit={event => {
+      <form className="symphonai-settings-form" onSubmit={event => {
         event.preventDefault()
         const form = event.currentTarget
         const data = new FormData(form)
@@ -259,7 +259,7 @@ export function ProvidersSettings({ keys }: { keys: ProviderKeys }) {
           <label>Current balance <Input name="amount" defaultValue={editor.row.balance?.amount} type="number" step="any" max={1e9}/></label>
           <label>Add top-up <Input name="top-up" style={{ maxInlineSize: "12em" }} type="number" step="any" min={0.00000001} max={1e9}/></label>
         </>}
-        <div className="settings-form-actions">
+        <div className="symphonai-settings-form-actions">
           {(editor.action === 'api-key' && editor.authentication?.credential?.source === 'file' || editor.action === 'set-key' && editor.row.billingKey) &&
             <Button size="sm" disabled={busy || hub.unavailable} style={{ marginInlineEnd: 'auto' }} onClick={() => {
               if (window.symphonaiShell?.readOnlyPreview) return

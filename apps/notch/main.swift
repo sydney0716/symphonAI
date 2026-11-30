@@ -27,6 +27,14 @@ enum AlertKind: String, Decodable {
     case finished
     case needsYou = "needs-you"
     case attention
+
+    var color: Color {
+        switch self {
+        case .finished: return NotchColors.done
+        case .needsYou: return NotchColors.warning
+        case .attention: return NotchColors.error
+        }
+    }
 }
 
 struct Notice: Equatable, Identifiable {
@@ -138,30 +146,32 @@ struct IslandView: View {
                 Button { model.openResting() } label: {
                     HStack(spacing: 0) {
                         Text("♫  \(model.sessions.count)").frame(maxWidth: .infinity)
-                        Color.clear.frame(width: model.gap)
+                        Spacer(minLength: 0).frame(width: model.gap)
                         HStack(spacing: 3) {
                             Text(model.sessions.first?.status ?? model.waiting.first?.heading ?? "")
                                 .lineLimit(1)
                             if !model.waiting.isEmpty {
                                 Text(String(model.waiting.count)).font(.system(size: 9, weight: .semibold))
                                     .padding(.horizontal, 4).padding(.vertical, 2)
-                                    .background(Color(white: 0.26), in: Capsule())
+                                    .background(NotchColors.badge, in: Capsule())
+                                    .foregroundStyle(NotchColors.warning)
                             }
                         }.frame(maxWidth: .infinity)
                     }.frame(width: model.width, height: model.cap).contentShape(Rectangle())
                 }.buttonStyle(.plain)
                 if let notice = model.popout {
-                    row(notice.heading + " · " + notice.title) { model.open(notice) }
+                    row(Text(notice.heading).foregroundColor(notice.kind.color) + Text(" · " + notice.title)) { model.open(notice) }
                         .transition(.opacity)
                 }
                 if model.hovered && model.visibleRows > 0 {
                     ScrollView {
                         VStack(spacing: 0) {
                             ForEach(model.waiting) { notice in
-                                row("\(notice.deviceName ?? notice.device) · \(notice.title) · Needs you") { model.open(notice) }
+                                row(Text("\(notice.deviceName ?? notice.device) · \(notice.title) · ")
+                                    + Text("Needs you").foregroundColor(NotchColors.warning)) { model.open(notice) }
                             }
                             ForEach(model.sessions) { entry in
-                                row("\(entry.deviceName ?? entry.device) · \(entry.title) · \(entry.status)") { model.open(entry) }
+                                row(Text("\(entry.deviceName ?? entry.device) · \(entry.title) · \(entry.status)")) { model.open(entry) }
                             }
                         }.padding(.vertical, 4)
                     }.frame(height: CGFloat(model.visibleRows * 27 + 8))
@@ -170,17 +180,19 @@ struct IslandView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .font(.system(size: 12, weight: .medium)).foregroundStyle(Color(white: 0.94))
-        .background(model.active ? Color.black : .clear)
+        .font(.system(size: 12, weight: .medium)).foregroundStyle(NotchColors.text)
+        .background {
+            if model.active { Color.black }
+        }
         .clipShape(IslandShape())
         .animation(reduceMotion ? nil : .spring(response: 0.27, dampingFraction: 0.83), value: model.hovered)
         .animation(reduceMotion ? nil : .spring(response: 0.27, dampingFraction: 0.83), value: model.popout)
         .preferredColorScheme(.dark)
     }
 
-    private func row(_ title: String, action: @escaping () -> Void) -> some View {
+    private func row(_ title: Text, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(title).lineLimit(1).padding(.horizontal, 14)
+            title.foregroundStyle(NotchColors.text).lineLimit(1).padding(.horizontal, 14)
                 .frame(maxWidth: .infinity, minHeight: 27, alignment: .leading)
                 .contentShape(Rectangle())
         }.buttonStyle(.plain)

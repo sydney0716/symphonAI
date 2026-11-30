@@ -39,22 +39,6 @@ type SavedNote = PreviewNote & { includeScreenshot: boolean }
 type Draft = SavedNote & { index?: number }
 type PreviewProps = PropsRuntime<'sidebar.right.pane.tab'>
 
-const styles = `
-.symphonai-preview{display:flex;flex-direction:column;box-sizing:border-box;height:100%;min-height:0;padding:12px;gap:8px;overflow:auto;color:inherit}
-.symphonai-preview form,.symphonai-preview nav{display:flex;flex-wrap:wrap;gap:6px}
-.symphonai-preview nav{flex-wrap:nowrap;align-items:center}
-.symphonai-preview-address{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.symphonai-preview-frame{flex:1 0 14em;min-height:14em;background:Canvas}
-.symphonai-preview-frame webview{display:flex;width:100%;height:100%}
-.symphonai-preview-frame:has(> .symphonai-app-preview){position:relative;overflow:hidden}
-.symphonai-preview-frame .symphonai-app-preview{position:absolute;transform-origin:top left}
-.symphonai-preview-editor{display:grid;gap:8px;margin:0}
-.symphonai-preview-editor textarea{display:block;box-sizing:border-box;width:100%;min-height:5em;resize:vertical}
-.symphonai-preview-editor img{max-width:100%;max-height:10em;object-fit:contain;object-position:left}
-.symphonai-preview li{margin-block:6px;overflow-wrap:anywhere}
-.symphonai-preview li p{margin:4px 0;white-space:pre-wrap}
-.symphonai-preview button[aria-pressed=true]{outline:2px solid currentColor}
-`
 
 function parseAddress(input: string) {
   try {
@@ -403,7 +387,7 @@ function NativePreview({ sessionId, useTabInfo, bridge, remote }: PreviewProps &
 
 function Preview(props: PreviewProps) {
   const bridge = window.symphonaiShell?.preview
-  return bridge ? <><style>{styles}</style><NativePreview key={props.sessionId} {...props} bridge={bridge} remote={window.symphonaiShell?.computer?.remote === true}/></>
+  return bridge ? <NativePreview key={props.sessionId} {...props} bridge={bridge} remote={window.symphonaiShell?.computer?.remote === true}/>
     : <p>Preview works in the SymphonAI app.</p>
 }
 

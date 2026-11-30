@@ -17,14 +17,6 @@ type PickerProps = PropsRuntime<'conversation.hero.workspace'> & {
   pickWorkspace(id: WorkspaceId, pick: (id: WorkspaceId) => void): void
 }
 
-const styles = `
-:has(>.symphonai-device-picker){reading-flow:flex-visual}
-.symphonai-device-picker{order:-1;display:inline-flex;align-items:center;min-width:0}
-.symphonai-device-picker button.symphonai-device-chip{display:inline-flex;align-items:center;gap:4px;min-width:0;min-height:28px;padding:0 8px;color:var(--dsw-alias-label-primary);background:transparent;border:0;border-radius:var(--dsw-radius-sm);font-size:13px;line-height:20px;font-weight:500;cursor:pointer}
-.symphonai-device-picker .symphonai-device-chip:is(:hover,[aria-expanded=true]){background:var(--dsw-alias-interactive-bg-hover)}
-.symphonai-device-chip svg{flex:none;color:var(--dsw-alias-label-caption)}
-.symphonai-device-chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-`
 
 function HeroPickers({ bridge, context, switchDevice, pickWorkspace, open, anchorRef, selectedId, onPick, onClose, useWorkspaces, useSessions }: PickerProps) {
   const snapshot = useComputerSnapshot(bridge)
@@ -70,7 +62,6 @@ function HeroPickers({ bridge, context, switchDevice, pickWorkspace, open, ancho
       () => { setDirectoryOpen(true) }).catch(() => setError('Could not add the workspace.'))
   }
   return <>
-    <style>{styles}</style>
     <span className="symphonai-device-picker">
       <Menu open={deviceOpen && !open} portal autoFocus selectedId={current?.id} onClose={() => setDeviceOpen(false)}
         anchor={<button type="button" className="symphonai-device-chip" aria-label="Device" aria-haspopup="menu"

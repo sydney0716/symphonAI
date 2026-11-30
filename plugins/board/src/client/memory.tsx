@@ -2,7 +2,7 @@ import { useEffect, useId, useState } from 'react'
 import { Button, IconChevronDownOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { MemoryView } from '../memory.js'
 import { useHubSettings } from './hub-settings.js'
-import { SettingsActions, SettingsMenuItem, settingsTableStyles } from './settings-controls.js'
+import { SettingsActions, SettingsMenuItem } from './settings-controls.js'
 
 type Scope = keyof MemoryView
 type Row = MemoryView[Scope][number]
@@ -28,8 +28,8 @@ function MemoryTable({ heading, rows, readOnly, remove }: {
   heading: string; rows: Row[]; readOnly: boolean; remove(row: Row): void
 }) {
   const caption = useId()
-  return <div className="settings-table-frame">
-    <table className="settings-table" aria-labelledby={caption}>
+  return <div className="symphonai-settings-table-frame">
+    <table className="symphonai-settings-table" aria-labelledby={caption}>
       <caption id={caption}>{heading}</caption>
       <thead><tr><th scope="col">Title</th><th scope="col">Type</th><th scope="col">Age</th>
         {!readOnly && <th scope="col" aria-label="Actions"/>}
@@ -39,7 +39,7 @@ function MemoryTable({ heading, rows, readOnly, remove }: {
           <span className="symphonai-memory-title" tabIndex={0}>{row.title}</span>
         </Tooltip></th>
         <td>{row.type}</td><td>{row.age}</td>
-        {!readOnly && <td className="settings-action-cell">
+        {!readOnly && <td className="symphonai-settings-action-cell">
           <SettingsActions label={'Actions for ' + row.title}>
             <SettingsMenuItem onClick={() => remove(row)}>Remove</SettingsMenuItem>
           </SettingsActions>
@@ -94,7 +94,7 @@ function MemorySection({ session, homeUnavailable }: { session: string; homeUnav
   }
 
   return <section className="symphonai-settings symphonai-memory" aria-label="Memory">
-    <style>{settingsTableStyles}</style>
+
     <h2><Button variant="ghost" size="sm" className="symphonai-memory-disclosure"
       aria-expanded={open} aria-controls={content} onClick={() => {
         setOpen(value => !value)
@@ -104,7 +104,7 @@ function MemorySection({ session, homeUnavailable }: { session: string; homeUnav
       <IconChevronDownOutlineRegular size={14} aria-hidden="true"/>Memory{count === undefined ? '' : ` (${count})`}
     </Button></h2>
     <div className="symphonai-memory-content" id={content} hidden={!open}>
-      {offline && <p role="status"><span className="settings-warning" aria-hidden="true">⚠</span> Home is offline</p>}
+      {offline && <p role="status"><span className="symphonai-settings-warning" aria-hidden="true">⚠</span> Home is offline</p>}
       {error && !(offline && error === 'Home is offline') && <p role="alert">{error}</p>}
       {!snapshot && !error && <p role="status">Loading…</p>}
       {count === 0 && <p>Nothing remembered yet. Tell the Leader what to remember.</p>}
@@ -116,7 +116,7 @@ function MemorySection({ session, homeUnavailable }: { session: string; homeUnav
       </>}
       {confirm && !offline && <div className="symphonai-memory-confirm" role="group" aria-label="Confirm removal">
         <p>Remove “{confirm.row.title}” from memory?</p>
-        <div className="settings-form-actions">
+        <div className="symphonai-settings-form-actions">
           <Button size="sm" variant="outline" autoFocus disabled={removing} onClick={() => setConfirm(undefined)}>Cancel</Button>
           <Button size="sm" disabled={removing} onClick={() => void remove()}>{removing ? 'Removing…' : 'Remove'}</Button>
         </div>
@@ -124,17 +124,3 @@ function MemorySection({ session, homeUnavailable }: { session: string; homeUnav
     </div>
   </section>
 }
-
-export const memoryStyles = `
-.symphonai-memory{margin-block:16px}
-.symphonai-memory h2{margin:0}
-.symphonai-memory .symphonai-memory-disclosure{font:var(--dsw-font-base-16);font-weight:500;padding-inline:0}
-.symphonai-memory-disclosure[aria-expanded=false] svg{transform:rotate(-90deg)}
-.symphonai-memory-content:not([hidden]){display:grid;gap:8px;margin-block-start:8px}
-.symphonai-memory-content p{margin:0}
-.symphonai-memory caption{padding:8px 10px;text-align:start;font-weight:500}
-.symphonai-memory .settings-table :is(th,td){padding:6px 8px}
-.symphonai-memory .settings-action-cell{width:28px}
-.symphonai-memory-title{overflow-wrap:anywhere}
-.symphonai-memory-confirm{display:grid;gap:8px;padding:8px;border:0.5px solid var(--dsw-alias-settings-card-stroke);border-radius:var(--dsw-radius-xl)}
-`

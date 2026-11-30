@@ -45,10 +45,10 @@ export function PricePopup({ providerIds, close }: { providerIds: string[]; clos
     <Input data-modal-autofocus="" aria-label="Search prices" type="search" placeholder="Search models or providers" value={search}
       onChange={event => setSearch(event.currentTarget.value)}/>
     {error && <SettingsWarning message="Prices are unavailable."/>}
-    <div className="settings-table-frame">
+    <div className="symphonai-settings-table-frame">
       {error ? null : !rows ? <p role="status">Loading prices…</p>
         : !visible?.length ? <p role="status">{rows.length ? 'No matching models.' : 'No models for configured API keys.'}</p>
-        : <table className="settings-table"><thead><tr>{columns.map(([key, label]) =>
+        : <table className="symphonai-settings-table"><thead><tr>{columns.map(([key, label]) =>
           <th scope="col" key={key} aria-sort={sort.key === key ? sort.descending ? 'descending' : 'ascending' : undefined}>
             <Button size="sm" onClick={() => setSort({ key, descending: sort.key === key && !sort.descending })}>{label}
               {sort.key === key && <span aria-hidden="true">{sort.descending ? ' ↓' : ' ↑'}</span>}</Button></th>)}</tr></thead>

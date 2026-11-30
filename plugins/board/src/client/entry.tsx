@@ -1,3 +1,4 @@
+import { CodeBlock } from '@deepseek-ai/dsh-client-ui-primitives'
 import { InlineWarning } from './inline-warning.js'
 import type { Entry } from '../work.js'
 
@@ -84,7 +85,7 @@ function WorkEntryBody({ entry, waiting }: { entry: Entry; waiting: boolean }) {
               <summary title={item.timed_out ? 'Timeout' : item.aborted ? 'Cancelled' : `Exit code · ${item.exit_code ?? 'unavailable'}`}>
                 {item.passed ? '✓' : '✗'} Run by the system: {item.command}
               </summary>
-              <pre>{item.output}</pre>
+              <CodeBlock code={item.output} showHeader={false} copyLabel="Copy" copiedLabel="Copied"/>
             </details> : <>
               <span aria-label={item.passed ? 'Passed' : 'Failed'}>{item.passed ? '✓' : '✗'}</span> Agent-claimed: {item.evidence}
             </>}

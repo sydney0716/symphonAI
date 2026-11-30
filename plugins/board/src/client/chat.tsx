@@ -1,10 +1,12 @@
+import { useLayoutEffect } from 'react'
+import { hideChatActivity } from './styles.js'
 import type { ComponentType } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-chat/client'
 import type { ScopeStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
 import { agentName, entryStatus } from './presentation.js'
 import { IconLoadingOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
-import { useActivity, resetActivity, readActivity, hiddenTurns, toolName, activityCss } from './activity.js'
+import { useActivity, resetActivity, readActivity, hiddenTurns, toolName } from './activity.js'
 import type { Actions } from './index.js'
 import { useWork } from './use-work.js'
 
@@ -27,14 +29,19 @@ function StatusStrip(props: ScopeStandardProps<'session'> & Actions) {
   const chat = props.useChat(value => value)
   const [show, toggle] = useActivity(props.sessionId)
   const agents = (projections[props.sessionId]?.values.subagentCatalog ?? []).filter(agent => agent.mode === 'continuable')
-  if (!role.leader) return null
   const waiting = snapshot?.queue?.filter(item => item.state === 'queued' || item.state === 'held').length ?? 0
   const anyRunning = agents.some(agent => statuses.get(agent.id)?.running === true)
-  const turns = readActivity(chat)
-  const hidden = hiddenTurns(turns, anyRunning, show)
-  const calls = chat.order.filter(key => { const node = chat.nodes.get(key); return node !== undefined && toolName(node) === 'agent' })
-  const css = activityCss(props.sessionId, hidden, calls, chat.timeline.turnOrder.at(-1))
-  return <><style>{css}</style>{(agents.length > 0 || waiting > 0 || snapshot?.stop?.active) ? <div className="symphonai-status-strip" aria-label="Agents">
+  useLayoutEffect(() => {
+    if (!role.leader) return
+    const hidden = hiddenTurns(readActivity(chat), anyRunning, show)
+    const calls = chat.order.filter(key => {
+      const node = chat.nodes.get(key)
+      return node !== undefined && toolName(node) === 'agent'
+    })
+    return hideChatActivity(props.sessionId, hidden, calls, chat.timeline.turnOrder.at(-1))
+  }, [role.leader, props.sessionId, chat, anyRunning, show])
+  if (!role.leader || !(agents.length > 0 || waiting > 0 || snapshot?.stop?.active)) return null
+  return <div className="symphonai-status-strip" aria-label="Agents">
     {snapshot?.stop?.active ? <button type="button" onClick={props.openAgents}>Stopped</button> : null}
     {agents.map((agent, index) => {
       const saved = snapshot?.agents.find(saved => saved.id === agent.id)
@@ -50,7 +57,7 @@ function StatusStrip(props: ScopeStandardProps<'session'> & Actions) {
     })}
     {waiting > 0 ? <button type="button" onClick={props.openAgents}>{waiting} waiting</button> : null}
     <button type="button" className="symphonai-show-activity" aria-pressed={show} onClick={toggle}>{show ? 'Hide activity' : 'Show activity'}</button>
-  </div> : null}</>
+  </div>
 }
 
 /** Only the exact first runtime prefix is removed from a cloned display value. */

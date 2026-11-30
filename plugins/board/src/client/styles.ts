@@ -1,0 +1,824 @@
+const styles = `
+.symphonai-agents-action {
+  font: var(--dsw-font-xs-13);
+  min-height: 28px;
+  color: inherit;
+  background: none;
+  border: 1px solid var(--dsw-alias-border-l3);
+  border-radius: var(--dsw-radius-sm);
+  padding: 4px 8px;
+  cursor: pointer;
+  white-space: normal;
+}
+
+.symphonai-agents-panel {
+  box-sizing: border-box;
+  padding: 16px;
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-s-14);
+  overflow: auto;
+  min-width: 0;
+  height: 100%;
+}
+
+.symphonai-settings section {
+  margin-block: 24px;
+}
+
+.symphonai-settings small {
+  font: var(--dsw-font-xxs-12);
+}
+
+.symphonai-settings input[type=number] {
+  width: 7em;
+}
+
+.symphonai-settings fieldset {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0;
+  min-width: 0;
+}
+
+.symphonai-settings label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.symphonai-settings select {
+  max-width: 100%;
+  min-width: 0;
+  font: var(--dsw-font-xs-13);
+  color: inherit;
+  background: var(--dsw-alias-bg-layer-1);
+}
+
+.symphonai-agents-panel h2 {
+  font: var(--dsw-font-s-strong-14);
+  margin: 0 0 16px;
+}
+
+.symphonai-agents-panel > h2:first-child {
+  font: var(--dsw-font-l-20);
+}
+
+.symphonai-agents-panel[aria-label="Agents"] > div > section + section > h2 {
+  margin-block-start: 24px;
+}
+
+.symphonai-agents-panel ul {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0;
+}
+
+.symphonai-agents-panel li {
+  margin: 4px 0;
+}
+
+.symphonai-agents-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 12px 8px;
+  border: 0;
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-card-fill);
+  color: inherit;
+  font: var(--dsw-font-xs-13);
+  text-align: left;
+  cursor: pointer;
+}
+
+.symphonai-agents-row:hover {
+  background: var(--dsw-alias-card-fill-hover);
+}
+
+.symphonai-agents-row :is(.symphonai-agents-title,.symphonai-agents-status) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.symphonai-agents-label {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.symphonai-agents-status {
+  max-width: 45%;
+}
+
+.symphonai-decisions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.symphonai-usage-total {
+  overflow-wrap: anywhere;
+}
+
+.symphonai-work-entry {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--dsw-alias-border-l2);
+  overflow-wrap: anywhere;
+}
+
+.symphonai-work-entry h3 {
+  font: var(--dsw-font-s-strong-14);
+  margin: 12px 0 8px;
+}
+
+.symphonai-work-entry h4 {
+  font: var(--dsw-font-s-strong-14);
+  margin: 8px 0 4px;
+}
+
+.symphonai-work-entry p {
+  white-space: pre-wrap;
+  font: var(--dsw-font-s-14);
+  margin: 4px 0;
+}
+
+.symphonai-work-entry ol {
+  list-style: decimal;
+  padding-left: 24px;
+}
+
+.symphonai-work-entry ul {
+  list-style: disc;
+  padding-left: 16px;
+}
+
+.symphonai-status-strip {
+  box-sizing: border-box;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: calc(100% - var(--dsh-composer-side-clearance) - var(--dsh-composer-side-clearance) - var(--dsh-composer-dock-inset) - var(--dsh-composer-dock-inset));
+  max-width: calc(var(--dsh-composer-card-max-width) - var(--dsh-composer-dock-inset) - var(--dsh-composer-dock-inset));
+  margin: 0 auto;
+  padding: 8px 12px;
+  white-space: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.symphonai-status-strip button {
+  min-height: 28px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: var(--dsw-font-xxs-12);
+  padding: 4px;
+  cursor: pointer;
+}
+
+.symphonai-show-activity {
+  margin-left: auto;
+}
+
+.symphonai-status-spinner {
+  display: inline-flex;
+  animation: symphonai-status-spin 1s linear infinite;
+}
+
+@keyframes symphonai-status-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .symphonai-status-spinner {
+    animation: none;
+  }
+}
+
+.symphonai-status-strip button:focus-visible,.symphonai-agents-action:focus-visible,.symphonai-agents-row:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: var(--dsw-focus-ring-width);
+}
+
+.symphonai-memory {
+  margin-block: 16px;
+}
+
+.symphonai-memory h2 {
+  margin: 0;
+}
+
+.symphonai-memory .symphonai-memory-disclosure {
+  font: var(--dsw-font-s-strong-14);
+  padding-inline: 0;
+}
+
+.symphonai-memory-disclosure[aria-expanded=false] svg {
+  transform: rotate(-90deg);
+}
+
+.symphonai-memory-content:not([hidden]) {
+  display: grid;
+  gap: 8px;
+  margin-block-start: 8px;
+}
+
+.symphonai-memory-content p {
+  margin: 0;
+}
+
+.symphonai-memory caption {
+  padding: 8px;
+  text-align: start;
+  font: var(--dsw-font-xs-strong-13);
+}
+
+.symphonai-memory .symphonai-settings-table :is(th,td) {
+  padding: 8px;
+}
+
+.symphonai-memory .symphonai-settings-action-cell {
+  width: 28px;
+}
+
+.symphonai-memory-title {
+  overflow-wrap: anywhere;
+}
+
+.symphonai-memory-confirm {
+  display: grid;
+  gap: 8px;
+  padding: 8px;
+  border: 0.5px solid var(--dsw-alias-settings-card-stroke);
+  border-radius: var(--dsw-radius-xl);
+}
+
+.symphonai-settings {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  container-type: inline-size;
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-xs-13);
+}
+
+.symphonai-settings .symphonai-settings-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.symphonai-settings .symphonai-settings-heading h2 {
+  margin: 0;
+  font: var(--dsw-font-l-20);
+}
+
+.symphonai-settings .symphonai-settings-heading h3 {
+  margin: 0;
+  font: var(--dsw-font-s-strong-14);
+}
+
+.symphonai-settings .symphonai-settings-actions,.symphonai-settings-select-wrap {
+  min-width: 0;
+}
+
+.symphonai-settings-select-wrap {
+  display: block;
+}
+
+.symphonai-settings-select {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.symphonai-settings-select>span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.symphonai-settings-select>span:last-child {
+  flex: none;
+}
+
+.symphonai-settings-warning {
+  color: var(--dsw-alias-state-warn-label);
+  margin-inline-start: 4px;
+}
+
+.symphonai-settings .symphonai-settings-muted {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.symphonai-settings .symphonai-settings-table-frame {
+  border: 0.5px solid var(--dsw-alias-settings-card-stroke);
+  border-radius: var(--dsw-radius-xl);
+  background: var(--dsw-alias-settings-card-fill);
+  overflow: auto;
+}
+
+.symphonai-settings .symphonai-settings-table,.symphonai-settings-modal .symphonai-settings-table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: start;
+}
+
+.symphonai-settings .symphonai-settings-table :is(th,td),.symphonai-settings-modal .symphonai-settings-table :is(th,td) {
+  padding: 8px;
+  border-block-end: 0.5px solid var(--dsw-alias-border-l3);
+  vertical-align: middle;
+  text-align: start;
+}
+
+.symphonai-settings .symphonai-settings-table th,.symphonai-settings-modal .symphonai-settings-table th {
+  font: var(--dsw-font-xs-strong-13);
+}
+
+.symphonai-settings .symphonai-settings-table tbody tr:last-child :is(th,td),.symphonai-settings-modal .symphonai-settings-table tbody tr:last-child td {
+  border-block-end: 0;
+}
+
+.symphonai-settings .symphonai-settings-table thead {
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xs-strong-13);
+}
+
+.symphonai-settings .symphonai-settings-role-column {
+  width: 24%;
+}
+
+.symphonai-settings .symphonai-settings-limit-column {
+  width: 15%;
+}
+
+.symphonai-settings .symphonai-settings-date-column {
+  width: 23%;
+}
+
+.symphonai-settings .symphonai-settings-action-column,.symphonai-settings-action-cell {
+  width: 40px;
+}
+
+.symphonai-settings .symphonai-settings-table tr:not(:hover):not(:focus-within) .symphonai-settings-actions:not(:has([aria-expanded=true])) {
+  opacity: 0;
+}
+
+.symphonai-settings .symphonai-settings-cell {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-inline-size: 0;
+}
+
+.symphonai-settings .symphonai-settings-awake {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.symphonai-settings .symphonai-settings-awake code {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.symphonai-settings .symphonai-settings-awake-action {
+  flex: none;
+  white-space: nowrap;
+}
+
+.symphonai-settings .symphonai-settings-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-state-idle-primary);
+  margin-inline-end: 8px;
+}
+
+.symphonai-settings .symphonai-settings-dot[data-state=connected] {
+  background: var(--dsw-alias-state-success-primary);
+}
+
+.symphonai-settings .symphonai-settings-dot[data-state=reconnecting] {
+  background: var(--dsw-alias-state-warn-primary);
+}
+
+.symphonai-settings-provider-actions,.symphonai-settings-form-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.symphonai-settings-provider-picker {
+  display: grid;
+  gap: 8px;
+  min-width: min(300px,70vw);
+}
+
+.symphonai-settings-provider-picker ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 40vh;
+  overflow: auto;
+}
+
+.symphonai-settings-provider-picker li button {
+  display: flex;
+  width: 100%;
+  justify-content: flex-start;
+}
+
+.symphonai-settings-modal .symphonai-settings-form {
+  display: grid;
+  gap: 12px;
+}
+
+.symphonai-settings-modal .symphonai-settings-form label {
+  display: grid;
+  gap: 8px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.symphonai-settings-modal .symphonai-settings-form-actions {
+  margin-block-start: 8px;
+}
+
+.symphonai-settings-modal .symphonai-settings-form-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.symphonai-price-popup {
+  width: min(800px,calc(100vw - 32px));
+}
+
+.symphonai-price-popup .symphonai-settings-table-frame {
+  max-height: 60vh;
+  overflow: auto;
+}
+
+.symphonai-price-popup .symphonai-settings-table th button {
+  padding-inline: 0;
+  min-inline-size: 0;
+  text-align: start;
+  white-space: normal;
+}
+
+.symphonai-price-popup .symphonai-settings-table td {
+  overflow-wrap: anywhere;
+}
+
+.symphonai-provider-name-row {
+  display: flex;
+  gap: 4px;
+  align-items: baseline;
+}
+
+.symphonai-phones-qr {
+  width: min(210px,100%);
+  height: auto;
+  image-rendering: pixelated;
+}
+
+@media (hover:none) {
+  .symphonai-settings .symphonai-settings-table .symphonai-settings-actions {
+    opacity: 1!important;
+  }
+}
+
+.symphonai-computer-tree {
+  min-height: 0;
+  overflow: auto;
+  flex: 1 1 auto;
+  padding: 4px 8px;
+  font: inherit;
+}
+
+.symphonai-computer-tree ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.symphonai-computer-tree details details {
+  margin-left: 12px;
+}
+
+.symphonai-computer-tree summary {
+  min-height: 28px;
+  padding: 4px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.symphonai-computer-tree button {
+  font: var(--dsw-font-xs-13);
+  min-height: 28px;
+  color: inherit;
+  background: none;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  cursor: pointer;
+  padding: 4px 8px;
+  text-align: left;
+}
+
+.symphonai-computer-tree button:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.symphonai-computer-tree button:disabled {
+  cursor: default;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.symphonai-computer-tree summary button {
+  font: var(--dsw-font-xs-strong-13);
+}
+
+.symphonai-computer-tree .symphonai-computer-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-state-idle-primary);
+  margin-inline: 4px;
+}
+
+.symphonai-computer-tree [data-state=connected]>.symphonai-computer-dot {
+  background: var(--dsw-alias-state-success-primary);
+}
+
+.symphonai-computer-tree [data-state=reconnecting]>.symphonai-computer-dot {
+  background: var(--dsw-alias-state-warn-primary);
+}
+
+.symphonai-computer-tree .symphonai-computer-offline ul {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.symphonai-computer-tree .symphonai-conversation-row {
+  display: flex;
+  width: 100%;
+  gap: 4px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.symphonai-computer-tree .symphonai-conversation-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.symphonai-computer-tree .symphonai-conversation-row small {
+  white-space: nowrap;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xxs-12);
+}
+
+.symphonai-computer-tree .symphonai-conversation-row[aria-current] {
+  background: var(--dsw-alias-interactive-bg-active);
+  font: var(--dsw-font-xs-strong-13);
+}
+
+:has(>.symphonai-device-picker) {
+  reading-flow: flex-visual;
+}
+
+.symphonai-device-picker {
+  order: -1;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.symphonai-device-picker button.symphonai-device-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  min-height: 28px;
+  padding: 0 8px;
+  color: var(--dsw-alias-label-primary);
+  background: none;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  font: var(--dsw-font-xs-strong-13);
+  cursor: pointer;
+}
+
+.symphonai-device-picker .symphonai-device-chip:is(:hover,[aria-expanded=true]) {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.symphonai-device-chip svg {
+  flex: none;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.symphonai-device-chip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.symphonai-preview {
+  font: var(--dsw-font-s-14);
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  height: 100%;
+  min-height: 0;
+  padding: 12px;
+  gap: 8px;
+  overflow: auto;
+  color: inherit;
+}
+
+.symphonai-preview form,.symphonai-preview nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.symphonai-preview nav {
+  flex-wrap: nowrap;
+  align-items: center;
+}
+
+.symphonai-preview-address {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.symphonai-preview-frame {
+  flex: 1 0 14em;
+  min-height: 14em;
+  background: var(--dsw-alias-bg-base);
+}
+
+.symphonai-preview-frame webview {
+  display: flex;
+  width: 100%;
+  height: 100%;
+}
+
+.symphonai-preview-frame:has(> .symphonai-app-preview) {
+  position: relative;
+  overflow: hidden;
+}
+
+.symphonai-preview-frame .symphonai-app-preview {
+  position: absolute;
+  transform-origin: top left;
+}
+
+.symphonai-preview-editor {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+}
+
+.symphonai-preview-editor textarea {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 5em;
+  resize: vertical;
+}
+
+.symphonai-preview-editor img {
+  max-width: 100%;
+  max-height: 10em;
+  object-fit: contain;
+  object-position: left;
+}
+
+.symphonai-preview li {
+  margin-block: 8px;
+  overflow-wrap: anywhere;
+}
+
+.symphonai-preview li p {
+  margin: 4px 0;
+  white-space: pre-wrap;
+}
+
+.symphonai-preview button[aria-pressed=true] {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-alias-border-selected);
+}
+
+.symphonai-hero-frame [class$="_fishHitbox"] {
+  width: auto;
+  height: auto;
+  cursor: default;
+}
+
+.symphonai-hero-frame [class$="_titleGroup"] {
+  display: none;
+}
+
+.symphonai-hero-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* The pinned Harness slots still own the menu rows and settings navigation. */
+[class*="_signedOutMenu"] [class$="_itemWrap"] ~ [class$="_itemWrap"] {
+  display: none;
+}
+
+[data-shortcut-modal="settings"] nav button:has(>span:last-child:empty) {
+  display: none;
+}
+
+.symphonai-settings-icon {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  color: var(--dsw-alias-brand-primary);
+  font: var(--dsw-font-l-20);
+}
+
+.symphonai-settings-icon[data-small] {
+  font: var(--dsw-font-s-14);
+}
+
+.symphonai-preview-chip {
+  display: inline-block;
+  max-width: 100%;
+  border: 1px solid var(--dsw-alias-border-l3);
+  border-radius: var(--dsw-radius-sm);
+  padding-inline: 4px;
+  font: var(--dsw-font-xxs-12);
+  vertical-align: baseline;
+  overflow-wrap: anywhere;
+}
+
+[data-preview-note-details] {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: var(--dsw-font-markdown-code-block);
+}
+`
+
+let stylesheet: HTMLStyleElement | undefined
+
+export function mountStyles() {
+  const style = document.createElement('style')
+  style.dataset.symphonaiBoard = ''
+  style.textContent = styles
+  document.head.append(style)
+  stylesheet = style
+  return () => {
+    style.remove()
+    stylesheet = undefined
+  }
+}
+
+function cssString(value: string): string {
+  return '"' + Array.from(value, char => '\\' + char.codePointAt(0)!.toString(16) + ' ').join('') + '"'
+}
+
+export function hideChatActivity(session: string, hidden: readonly number[], agentCalls: readonly string[], latest?: number) {
+  const flow = `[data-conversation-content][data-conversation-session=${cssString(session)}] [data-slot="conversation.chat.flow"]`
+  const selectors = [
+    ...hidden.map(turn => `${flow} [data-chat-turn="${turn}"]`),
+    ...agentCalls.map(key => `${flow} [data-chat-node-key=${cssString(key)}]`),
+  ]
+  if (latest !== undefined && hidden.includes(latest)) selectors.push(`${flow} [data-chat-running]`)
+  const sheet = stylesheet?.sheet
+  if (!sheet || !selectors.length) return
+  const index = sheet.insertRule(`${selectors.join(',')}{display:none!important}`, sheet.cssRules.length)
+  const rule = sheet.cssRules[index]
+  return () => {
+    const current = Array.from(sheet.cssRules).indexOf(rule)
+    if (current >= 0) sheet.deleteRule(current)
+  }
+}

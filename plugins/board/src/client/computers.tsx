@@ -41,24 +41,6 @@ export function useComputerSnapshot(bridge: ComputersBridge | undefined) {
   return data
 }
 
-const styles = `
-.symphonai-computer-tree{min-height:0;overflow:auto;flex:1 1 auto;padding:4px 8px;font:inherit}
-.symphonai-computer-tree ul{list-style:none;margin:0;padding:0}
-.symphonai-computer-tree details details{margin-left:12px}
-.symphonai-computer-tree summary{padding:5px 3px;cursor:pointer;overflow-wrap:anywhere}
-.symphonai-computer-tree button{font:inherit;color:inherit;background:transparent;border:0;border-radius:5px;cursor:pointer;padding:4px 6px;text-align:left}
-.symphonai-computer-tree button:hover{background:color-mix(in srgb,currentColor 10%,transparent)}
-.symphonai-computer-tree button:disabled{cursor:default;opacity:.6}
-.symphonai-computer-tree summary button{font-weight:600}
-.symphonai-computer-tree .computer-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#87919f;margin-inline:4px}
-.symphonai-computer-tree [data-state=connected]>.computer-dot{background:#2f9c64}
-.symphonai-computer-tree [data-state=reconnecting]>.computer-dot{background:#b67a13}
-.symphonai-computer-tree .computer-offline ul{opacity:.55}
-.symphonai-computer-tree .conversation-row{display:flex;width:100%;gap:5px;align-items:center;justify-content:space-between}
-.symphonai-computer-tree .conversation-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.symphonai-computer-tree .conversation-row small{white-space:nowrap;opacity:.75}
-.symphonai-computer-tree .conversation-row[aria-current]{background:color-mix(in srgb,currentColor 13%,transparent)}
-`
 
 function timeLabel(time: number) {
   if (!Number.isFinite(time) || time <= 0) return ''
@@ -148,9 +130,9 @@ function ComputerTree({ bridge, useSessions, useSessionStatus, useWorkspaces, us
     {[...rows].sort((a, b) => b.updatedAt - a.updatedAt).map(item => {
       const current = active && item.id === selectedConversation
       return <li key={item.id}>
-        <button type="button" className="conversation-row" aria-current={current ? 'page' : undefined}
+        <button type="button" className="symphonai-conversation-row" aria-current={current ? 'page' : undefined}
           onClick={() => run(bridge.openConversation(computerId, item.id), computerId)}>
-          <span className="conversation-title">{item.title}</span>
+          <span className="symphonai-conversation-title">{item.title}</span>
           {!disabled && item.waiting ? <small aria-label="Waiting">Waiting</small> : !disabled && item.running ? <small aria-label="Running">Running</small> : null}
           <small title={item.updatedAt ? new Date(item.updatedAt).toLocaleString() : undefined}>{timeLabel(item.updatedAt)}</small>
         </button>
@@ -159,7 +141,6 @@ function ComputerTree({ bridge, useSessions, useSessionStatus, useWorkspaces, us
   </ul>
   if (!wide) return <button type="button" aria-label="Show computers" title="Show computers" onClick={expandSidebar}>▤</button>
   return <div className="symphonai-computer-tree" aria-label="Computers" ref={bindScrollerRef}>
-    <style>{styles}</style>
     {snapshot?.computers.map(computer => {
       const active = computer.id === snapshot.selected
       const disabled = computer.state !== 'connected'
@@ -168,11 +149,11 @@ function ComputerTree({ bridge, useSessions, useSessionStatus, useWorkspaces, us
         const closed = !event.currentTarget.open
         if (closed !== computer.collapsed) run(bridge.setCollapsed(computer.id, closed), computer.id)
       }}>
-        <summary data-state={computer.state}><span className="computer-dot" role="img" aria-label={computer.state} title={computer.state}/>
+        <summary data-state={computer.state}><span className="symphonai-computer-dot" role="img" aria-label={computer.state} title={computer.state}/>
           <strong>{computer.label}</strong>
           <InlineWarning message={[computer.error, (failure?.id ? failure.id === computer.id : active) ? failure?.text : undefined].filter(Boolean).join(' · ')}/>
         </summary>
-        <div className={disabled ? 'computer-offline' : undefined}>
+        <div className={disabled ? 'symphonai-computer-offline' : undefined}>
           {disabled && computer.remote && <button type="button" onClick={() => run(bridge.reconnect(computer.id), computer.id)}>Reconnect</button>}
           {computer.error && computer.canCopy && <button type="button" onClick={() => run(bridge.copyCommand(computer.id), computer.id)}>Copy command</button>}
           {catalog?.workspaces.filter(workspace => workspace.conversations.length > 0).map(workspace => <details key={workspace.id} open>

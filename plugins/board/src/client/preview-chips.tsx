@@ -146,10 +146,9 @@ const rule: UserTextRule<'symphonai-preview-note'> = {
 
 export function PreviewChip({ selector, page, html, styles }: NoteData) {
   return <HoverCard inline grouped anchor={<span tabIndex={0} data-preview-note-chip=""
-    style={{ display: 'inline-block', maxWidth: '100%', border: '1px solid currentColor', borderRadius: '999px',
-      paddingInline: '0.45em', fontSize: '0.9em', verticalAlign: 'baseline', overflowWrap: 'anywhere' }}>
+    className="symphonai-preview-chip">
     ◎ {selector} · {page}
-  </span>} content={<pre data-preview-note-details="" style={{ margin: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+  </span>} content={<pre data-preview-note-details="">
     {`HTML: ${html}\nStyle: ${styles}`}
   </pre>}/>
 }

@@ -41,10 +41,10 @@ export function AwakeSetting() {
   if (!value?.needsPermission) return null
   const command = value.permission?.command
   return <div aria-label="Ubuntu sleep permission">
-    {command ? <div className="settings-awake">
+    {command ? <div className="symphonai-settings-awake">
       <span>Keep-awake needs permission<InlineWarning message={message === 'failed' ? 'Could not copy the command.' : undefined}/></span>
       <Tooltip label={command}><code title={command} tabIndex={0}>{command}</code></Tooltip>
-      <span className="settings-awake-action">
+      <span className="symphonai-settings-awake-action">
         <Button size="sm" variant="outline" onClick={async () => {
           try { await navigator.clipboard.writeText(command); setMessage('copied') }
           catch { setMessage('failed') }

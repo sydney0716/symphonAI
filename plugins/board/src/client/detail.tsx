@@ -1,3 +1,4 @@
+import { CodeBlock } from '@deepseek-ai/dsh-client-ui-primitives'
 import { InlineWarning } from './inline-warning.js'
 import { LoopCost } from './usage.js'
 import type { LoopUsage } from '../usage.js'
@@ -34,7 +35,7 @@ function Report({ report }: { report: NonNullable<Entry['report']> }) {
     <h4>Report</h4>
     {'criteria' in report && <ol>{report.criteria.map(item => <li key={item.number}>{item.met ? '✓' : '✗'} {item.evidence}</li>)}</ol>}
     {'checks' in report && report.checks?.map(check => 'source' in check
-      ? <details key={check.number}><summary title={`Exit code · ${check.exit_code ?? '—'}`}>{check.passed ? '✓' : '✗'} {check.command} · run by the system</summary><pre>{check.output}</pre></details>
+      ? <details key={check.number}><summary title={`Exit code · ${check.exit_code ?? '—'}`}>{check.passed ? '✓' : '✗'} {check.command} · run by the system</summary><CodeBlock code={check.output} showHeader={false} copyLabel="Copy" copiedLabel="Copied"/></details>
       : <p key={check.number}>{check.passed ? '✓' : '✗'} {check.evidence} · agent-claimed</p>)}
     {'validation' in report && <p>{report.validation}</p>}
     <p>{report.summary}</p>
@@ -93,7 +94,7 @@ export function CardDetail({ card, cards, session, open, back, conversation, act
     {loop && <>
       <p>Base commit {loop.base}</p>
       {!!loopSpecs.length && <><h4>Specs</h4><ul>{loopSpecs.map(item => <li key={item.id}>{link(item.id, item.id + ' · ' + item.title)}{' '}<span title={item.status}>· {item.state}</span><InlineWarning message={item.entry?.error}/></li>)}</ul></>}
-      {loop.final_checks?.map((check,index) => <details key={index}><summary title={`Exit code · ${check.exit_code ?? '—'}`}>{check.passed ? '✓' : '✗'} {check.command}</summary><pre>{check.output}</pre></details>)}
+      {loop.final_checks?.map((check,index) => <details key={index}><summary title={`Exit code · ${check.exit_code ?? '—'}`}>{check.passed ? '✓' : '✗'} {check.command}</summary><CodeBlock code={check.output} showHeader={false} copyLabel="Copy" copiedLabel="Copied"/></details>)}
       {loop.merged && <p>Merged into {loop.merged.into} · {loop.merged.commit}{loop.merged.branch_deleted && ' · branch removed'}</p>}
       <Changes key={loop.id} session={session} item={loop.id}/>
     </>}

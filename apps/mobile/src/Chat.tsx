@@ -18,7 +18,7 @@ function DecisionCard({ item, canAnswer, answer }: { item: Pending; canAnswer: b
     void answer(answerValue).catch(failure => setError(errorText(failure)))
   }
   return <View style={{ gap: theme.spacing.sm, padding: theme.spacing.lg, backgroundColor: theme.sidebar,
-    borderRadius: theme.spacing.md, borderWidth: 1, borderColor: theme.border }}>
+    borderRadius: theme.radius.md, borderWidth: 1, borderColor: theme.border }}>
     <Body weight="bold">{title}</Body>
     <Body>{item.title}</Body>
     {item.tool ? <Body>{item.tool}</Body> : null}
@@ -28,7 +28,7 @@ function DecisionCard({ item, canAnswer, answer }: { item: Pending; canAnswer: b
       item.status === 'sending' ? <Body>Sending answer…</Body> : canAnswer ? <>
         {item.options.map(option => <Pressable key={option.label} accessibilityRole={item.multi ? 'checkbox' : 'button'}
           accessibilityState={item.multi ? { checked: selected.includes(option.label) } : undefined}
-          style={{ borderWidth: 1, borderColor: theme.border, borderRadius: theme.spacing.sm, padding: theme.spacing.md,
+          style={{ borderWidth: 1, borderColor: theme.border, borderRadius: theme.radius.sm, padding: theme.spacing.md,
             backgroundColor: selected.includes(option.label) ? theme.selected : theme.surface }}
           onPress={() => {
             if (item.multi) setSelected(old => old.includes(option.label) ? old.filter(value => value !== option.label) : [...old, option.label])
@@ -48,7 +48,7 @@ function DecisionCard({ item, canAnswer, answer }: { item: Pending; canAnswer: b
         {item.summary ? <Body>{item.summary}</Body> : null}
         {showsCustom ? <TextInput accessibilityLabel="Your answer" placeholder="Your answer" value={custom} onChangeText={setCustom}
           placeholderTextColor={theme.offline} style={{ ...theme.type.body, padding: theme.spacing.sm, color: theme.text,
-            backgroundColor: theme.surface, borderWidth: 1, borderColor: theme.border, borderRadius: theme.spacing.sm }} /> : null}
+            backgroundColor: theme.surface, borderWidth: 1, borderColor: theme.border, borderRadius: theme.radius.sm }} /> : null}
         {item.multi || showsCustom ? <Action label="Submit answer" primary disabled={!selected.length && !custom.trim()}
           onPress={() => submit({ selected, ...(showsCustom && custom.trim() ? { custom: custom.trim() } : {}) })} /> : null}
       </> : null}
@@ -59,7 +59,7 @@ function DecisionCard({ item, canAnswer, answer }: { item: Pending; canAnswer: b
 function TranscriptRow({ item }: { item: TranscriptItem }) {
   const theme = useTheme()
   const [expanded, setExpanded] = useState(false)
-  if (item.kind === 'tool') return <View style={{ borderWidth: 1, borderColor: theme.border, borderRadius: theme.spacing.sm }}>
+  if (item.kind === 'tool') return <View style={{ borderWidth: 1, borderColor: theme.border, borderRadius: theme.radius.sm }}>
     <Pressable accessibilityRole="button" accessibilityState={{ expanded }} onPress={() => setExpanded(value => !value)}
       style={{ padding: theme.spacing.md, flexDirection: 'row', justifyContent: 'space-between', gap: theme.spacing.sm }}>
       <Body lines={1} weight="600" style={{ flex: 1 }}>{item.name ?? item.summary ?? 'Tool'}</Body>
@@ -69,7 +69,7 @@ function TranscriptRow({ item }: { item: TranscriptItem }) {
   </View>
   if (item.kind === 'assistant') return <Markdown text={item.text ?? ''} />
   return <View style={item.kind === 'user' ? { alignSelf: 'flex-end', maxWidth: '92%',
-    padding: theme.spacing.md, borderRadius: theme.spacing.lg, backgroundColor: theme.selected } : undefined}>
+    padding: theme.spacing.md, borderRadius: theme.radius.lg, backgroundColor: theme.selected } : undefined}>
     <Body>{item.text}</Body>
   </View>
 }
@@ -114,7 +114,7 @@ export default function Chat({ model, route, running }: { model: Mobile; route: 
       <TextInput multiline maxLength={16000} accessibilityLabel="Message" editable={!disabled} value={model.draft}
         onChangeText={model.edit} placeholder={online ? 'Message' : reason} placeholderTextColor={theme.offline}
         style={{ ...theme.type.body, flex: 1, minHeight: 44, maxHeight: 148, padding: theme.spacing.sm, color: theme.text,
-          backgroundColor: theme.sidebar, borderRadius: theme.spacing.sm }} />
+          backgroundColor: theme.sidebar, borderRadius: theme.radius.sm }} />
       {running ? <Action label="Stop" disabled={disabled} onPress={model.stop} /> : null}
       <Action label="Send" primary disabled={disabled || !model.draft.trim()} onPress={() => { bottom.current = true; model.send() }} />
     </View> : null}

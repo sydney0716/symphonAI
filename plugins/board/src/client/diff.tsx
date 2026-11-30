@@ -1,3 +1,4 @@
+import { CodeBlock } from '@deepseek-ai/dsh-client-ui-primitives'
 import { InlineWarning } from './inline-warning.js'
 import { useState } from 'react'
 import type { DiffResult } from '../diff.js'
@@ -37,9 +38,9 @@ export function Changes({ session, item }: { session: string; item: string }) {
       const lines = file.patch?.split('\n') ?? []
       return <details key={index} open={lines.length > 0 && lines.length <= 300}>
         <summary>{file.path}{stats && ' (' + stats + ')'}</summary>
-        {file.patch && <pre style={{overflow: 'auto'}}>{lines.map((line, number) =>
-          <span key={number} style={{ color: /^\+(?!\+\+)/u.test(line) ? 'var(--dsh-success, #268342)' : /^-(?!--)/u.test(line) ? 'var(--dsh-danger, #c04444)' : undefined }}>{line}{'\n'}</span>
-        )}{file.cut && 'Diff cut here.'}</pre>}
+        {file.patch && <CodeBlock code={file.patch} lang="diff" lineNumbers showHeader={false}
+          copyLabel="Copy" copiedLabel="Copied"/>}
+        {file.cut && <p>Diff cut here.</p>}
       </details>
     })}
   </details>

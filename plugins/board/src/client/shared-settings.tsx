@@ -29,13 +29,6 @@ export function registerRemoteSettings(ctx: Context) {
     name: 'settings.action', id: 'open-document', order: 0, priority: -10,
   }, OpenMacConfiguration))
   ctx.effect(() => {
-    // The stock navigation enumerates all entries, including shadowed ones.
-    const style = document.createElement('style')
-    style.textContent = '[data-shortcut-modal="settings"] nav button:has(>span:last-child:empty){display:none}'
-    document.head.append(style)
-    return () => style.remove()
-  })
-  ctx.effect(() => {
     let dispose: (() => void) | undefined
     let revision = 0
     const refresh = () => {

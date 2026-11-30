@@ -117,7 +117,7 @@ Use Harness's UI kit (`@deepseek-ai/dsh-client-ui-primitives`) before writing ou
 ## Native surfaces
 
 - **Android:** `pnpm --filter @symphonai/mobile theme` generates `theme.generated.ts` from Harness's theme. Components use only those names, in light and dark.
-- **Notch:** always dark, to blend with the notch. Its colours are generated from Harness's dark palette in the same way: text, secondary text, warning, error, success and done. It never hard-codes a colour.
+- **Notch:** always dark, to blend with the notch. Its colours are generated from Harness's dark palette in the same way: text, secondary text, warning, error, success and done. Its background is pure black, the one hard-coded colour, because it must match the hardware notch.
 
 ## Review
 

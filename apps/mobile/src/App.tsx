@@ -47,7 +47,7 @@ function Drawer({ model, close, open, chosen, navigate }: {
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingVertical: theme.spacing.sm }}>
         {waiting.length ? <View style={{ marginBottom: theme.spacing.md }}>
           <Row title="Waiting" value={`${waiting.length} ${isFolded('waiting') ? '›' : '⌄'}`} onPress={() => fold('waiting')} />
-          {!isFolded('waiting') ? waiting.map(route => <Row key={routeKey(route)} title={route.title} indent={12}
+          {!isFolded('waiting') ? waiting.map(route => <Row key={routeKey(route)} title={route.title} indent={theme.spacing.md}
             value={route.computer === 'mac' ? 'This Mac' : 'Ubuntu'} onPress={() => open(route)} />) : null}
         </View> : null}
         <Body weight="bold" style={{ paddingHorizontal: theme.spacing.md, paddingVertical: theme.spacing.sm }}>Sessions</Body>
@@ -60,9 +60,9 @@ function Drawer({ model, close, open, chosen, navigate }: {
             {!isFolded(device.id) ? workspaces.map(({ workspace, conversations }) => {
               const key = `${device.id}:${workspace.id}`
               return <View key={key}>
-                <Row title={workspace.title} value={isFolded(key) ? '›' : '⌄'} indent={12} offline={offline || workspace.available === false} onPress={() => fold(key)} />
+                <Row title={workspace.title} value={isFolded(key) ? '›' : '⌄'} indent={theme.spacing.md} offline={offline || workspace.available === false} onPress={() => fold(key)} />
                 {!isFolded(key) ? [...conversations].sort((a, b) => b.updatedAt - a.updatedAt).map(row => <Row key={row.id} title={row.title}
-                  value={[!offline && (row.waiting ? 'Waiting' : row.running ? 'Running' : ''), clock(row.updatedAt)].filter(Boolean).join(' · ')} indent={24} offline={offline || row.available === false}
+                  value={[!offline && (row.waiting ? 'Waiting' : row.running ? 'Running' : ''), clock(row.updatedAt)].filter(Boolean).join(' · ')} indent={theme.spacing.xl} offline={offline || row.available === false}
                   selected={chosen?.computer === device.id && chosen.id === row.id}
                   onPress={() => open({ id: row.id, title: row.title, computer: device.id })} />) : null}
               </View>
@@ -128,7 +128,7 @@ function AgentsPanel({ target, model, back, open }: { target?: Route; model: Mob
           onPress={() => open({ computer: route.computer, id: agent.id, title: agent.title, parent: agent.parent ?? route.id })} />)}
         {response.loops.map(loop => <View key={loop.id}>
           <Row title={loop.title} value={stateLabel(loop.state)} />
-          {loop.specs.map(spec => <Row indent={12} key={spec.id} title={spec.title} value={stateLabel(spec.state)} />)}
+          {loop.specs.map(spec => <Row indent={theme.spacing.md} key={spec.id} title={spec.title} value={stateLabel(spec.state)} />)}
         </View>)}
       </View>)}
     </ScrollView>
@@ -247,7 +247,7 @@ function PairedApp({ address, onAddress, background }: { address?: string; onAdd
             <Bar leading={<View>
               <Action label="☰" name={waiting ? `Open drawer, ${waiting} waiting` : 'Open drawer'} onPress={() => { setMenu(false); setDrawer(true) }} />
               {waiting > 0 ? <View pointerEvents="none" style={{ position: 'absolute', right: 0, top: 0,
-                backgroundColor: theme.button, minWidth: 17, alignItems: 'center', borderRadius: theme.spacing.md, paddingHorizontal: 3 }}>
+                backgroundColor: theme.button, minWidth: 17, alignItems: 'center', borderRadius: theme.radius.md, paddingHorizontal: theme.spacing.xs }}>
                 <Body small color={theme.buttonText}>{waiting}</Body></View> : null}
             </View>} title={selected?.title ?? route?.title ?? 'SymphonAI'}
               trailing={route && !route.workspace ? <Action label="⋯" name="Conversation menu" onPress={() => setMenu(value => !value)} /> : undefined} />
@@ -259,7 +259,7 @@ function PairedApp({ address, onAddress, background }: { address?: string; onAdd
             {menu && route ? <View style={{ position: 'absolute', inset: 0, zIndex: 5 }}>
               <Pressable accessibilityLabel="Dismiss menu" onPress={() => setMenu(false)} style={{ position: 'absolute', inset: 0 }} />
               <View style={{ position: 'absolute', top: model.connected ? 50 : 73, right: theme.spacing.sm, minWidth: 182,
-                backgroundColor: theme.surface, borderWidth: 1, borderColor: theme.border, borderRadius: theme.spacing.sm, padding: theme.spacing.xs }}>
+                backgroundColor: theme.surface, borderWidth: 1, borderColor: theme.border, borderRadius: theme.radius.sm, padding: theme.spacing.xs }}>
                 <Row title="Agents" onPress={() => go({ kind: 'agents', route })} />
                 {model.previews[route.computer]?.length ? <Row title="Preview" onPress={() => go({ kind: 'previews', computer: route.computer })} /> : null}
                 {running ? <Row title="Stop" disabled={!model.isOnline(route.computer)} onPress={() => { setMenu(false); model.stop() }} /> : null}
@@ -306,7 +306,7 @@ function PairedApp({ address, onAddress, background }: { address?: string; onAdd
         {confirmation || removing ? <Modal visible transparent animationType="fade" onRequestClose={() => { back() }}>
           <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: theme.backdrop, padding: theme.spacing.lg }}>
             <View style={{ width: '100%', maxWidth: 420, backgroundColor: theme.surface, borderColor: theme.border,
-              borderWidth: 1, borderRadius: theme.spacing.md, padding: theme.spacing.lg, gap: theme.spacing.md }}>
+              borderWidth: 1, borderRadius: theme.radius.md, padding: theme.spacing.lg, gap: theme.spacing.md }}>
               <Body weight="bold">{removing ? 'Remove pairing?' : 'Pair this device?'}</Body>
               <Body>{removing ? 'You will need a new pairing code to reconnect.' : confirmation?.host.replace(/\/$/, '')}</Body>
               <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: theme.spacing.sm }}>

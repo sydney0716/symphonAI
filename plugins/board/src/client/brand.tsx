@@ -12,7 +12,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 
 export function SymphonAIMark({ size }: { size: number }) {
   return <span aria-hidden="true" className="symphonai-settings-icon"
-    style={{ display: 'inline-grid', placeItems: 'center', width: size, height: size, fontSize: size, lineHeight: 1 }}>♫</span>
+    data-small={size < 20 || undefined} style={{ width: size, height: size }}>♫</span>
 }
 
 function HeroMark({ size }: PropsRuntime<'conversation.hero.brand.mark'>) {
@@ -24,23 +24,11 @@ function HeroMark({ size }: PropsRuntime<'conversation.hero.brand.mark'>) {
 
 function HeroFrame({ children, hero }: PropsRuntime<'conversation.hero.frame'> & { children: ReactNode }) {
   return <div className={hero ? 'symphonai-hero-frame' : undefined} style={{ display: 'contents' }}>
-    {hero && <style>{`
-      .symphonai-hero-frame [class$="_fishHitbox"]{width:auto;height:auto;cursor:default}
-      .symphonai-hero-frame [class$="_titleGroup"]{display:none}
-      .symphonai-hero-mark{display:inline-flex;align-items:center;gap:8px}
-    `}</style>}
     {children}
   </div>
 }
 
 export function registerBrand(ctx: Context): void {
-  ctx.effect(() => {
-    const style = document.createElement('style')
-    // The pinned account launcher puts Settings before its other signed-out rows.
-    style.textContent = '[class*="_signedOutMenu"] [class$="_itemWrap"] ~ [class$="_itemWrap"]{display:none}'
-    document.head.append(style)
-    return () => style.remove()
-  })
   ctx.slots.inject('sidebar.brand.mark', () => ctx.slots.register({ name: 'sidebar.brand.mark' }, SymphonAIMark))
   ctx.slots.inject('sidebar.brand.name', () => ctx.slots.register({ name: 'sidebar.brand.name' }, () => <strong>SymphonAI</strong>))
   ctx.slots.inject('conversation.hero.brand.mark', () => ctx.slots.register({ name: 'conversation.hero.brand.mark' }, HeroMark))

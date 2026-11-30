@@ -44,7 +44,7 @@ function Block({ token }: { token: Token }): ReactNode {
       const entry = token as Tokens.Text
       return <Body>{entry.tokens ? <Inline tokens={entry.tokens} /> : entry.text}</Body>
     }
-    case 'code': return <ScrollView horizontal style={{ backgroundColor: theme.sidebar, borderRadius: theme.spacing.sm }}>
+    case 'code': return <ScrollView horizontal style={{ backgroundColor: theme.sidebar, borderRadius: theme.radius.sm }}>
       <Body small style={{ fontFamily: mono, padding: theme.spacing.md }}>{(token as Tokens.Code).text}</Body>
     </ScrollView>
     case 'list': {
@@ -59,7 +59,7 @@ function Block({ token }: { token: Token }): ReactNode {
     </View>
     case 'table': {
       const table = token as Tokens.Table
-      return <ScrollView horizontal><View style={{ borderWidth: 1, borderRadius: theme.spacing.xs, borderColor: theme.border }}>
+      return <ScrollView horizontal><View style={{ borderWidth: 1, borderRadius: theme.radius.sm, borderColor: theme.border }}>
         {[table.header, ...table.rows].map((row, index) => <View key={index} style={{ flexDirection: 'row',
           borderTopWidth: index ? 1 : 0, borderColor: theme.border, backgroundColor: index ? undefined : theme.sidebar }}>
           {row.map((cell, column) => <Body key={column} weight={index ? undefined : 'bold'}

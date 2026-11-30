@@ -57,10 +57,3 @@ export function hiddenTurns(turns: readonly TurnActivity[], running: boolean, sh
   if (last !== undefined) final.add(last)
   return turns.filter(turn => turn.agentStarted && !turn.question && (running || !final.has(turn.turn))).map(turn => turn.turn)
 }
-export function cssString(value: string): string { return '"' + Array.from(value, char => '\\' + char.codePointAt(0)!.toString(16) + ' ').join('') + '"' }
-export function activityCss(session: string, hidden: readonly number[], agentCalls: readonly string[], latest?: number): string {
-  const flow = `[data-conversation-content][data-conversation-session=${cssString(session)}] [data-slot="conversation.chat.flow"]`
-  const selectors = [...hidden.map(turn => `${flow} [data-chat-turn="${turn}"]`), ...agentCalls.map(key => `${flow} [data-chat-node-key=${cssString(key)}]`)]
-  if (latest !== undefined && hidden.includes(latest)) selectors.push(`${flow} [data-chat-running]`)
-  return selectors.length ? `${selectors.join(',')}{display:none!important}` : ''
-}

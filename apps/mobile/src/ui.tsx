@@ -3,8 +3,8 @@ import { Pressable, Text, View, type StyleProp, type TextStyle, type ViewStyle }
 import { themeTokens } from './theme.generated'
 
 export const themes = {
-  light: { ...themeTokens.light, spacing: themeTokens.spacing, type: themeTokens.type },
-  dark: { ...themeTokens.dark, spacing: themeTokens.spacing, type: themeTokens.type },
+  light: { ...themeTokens.light, spacing: themeTokens.spacing, radius: themeTokens.radius, type: themeTokens.type },
+  dark: { ...themeTokens.dark, spacing: themeTokens.spacing, radius: themeTokens.radius, type: themeTokens.type },
 }
 export const Theme = createContext<(typeof themes)[keyof typeof themes]>(themes.light)
 export const useTheme = () => useContext(Theme)
@@ -25,10 +25,10 @@ export function Action({ label, name, onPress, disabled, primary, style }: {
   const theme = useTheme()
   return <Pressable accessibilityRole="button" accessibilityLabel={name ?? label} disabled={disabled} onPress={onPress}
     style={({ pressed }) => [{ minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center',
-      borderRadius: theme.spacing.sm, paddingHorizontal: theme.spacing.sm,
-      backgroundColor: primary ? theme.button : pressed ? theme.selected : undefined, opacity: disabled ? 0.42 : 1,
+      borderRadius: theme.radius.sm, paddingHorizontal: theme.spacing.sm,
+      backgroundColor: primary ? theme.button : pressed ? theme.selected : undefined,
     }, style]}>
-    <Body weight="600" color={primary ? theme.buttonText : undefined}>{label}</Body>
+    <Body weight="600" color={disabled ? theme.disabled : primary ? theme.buttonText : undefined}>{label}</Body>
   </Pressable>
 }
 
@@ -52,7 +52,7 @@ export function Row({ title, value, onPress, disabled, offline, selected, wrapVa
   const style: ViewStyle = {
     flexDirection: 'row', alignItems: 'center', gap: theme.spacing.sm, minHeight: 44,
     paddingHorizontal: theme.spacing.md, paddingLeft: theme.spacing.md + indent,
-    borderRadius: theme.spacing.sm, backgroundColor: selected ? theme.selected : undefined, opacity: offline ? 0.65 : 1,
+    borderRadius: theme.radius.sm, backgroundColor: selected ? theme.selected : undefined,
   }
   return onPress ? <Pressable accessibilityRole="button" accessibilityLabel={title} disabled={disabled} onPress={onPress}
     style={({ pressed }) => [style, pressed && { backgroundColor: theme.selected }]}>{content}</Pressable>

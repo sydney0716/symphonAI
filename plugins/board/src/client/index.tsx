@@ -1,3 +1,4 @@
+import { mountStyles } from './styles.js'
 import { InlineWarning } from './inline-warning.js'
 import { registerBrand } from './brand.js'
 import { registerComputerTree } from './computers.js'
@@ -6,7 +7,7 @@ import { registerLeaderLabel } from './leader-label.js'
 import { AwakeIndicator } from './awake.js'
 import { registerPreview } from './preview.js'
 import { registerPreviewChips } from './preview-chips.js'
-import { MemoryPanel, memoryStyles } from './memory.js'
+import { MemoryPanel } from './memory.js'
 import { UsageHeader, useUsage } from './usage.js'
 import { RoadmapTab } from './roadmap.js'
 import { registerSettings } from './settings.js'
@@ -102,50 +103,10 @@ function AgentsPanel(props: ScopeStandardProps<'session'> & Actions) {
   </section>
 }
 
-const styles = `
-.symphonai-agents-action{font:inherit;color:inherit;background:transparent;border:1px solid color-mix(in srgb,currentColor 18%,transparent);border-radius:7px;padding:5px 9px;cursor:pointer;white-space:normal}
-.symphonai-agents-panel{box-sizing:border-box;padding:16px;color:inherit;font:inherit;overflow:auto;min-width:0;height:100%}
-.symphonai-settings section{margin-block:20px}
-.symphonai-settings small{font-size:12px}
-.symphonai-settings input[type=number]{width:7em}
-.symphonai-settings fieldset{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0;min-width:0}
-.symphonai-settings label{display:flex;align-items:center;gap:6px;min-width:0}
-.symphonai-settings select{max-width:100%;min-width:0;font:inherit;color:inherit;background:var(--dsh-surface,Canvas)}
-.symphonai-agents-panel h2{font-size:16px;line-height:1.4;margin:0 0 16px}
-.symphonai-agents-panel ul{list-style:none;padding:0;margin:8px 0}
-.symphonai-agents-panel li{margin:4px 0}
-.symphonai-agents-row{display:flex;align-items:center;gap:8px;box-sizing:border-box;width:100%;padding:12px 10px;border:0;border-radius:8px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
-.symphonai-agents-row:hover,.symphonai-agents-row[aria-current]{background:color-mix(in srgb,currentColor 8%,transparent)}
-.symphonai-agents-row :is(.symphonai-agents-title,.symphonai-agents-status){min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.symphonai-agents-label{display:flex;gap:4px;min-width:0;flex:1}
-.symphonai-agents-status{max-width:45%}
-.symphonai-decisions{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
-${memoryStyles}
-.symphonai-usage-total{overflow-wrap:anywhere}
-.symphonai-work-entry{padding:10px 0;border-bottom:1px solid color-mix(in srgb,currentColor 15%,transparent);overflow-wrap:anywhere}
-.symphonai-work-entry h3{font-size:14px;margin:12px 0 8px}
-.symphonai-work-entry h4{font-size:13px;margin:10px 0 4px}
-.symphonai-work-entry p{white-space:pre-wrap;font-size:13px;line-height:1.5;margin:4px 0}
-.symphonai-work-entry ol{list-style:decimal;padding-left:22px}
-.symphonai-work-entry ul{list-style:disc;padding-left:18px}
-.symphonai-status-strip{box-sizing:border-box;flex:none;display:flex;align-items:center;gap:12px;width:calc(100% - var(--dsh-composer-side-clearance) - var(--dsh-composer-side-clearance) - var(--dsh-composer-dock-inset) - var(--dsh-composer-dock-inset));max-width:calc(var(--dsh-composer-card-max-width) - var(--dsh-composer-dock-inset) - var(--dsh-composer-dock-inset));margin:0 auto;padding:6px var(--dsh-composer-dock-inset);white-space:nowrap;overflow-x:auto;overflow-y:hidden}
-.symphonai-status-strip button{flex-shrink:0;display:inline-flex;align-items:center;gap:5px;border:0;background:transparent;color:inherit;font:inherit;font-size:12px;padding:3px;cursor:pointer}
-.symphonai-show-activity{margin-left:auto}
-.symphonai-status-spinner{display:inline-flex;animation:symphonai-status-spin 1s linear infinite}
-@keyframes symphonai-status-spin{to{transform:rotate(360deg)}}
-@media(prefers-reduced-motion:reduce){.symphonai-status-spinner{animation:none}}
-.symphonai-status-strip button:focus-visible,.symphonai-agents-action:focus-visible,.symphonai-agents-row:focus-visible{outline:2px solid currentColor;outline-offset:2px}
-`
 
 export const inject = ['uiConversation', 'slots', 'sessions', 'sidebarRight', 'sidebarRightTabs', 'uiWorkspace', 'configForms', 'contextMenus']
 export function apply(ctx: Context): void {
-  ctx.effect(() => {
-    const style = document.createElement('style')
-    style.dataset.symphonaiBoard = ''
-    style.textContent = styles
-    document.head.append(style)
-    return () => style.remove()
-  })
+  ctx.effect(mountStyles)
   registerBrand(ctx)
   registerSettings(ctx)
   ctx.inject(['workspaces', 'conversation'], scope => registerSessionPickers(scope))
