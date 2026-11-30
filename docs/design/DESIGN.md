@@ -78,6 +78,8 @@ Weights are only those inside the tokens: regular, and strong for headings and e
 
 Harness has no spacing tokens, so we use a 4px scale: 4, 8, 12, 16, 24, 32px. Nothing else.
 
+**Inside a Harness area, match Harness.** Something we place inside one of Harness's areas, such as rows in the sidebar, uses that area's own variables (for the sidebar: `--dsh-sidebar-row-padding`, `--dsh-sidebar-label-gap`, `--dsh-sidebar-paint-inset`) and its row height. It should line up with Harness's own items around it.
+
 | Property | Value |
 |---|---|
 | Row and control height | At least 28px; grows when content wraps |

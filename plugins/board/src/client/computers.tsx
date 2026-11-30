@@ -132,7 +132,7 @@ function ComputerTree({ bridge, useSessions, useSessionStatus, useWorkspaces, us
       return <li key={item.id}>
         <button type="button" className="symphonai-conversation-row" aria-current={current ? 'page' : undefined}
           onClick={() => run(bridge.openConversation(computerId, item.id), computerId)}>
-          <span className="symphonai-conversation-title">{item.title}</span>
+          <span className="symphonai-computer-tree-title" title={item.title}>{item.title}</span>
           {!disabled && item.waiting ? <small aria-label="Waiting">Waiting</small> : !disabled && item.running ? <small aria-label="Running">Running</small> : null}
           <small title={item.updatedAt ? new Date(item.updatedAt).toLocaleString() : undefined}>{timeLabel(item.updatedAt)}</small>
         </button>
@@ -150,14 +150,14 @@ function ComputerTree({ bridge, useSessions, useSessionStatus, useWorkspaces, us
         if (closed !== computer.collapsed) run(bridge.setCollapsed(computer.id, closed), computer.id)
       }}>
         <summary data-state={computer.state}><span className="symphonai-computer-dot" role="img" aria-label={computer.state} title={computer.state}/>
-          <strong>{computer.label}</strong>
+          <strong className="symphonai-computer-tree-title" title={computer.label}>{computer.label}</strong>
           <InlineWarning message={[computer.error, (failure?.id ? failure.id === computer.id : active) ? failure?.text : undefined].filter(Boolean).join(' · ')}/>
         </summary>
         <div className={disabled ? 'symphonai-computer-offline' : undefined}>
           {disabled && computer.remote && <button type="button" onClick={() => run(bridge.reconnect(computer.id), computer.id)}>Reconnect</button>}
           {computer.error && computer.canCopy && <button type="button" onClick={() => run(bridge.copyCommand(computer.id), computer.id)}>Copy command</button>}
           {catalog?.workspaces.filter(workspace => workspace.conversations.length > 0).map(workspace => <details key={workspace.id} open>
-            <summary>{workspace.title}</summary>
+            <summary><span className="symphonai-computer-tree-title" title={workspace.title}>{workspace.title}</span></summary>
             {renderRows(computer.id, workspace.conversations, active, disabled)}
           </details>)}
           {catalog && renderRows(computer.id, catalog.ungrouped, active, disabled)}
