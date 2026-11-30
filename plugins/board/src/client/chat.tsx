@@ -1,11 +1,11 @@
-import { useLayoutEffect, useState } from 'react'
+import { useLayoutEffect } from 'react'
 import { hideChatActivity } from './styles.js'
 import type { ComponentType } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-chat/client'
 import type { ScopeStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
 import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
-import { TeamDecision, TeamIcon, useTeam } from './team.js'
+import { TeamIcon, useTeam } from './team.js'
 import { entryTitle } from './lanes.js'
 import { useActivity, resetActivity, readActivity, hiddenTurns, toolName } from './activity.js'
 import type { Actions } from './index.js'
@@ -28,7 +28,6 @@ function StatusStrip(props: ScopeStandardProps<'session'> & Actions) {
   const { members, decision, childRunning: anyRunning } = useTeam(props, props.sessionId, snapshot)
   const chat = props.useChat(value => value)
   const [show, toggle] = useActivity(props.sessionId)
-  const [showDecision, setShowDecision] = useState(false)
   useLayoutEffect(() => {
     if (!role.leader) return
     const hidden = hiddenTurns(readActivity(chat), anyRunning, show)
@@ -44,22 +43,20 @@ function StatusStrip(props: ScopeStandardProps<'session'> & Actions) {
       const leader = member.id === props.sessionId
       const state = member.state === 'waiting' ? 'Waiting for you' : member.state === 'completed' ? 'Finished'
         : member.state === 'failed' ? 'Failed' : member.state === 'running' ? 'Running' : 'Idle'
-      const work = member.entry ? entryTitle(member.entry) : leader ? decision?.card.title : undefined
+      const work = member.entry ? entryTitle(member.entry) : leader ? decision?.question : undefined
       const label = [...new Set([state, member.label, work].filter(Boolean))].join(' · ')
       const open = () => {
         if (!leader) props.openAgent({ parentSessionId: props.sessionId, childSessionId: member.id, mode: 'continuable' })
-        else if (decision) setShowDecision(true)
         else props.openAgents()
       }
-      return <Tooltip key={member.id} label={label}>
-        <button type="button" aria-label={`${member.name}: ${label}`} onClick={open}>
-          <TeamIcon role={member.role} state={member.state} result/>{member.name}
+      return <Tooltip key={member.id} label={label} side="top" portal>
+        <button type="button" data-state={leader ? member.state : undefined} aria-label={`${member.name}: ${label}`} onClick={open}>
+          {member.name}<TeamIcon state={member.state} result/>
         </button>
       </Tooltip>
     })}
     {snapshot?.stop?.active ? <button type="button" onClick={props.openAgents}>Stopped</button> : null}
     <button type="button" className="symphonai-show-activity" aria-pressed={show} onClick={toggle}>{show ? 'Hide activity' : 'Show activity'}</button>
-    {showDecision && decision && <TeamDecision decision={decision} session={props.sessionId} stopped={snapshot?.stop?.active} close={() => setShowDecision(false)}/>}
   </div>
 }
 

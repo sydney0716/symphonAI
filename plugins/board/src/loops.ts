@@ -135,7 +135,7 @@ export function createLoops(ctx: Context, store: WorkStore) {
         state: 'needs_attention',
         reason: 'Could not prepare the loop or queue all drafts.',
       }))
-      return `${loop.id} needs attention: could not prepare the loop or queue all drafts.`
+      return `${loop.id} could not prepare the loop or queue all drafts. Tell the person what broke in one or two lines.`
     }
     return `${loop.id} running ${planEntry.plan_id} on ${loop.branch}: ${planEntry.plan!.drafts.length} specs queued.`
   }
@@ -294,7 +294,7 @@ export function createLoops(ctx: Context, store: WorkStore) {
       }
     })
     const updated = (await store.read(root)).loops?.find(value => value.id === loop.id)
-    return updated?.state === 'needs_attention' ? `${loop.id} needs attention: ${updated.reason}` : undefined
+    return updated?.state === 'needs_attention' && !updated.conflict_files?.length ? `${loop.id} needs attention: ${updated.reason}` : undefined
   }
   const cleanupWork = async (root: string) => {
     if (ctx.symphonaiBoard.stops.isHeld(root)) return

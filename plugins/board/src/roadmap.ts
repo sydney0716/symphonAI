@@ -59,7 +59,7 @@ const actionSchema = z.discriminatedUnion('action', [
 type Action = z.infer<typeof actionSchema>
 type Roadmap = z.infer<typeof roadmapSchema>
 type Phase = z.infer<typeof phaseSchema>
-type State = 'Planned' | 'Blocked' | 'Done' | 'Planning' | 'Needs you' | 'Running'
+type State = 'Planned' | 'Blocked' | 'Done' | 'Planning' | 'Needs you' | 'Running' | 'Ready to merge'
 type Progress = { state: State; note?: string; loop?: { id: string; branch: string } }
 export type RoadmapView = { project: string; phases: (Phase & Progress & { position: number })[] }
 export type RoadmapWorkView = RoadmapView & { work: Record<number, RoadmapWork[]>; other: RoadmapWork[]; skipped: number }
@@ -94,7 +94,8 @@ export function phaseProgress(phase: Phase, snapshot?: BoardSnapshot): Progress 
       return { state: 'Planned', note: discarded ? 'Last try discarded' : 'Last try cancelled', loop: location }
     }
     if (loop.merged || loop.left) return { state: 'Done', note: loop.merged ? 'Merged into ' + loop.merged.into : 'On branch ' + loop.branch, loop: location }
-    const needs = loop.question_id || ['awaiting_decision', 'needs_attention', 'kept'].includes(loop.state)
+    if (loop.state === 'kept') return { state: 'Ready to merge', loop: location }
+    const needs = loop.question_id || ['awaiting_decision', 'needs_attention'].includes(loop.state)
     return { state: needs ? 'Needs you' : 'Running', loop: location }
   }
   if (!phase.runs?.length) return { state: 'Planned' }

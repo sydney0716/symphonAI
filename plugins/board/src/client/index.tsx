@@ -15,7 +15,6 @@ import { useEffect } from 'react'
 import { useWork } from './use-work.js'
 import { Team, useTeam } from './team.js'
 import { registerChat } from './chat.js'
-import { cardsFor } from './lanes.js'
 
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { Context } from '@deepseek-ai/cordis'
@@ -45,35 +44,19 @@ export interface Actions {
   retainLeader(id: SessionId): () => void
 }
 
-function useAgents({ sessionId, useSession, useSessions, useSessionStatus }: SessionProps) {
+function useAgents({ sessionId, useSession, useSessions }: SessionProps) {
   const address = useSession(state => state.subagent?.address)
   const summaries = useSessions(state => state.byId)
-  const projections = useSessions(state => state.projectionsBySession)
-  const statuses = useSessionStatus(value => value)
   const root = address?.parentSessionId
     ?? (summaries[sessionId]?.origin === 'subagent' ? summaries[sessionId]?.parentId : undefined)
     ?? sessionId
-  const projection = projections[root]
-  const agents = (projection?.values.subagentCatalog ?? [])
-    .filter(entry => entry.mode === 'continuable')
-    .map(entry => ({
-      id: entry.id,
-      label: entry.label ?? entry.id,
-      running: statuses.get(entry.id)?.running === true,
-    }))
-  return { root, agents, projection, sessionId, leaderRunning: statuses.get(root)?.running === true }
+  return { root }
 }
 
 function AgentsAction(props: SessionProps & Actions) {
-  const { root, agents, leaderRunning } = useAgents(props)
-  const { snapshot } = useWork(root)
-  const needs = cardsFor(snapshot, new Set([...agents.filter(agent => agent.running).map(agent => String(agent.id)), ...leaderRunning ? [root] : []])).filter(card => card.lane === 'Needs you').length
+  const { root } = useAgents(props)
   useEffect(() => props.retainLeader(root), [root, props.retainLeader])
-  const running = agents.filter(agent => agent.running).length
-  return <button type="button" className="symphonai-agents-action" onClick={props.openAgents}
-    aria-label={['Agents', needs ? `${needs} needs you` : '', running ? `${running} running` : ''].filter(Boolean).join(', ')}>
-    Agents{needs ? ` · ${needs} needs you` : ''}{running > 0 ? ` · ${running} running` : ''}
-  </button>
+  return null
 }
 
 function AgentsPanel(props: ScopeStandardProps<'session'> & Actions) {

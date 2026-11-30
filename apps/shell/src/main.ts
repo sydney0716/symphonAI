@@ -171,8 +171,7 @@ async function run() {
   })
   const notchAlerts = new NotchAlerts(alert => notch.alert(alert),
     (device, conversation, key) => notch.clear(device, conversation, key),
-    (device, conversation) => selected === device && lastRecorded?.owner === device && lastRecorded.id === conversation &&
-      window.isVisible() && !window.isMinimized() && window.isFocused())
+    () => BrowserWindow.getFocusedWindow() !== null)
   function disconnectNotch(machine: Machine) {
     notchAlerts.disconnected(machine.computer.id)
     notch.disconnected(machine.computer.id)

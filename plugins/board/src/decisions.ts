@@ -1,6 +1,5 @@
 import { runCheck, type CheckShell } from './check-runner.js'
 import { phaseFinishNotice } from './roadmap.js'
-import { askWithPanel } from './decide.js'
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
@@ -11,83 +10,19 @@ import { git, gitOutput, serial, exists } from './git.js'
 import { reviewPending } from './loops.js'
 import { shorten } from './limits.js'
 import type {} from './index.js'
-interface Questions {
-  ask(request: {
-    agent: Agent
-    signal: AbortSignal
-    questions: { id: string; question: string; detail: string; options: { label: string; description?: string }[] }[]
-  }): Promise<{ answers: { id: string; selected: string[]; custom?: string }[] }>
-}
-// Keep Markdown blocks intact; the cap removes whole items, never slices the document.
-const markdownText = (value: string) =>
-  value
-    .replace(/\s+/gu, ' ')
-    .trim()
-    .replace(/[\\`*_[\]<>]/gu, '\\$&')
-const codeSpan = (value: string) => {
-  const text = shorten(value, 100),
-    fence = '`'.repeat(1 + Math.max(0, ...[...text.matchAll(/`+/gu)].map(match => match[0].length)))
-  return `${fence} ${text} ${fence}`
-}
-function decisionDetail(loop: Loop, summary: string, commits: string[], files: string[], attention: boolean): string {
-  const checks = loop.final_checks ?? [],
-    failed = checks.filter(check => !check.passed)
-  const shownCommits = commits.slice(0, 10),
-    shownFiles = files.slice(0, 10),
-    shownFailed = failed.map(check => `- ✗ ${codeSpan(check.command)}`)
-  const commitBlock = () =>
-    commits.length
-      ? `**Commits**\n${shownCommits
-          .map(subject => `- ${markdownText(subject)}`)
-          .concat(commits.length > shownCommits.length ? [`- and ${commits.length - shownCommits.length} more`] : [])
-          .join('\n')}`
-      : ''
-  const fileBlock = () =>
-    files.length
-      ? `**Files:** ${shownFiles.concat(files.length > shownFiles.length ? [`and ${files.length - shownFiles.length} more`] : []).join(', ')}`
-      : ''
-  const checkBlock = () =>
-    checks.length
-      ? `**Final checks:** ${checks.filter(check => check.passed).length} of ${checks.length} passed.${shownFailed.length || failed.length > shownFailed.length
-          ? '\n' + shownFailed.concat(failed.length > shownFailed.length
-            ? [`- and ${failed.length - shownFailed.length} more failed checks`]
-            : []).join('\n')
-          : ''}`
-      : 'No final checks ran.'
-  const render = () =>
-    [
-      attention ? markdownText(shorten(loop.reason ?? 'Loop needs attention.', 500)) : `**${markdownText(shorten(summary, 180))}**`,
-      commitBlock(),
-      fileBlock(),
-      ...(attention
-        ? []
-        : [checkBlock(), `Branched from ${markdownText(loop.base.slice(0, 7))}. Your own branch and uncommitted changes are untouched.`]),
-    ]
-      .filter(Boolean)
-      .join('\n\n')
-  let detail = render()
-  while (detail.length > 1500) {
-    const groups = [
-      { items: shownCommits, size: commitBlock().length },
-      { items: shownFiles, size: fileBlock().length },
-      ...(attention ? [] : [{ items: shownFailed, size: checkBlock().length }]),
-    ]
-    const largest = groups.filter(group => group.items.length).sort((a, b) => b.size - a.size)[0]
-    if (!largest) break
-    largest.items.pop()
-    detail = render()
-  }
-  return detail
-}
+const failedChecks = (loop: Loop) => (loop.final_checks ?? []).filter(check => !check.passed)
+const failedCheckText = (loop: Loop) =>
+  shorten(failedChecks(loop).map(check => `${check.spec_id} · ${check.command}${check.output ? ` (${check.output.trim()})` : ''}`).join('; '), 1000)
+const missingFix = (loop: Loop, work: Entry[]) => failedChecks(loop).some(check => !work.some(entry => entry.spec && entry.follows === check.spec_id))
+
 export function createDecisions(ctx: Context, store: WorkStore) {
   const checkAgents = new Set<string>(),
     checkFinished = new Map<string, { promise: Promise<void>; resolve: () => void }>()
-  const questionControllers = new Map<string, AbortController>(),
-    checkControllers = new Map<string, AbortController>()
+  const checkControllers = new Map<string, AbortController>()
   const lifetime = new AbortController(),
     active = new Map<string, Promise<void>>(),
     checking = new Set<string>(),
-    asked = new Set<string>()
+    announced = new Map<string, string>()
   const update = async (root: string, id: string, change: (loop: Loop) => Loop) =>
     store.transact(root, current => ({
       data: { ...current, loops: current.loops?.map(loop => (loop.id === id ? change(loop) : loop)) },
@@ -100,6 +35,12 @@ export function createDecisions(ctx: Context, store: WorkStore) {
       source: { kind: 'symphonai-queue' },
       content: [{ type: 'text', text }],
     })
+  const announce = (leader: Agent, loop: Loop, text: string) => {
+    const key = `${leader.id}:${loop.id}`
+    if (announced.get(key) === text) return
+    announced.set(key, text)
+    notify(leader, text)
+  }
   const entries = (snapshot: BoardSnapshot, id: string) =>
     snapshot.agents.flatMap(agent => agent.entries).filter(entry => entry.loop_id === id)
   const removeQueue = async (root: string, id: string) =>
@@ -138,12 +79,12 @@ export function createDecisions(ctx: Context, store: WorkStore) {
         } catch {
           present = false
         }
-        if (present) await git(loop.repo, 'branch', '-D', branch)
+        if (present) await git(loop.repo, 'branch', '-D', '--', branch)
       }
     })
     await update(leader.id, loop.id, value => ({
       ...value,
-      state: value.cancel_requested ? 'cancelled' : decision === 'Keep' ? 'kept' : 'discarded',
+      state: decision === 'Discard' ? 'discarded' : value.cancel_requested ? 'cancelled' : 'kept',
       decision,
       decision_pending: false,
       question_id: undefined,
@@ -160,14 +101,14 @@ export function createDecisions(ctx: Context, store: WorkStore) {
 
       notify(
         leader,
-        `${loop.id} finished on ${loop.branch}: ${commits} commits, final checks ${
+        `${loop.id} is ready to merge on ${loop.branch}: ${commits} commits, final checks ${
           loop.final_checks?.filter(check => check.passed).length ?? 0
         }/${loop.final_checks?.length ?? 0} passed. The work is on that branch; the person's own branch is unchanged. Offer to merge it with merge_work when they ask.${phaseNotice}`,
       )
     } else {
       notify(
         leader,
-        `${loop.id} ${loop.cancel_requested ? 'cancelled, ' : ''}${decision === 'Keep' ? 'kept on ' + loop.branch : 'discarded'}: ${commits} commits, final checks ${loop.final_checks?.filter(check => check.passed).length ?? 0}/${loop.final_checks?.length ?? 0} passed.`,
+        `${loop.id} ${decision === 'Discard' ? 'discarded' : loop.cancel_requested ? 'cancelled' : 'kept on ' + loop.branch}: ${commits} commits, final checks ${loop.final_checks?.filter(check => check.passed).length ?? 0}/${loop.final_checks?.length ?? 0} passed.`,
       )
     }
   }
@@ -188,7 +129,7 @@ export function createDecisions(ctx: Context, store: WorkStore) {
     checkControllers.set(key, controller)
     let checkAgent: Agent | undefined, disposeCheck: (() => Promise<void>) | undefined, oldDirectory: string | undefined
     try {
-      await update(leader.id, loop.id, value => ({ ...value, state: 'checking', final_checks: [] }))
+      await update(leader.id, loop.id, value => ({ ...value, state: 'checking' }))
       const snapshot = await store.read(leader.id),
         plan = snapshot.agents.flatMap(agent => agent.entries).find(entry => entry.plan_id === loop.plan_id)?.plan
       const work = entries(snapshot, loop.id)
@@ -231,8 +172,16 @@ export function createDecisions(ctx: Context, store: WorkStore) {
         shell = ctx.get('shell') as CheckShell
       const environment = ctx.get('shellEnv') as { collect(exec: unknown): unknown },
         policy = ctx.get('sandboxPolicy') as { resolve(request: { session: Agent['session'] }): unknown } | undefined
-      for (const entry of work)
+      const latest = new Map<string, string>()
+      for (const { spec_id: id } of work) {
+        const [base, follow] = id!.split('F')
+        const previous = latest.get(base)
+        if (!previous || Number(follow ?? 0) > Number(previous.split('F')[1] ?? 0)) latest.set(base, id!)
+      }
+      for (const entry of work) {
+        const spec_id = latest.get(entry.spec_id!.split('F')[0])!
         for (const command of checksFor(entry.spec!)) {
+          if (records.some(record => record.spec_id === spec_id && record.command === command)) continue
           if (ctx.symphonaiBoard.stops.isHeld(leader.id) || controller.signal.aborted) return
           let output = '',
             exit_code: number | null = null,
@@ -253,17 +202,28 @@ export function createDecisions(ctx: Context, store: WorkStore) {
             )
             output = check.output
             if (!check.result) throw new Error('Final check execution failed.')
-            exit_code = check.result.exitCode
-            passed = exit_code === 0 && !check.result.timedOut && !check.result.aborted
+            if (!check.result.timedOut && !check.result.aborted) exit_code = check.result.exitCode
+            passed = exit_code === 0
           } catch {
             output = output || 'Final check could not execute.'
           }
           if (lifetime.signal.aborted || controller.signal.aborted) return
-          records.push({ spec_id: entry.spec_id!, command, exit_code, passed, output })
-          await update(leader.id, loop.id, value => ({ ...value, final_checks: [...records] }))
+          records.push({ spec_id, command, exit_code, passed, output })
         }
-      if (!controller.signal.aborted && !ctx.symphonaiBoard.stops.isHeld(leader.id))
-        await update(leader.id, loop.id, value => ({ ...value, state: 'awaiting_decision' }))
+      }
+      if (!controller.signal.aborted && !ctx.symphonaiBoard.stops.isHeld(leader.id)) {
+        const result = { ...loop, final_checks: records }
+        const failed = failedChecks(result)
+        const reason = failed.some(check => check.exit_code === null)
+          ? `Final checks could not run: ${failedCheckText(result)}`
+          : failed.length && failedChecks(loop).length
+            ? `Final checks still fail after follow-up work: ${failedCheckText(result)}. Ask the person what to change before continuing.`
+            : undefined
+        await update(leader.id, loop.id, value => value.cancel_requested ? value : {
+          ...value, final_checks: records, reason, question_id: undefined,
+          state: reason ? 'needs_attention' : failed.length ? 'running' : 'awaiting_decision',
+        })
+      }
     } catch {
       if (!controller.signal.aborted && !lifetime.signal.aborted)
         await update(leader.id, loop.id, value => ({
@@ -290,108 +250,77 @@ export function createDecisions(ctx: Context, store: WorkStore) {
       }
     }
   }
-  const ask = async (leader: Agent, id: string): Promise<void> => {
-    const key = `${leader.id}:${id}`,
-      prior = active.get(key)
+  const advance = async (leader: Agent, id: string, completeCancellation = false): Promise<void> => {
+    const key = `${leader.id}:${id}`
+    const prior = active.get(key)
     if (prior) return prior
-    asked.add(key)
     const run = async () => {
-      const snapshot = await store.read(leader.id),
-        loop = snapshot.loops?.find(loop => loop.id === id)
-      if (!loop || !['awaiting_decision', 'needs_attention'].includes(loop.state)) return
-      // Recovery and normal completion both enter here. Cancelled work always asks.
-      if (loop.state === 'awaiting_decision' && !loop.cancel_requested && (loop.final_checks ?? []).every(check => check.passed)) {
-        if (!ctx.symphonaiBoard.stops.isHeld(leader.id)) await finish(leader, loop, 'Keep')
+      const snapshot = await store.read(leader.id)
+      const loop = snapshot.loops?.find(loop => loop.id === id)
+      if (!loop) return
+      if (loop.cancel_requested) {
+        if (!completeCancellation) return
+        await update(leader.id, id, value => ({ ...value, state: 'cancelled', question_id: undefined }))
+        announced.delete(key)
+        notify(leader, `${id} stopped. Retained branch ${loop.branch} and its worktrees.`)
         return
       }
-      const attention = loop.state === 'needs_attention',
-        questions = ctx.get('userQuestions') as Questions | undefined
-      if (!questions) return
-      const controller = new AbortController()
-      questionControllers.set(key, controller)
-      const questionId = randomUUID()
-      await update(leader.id, id, value => ({ ...value, question_id: questionId }))
-      try {
-        const summary =
-          snapshot.agents.flatMap(agent => agent.entries).find(entry => entry.plan_id === loop.plan_id)?.plan?.summary ?? loop.plan_id
-        const range = `${loop.base}..${loop.branch}`
-        const commits = (await git(loop.repo, 'log', range, '--reverse', '--format=%s')).split('\n').filter(Boolean)
-        const added = new Set(
-          (await git(loop.repo, 'diff', '--no-renames', '--diff-filter=A', '--name-only', '-z', range)).split('\0').filter(Boolean),
-        )
-        const files = (await git(loop.repo, 'diff', '--no-renames', '--numstat', '-z', range))
-          .split('\0')
-          .filter(Boolean)
-          .map(record => {
-            const [plus, minus, ...path] = record.split('\t'),
-              name = path.join('\t')
-            const lines = [...(Number(plus) ? [`+${plus}`] : []), ...(Number(minus) ? [`−${minus}`] : [])].join(' ')
-            const counts =
-              plus === '-' || minus === '-' ? 'binary' : [...(added.has(name) ? ['new'] : []), lines].filter(Boolean).join(', ')
-            return `${markdownText(name)} (${counts})`
-          })
-        const detail = decisionDetail(loop, summary, commits, files, attention)
-        const question = {
-          id: questionId,
-          question: attention ? `The work on branch ${loop.branch} needs attention. What next?` : `Keep the work on branch ${loop.branch}?`,
-          detail,
-          options: attention
-            ? [{ label: 'Resolve' }, { label: 'Keep what is done' }, { label: 'Discard' }]
-            : [
-                { label: 'Keep', description: 'The branch stays for you to merge or open a pull request. Worktrees are removed.' },
-                { label: 'Discard', description: 'Delete the branch and all its worktrees.' },
-              ],
+      if (lifetime.signal.aborted || ctx.symphonaiBoard.stops.isHeld(leader.id)) return
+      const work = entries(snapshot, id)
+      if (loop.state === 'awaiting_decision') {
+        const failed = failedChecks(loop)
+        if (!failed.length) {
+          await finish(leader, loop, 'Keep')
+          announced.delete(key)
+          return
         }
-        const result = await askWithPanel(leader.id, id, question, false, AbortSignal.any([lifetime.signal, controller.signal]), signal =>
-          questions.ask({ agent: leader, signal, questions: [question] }),
-        )
-        if (controller.signal.aborted || lifetime.signal.aborted) return
-        const answer = result.answers[0]
-        if (result.answers.length !== 1 || answer?.id !== questionId || answer.custom !== undefined || answer.selected.length !== 1) return
-        const choice = answer.selected[0]
-        if (choice === 'Discard' || (!attention && choice === 'Keep')) await finish(leader, loop, choice as 'Keep' | 'Discard')
-        else if (attention && choice === 'Keep what is done') {
-          await removeQueue(leader.id, id)
-          await finalChecks(leader, loop)
-          return 'again'
-        } else if (attention && choice === 'Resolve') {
-          const parent = entries(snapshot, id).findLast(entry => entry.spec_id === loop.conflict_spec)
-          if (!parent?.spec) {
-            notify(leader, `${id} cannot resolve automatically: no conflicting spec is available.`)
-            return
-          }
+        const cannotRun = failed.some(check => check.exit_code === null)
+        const reason = cannotRun ? `Final checks could not run: ${failedCheckText(loop)}` : undefined
+        await update(leader.id, id, value => ({ ...value, state: cannotRun ? 'needs_attention' : 'running', reason, question_id: undefined }))
+        if (reason) announce(leader, loop, `${id} needs attention. ${reason}`)
+        else announce(leader, loop, `${id} final checks failed: ${failedCheckText(loop)}. Send follow-up specs for the failing checks in this loop, using the listed spec ids as follows.`)
+        return
+      }
+      if (loop.state === 'running' && missingFix(loop, work)) {
+        announce(leader, loop, `${id} final checks failed: ${failedCheckText(loop)}. Send follow-up specs for the failing checks in this loop, using the listed spec ids as follows.`)
+        return
+      }
+      if (loop.state !== 'needs_attention') return
+      if (loop.question_id) await update(leader.id, id, value => ({ ...value, question_id: undefined }))
+      const parent = work.find(entry => entry.spec_id === loop.conflict_spec)
+      if (parent?.spec && loop.conflict_files?.length) {
+        const resolving = work.filter(entry => entry.resolving)
+        const queued = snapshot.queue?.filter(item => item.entry.loop_id === id && item.entry.resolving) ?? []
+        if (queued.some(item => ['queued', 'held'].includes(item.state) && item.args.follows === parent.spec_id) ||
+            resolving.some(entry => entry.follows === parent.spec_id && !entry.report && !entry.error && !entry.stop_reason)) return
+        if (!resolving.length && !queued.length) {
           const tip = await git(loop.repo, 'rev-parse', loop.branch)
+          const checks = checksFor(parent.spec)
           await ctx.symphonaiBoard.queue.enqueuePlan(
             leader,
-            [
-              {
-                follows: parent.spec_id,
-                goal: `Rebase your branch onto ${tip} and resolve the conflicts in ${loop.conflict_files?.join(', ') ?? 'the worktree'}, keeping both changes’ intent.`,
-                checks: checksFor(parent.spec),
-                ...(checksFor(parent.spec).length
-                  ? {}
-                  : { checks: undefined, no_checks: 'no_checks' in parent.spec ? parent.spec.no_checks : 'No checks in parent spec.' }),
-                acceptance_criteria: parent.spec.acceptance_criteria,
-              },
-            ],
+            [{
+              follows: parent.spec_id,
+              goal: `Rebase your branch onto ${tip} and resolve the conflicts in ${loop.conflict_files.join(', ')}, keeping both changes’ intent.`,
+              ...(checks.length ? { checks } : { no_checks: ('no_checks' in parent.spec && parent.spec.no_checks) || 'No checks in parent spec.' }),
+              acceptance_criteria: parent.spec.acceptance_criteria,
+            }],
             { loop_id: id, batch_id: loop.batch_id, original_batch: loop.original_batch, resolving: true },
           )
+          return
         }
-      } catch {
-        if (!lifetime.signal.aborted) ctx.logger.warn('Loop question remains unanswered.')
-      } finally {
-        questionControllers.delete(key)
-        await update(leader.id, id, value => ({ ...value, question_id: undefined }))
       }
+      announce(leader, loop, `${id} needs attention. ${loop.reason ?? 'Review the retained work.'} Tell the person what happened in one or two lines.`)
     }
-    const pending = run()
-      .then(value => {
-        if (value === 'again')
-          setTimeout(() => {
-            void ask(leader, id)
-          }, 0)
-      })
-      .finally(() => active.delete(key))
+    const pending = run().catch(error => {
+      if (!lifetime.signal.aborted) {
+        const message = shorten(error instanceof Error ? error.message : String(error), 500)
+        const text = `${id} could not continue. ${message} Tell the person what happened in one or two lines.`
+        if (announced.get(key) !== text) {
+          announced.set(key, text)
+          notify(leader, text)
+        }
+      }
+    }).finally(() => active.delete(key))
     active.set(key, pending)
     return pending
   }
@@ -399,7 +328,7 @@ export function createDecisions(ctx: Context, store: WorkStore) {
     if (snapshot.queue?.some(item => item.state === 'queued' && item.entry.loop_id === loop.id) || reviewPending(snapshot, loop.batch_id))
       return false
     const work = entries(snapshot, loop.id)
-    if (!work.some(entry => entry.spec)) return false
+    if (!work.some(entry => entry.spec) || missingFix(loop, work)) return false
     if (
       snapshot.queue?.some(
         item =>
@@ -430,16 +359,11 @@ export function createDecisions(ctx: Context, store: WorkStore) {
   const evaluate = async (root: string) => {
     const leader = ctx.agents.get(root as Agent['id'])
     if (!leader || ctx.symphonaiBoard.stops.isHeld(root) || ctx.symphonaiBoard.loops.recovery.isRecovering(root)) return
-    for (const loop of (await store.read(root)).loops ?? []) {
-      if (loop.state === 'needs_attention') {
-        if (!active.has(`${root}:${loop.id}`) && !asked.has(`${root}:${loop.id}`)) void ask(leader, loop.id)
-        continue
-      }
-      if (loop.state === 'running') asked.delete(`${root}:${loop.id}`)
-      if (loop.state === 'running' && done(await store.read(root), loop)) {
-        await finalChecks(leader, loop)
-        void ask(leader, loop.id)
-      }
+    const snapshot = await store.read(root)
+    for (const loop of snapshot.loops ?? []) {
+      if (loop.cancel_requested || !['running', 'awaiting_decision', 'needs_attention'].includes(loop.state)) continue
+      if (loop.state === 'running' && done(snapshot, loop)) await finalChecks(leader, loop)
+      await advance(leader, loop.id)
     }
   }
   ctx.effect(() => () => lifetime.abort())
@@ -456,14 +380,13 @@ export function createDecisions(ctx: Context, store: WorkStore) {
     },
     isCheckingAgent: (id: string) => checkAgents.has(id),
     evaluate,
-    ask,
+    ask: (leader: Agent, id: string) => advance(leader, id, true),
     finalChecks,
     finish,
     removeQueue,
     update,
     async dismiss(root: string, id: string) {
       const key = `${root}:${id}`
-      questionControllers.get(key)?.abort()
       checkControllers.get(key)?.abort()
       await active.get(key)
       await checkFinished.get(key)?.promise
@@ -473,20 +396,25 @@ export function createDecisions(ctx: Context, store: WorkStore) {
 export function registerLoopDecisions(ctx: Context) {
   ctx.tools.register(
     defineTool({
-      name: 'loop_decision',
-      description: 'Ask the person the open question for a loop again. This tool never decides.',
+      name: 'discard_work',
+      description: 'Remove a loop’s branch and worktrees. Call only when the person asks to discard that loop.',
       parameters: { loop_id: { type: 'string', required: true } },
       output: { schema: { type: 'json' }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
       async execute(args, exec) {
-        if (!exec.agent || ctx.agentPresets.composedPreset(exec.agent.ctx) !== 'leader')
-          throw new Error('Only the Leader asks loop decisions.')
-        const loop = (await ctx.symphonaiBoard.store.read(exec.agent.id)).loops?.find(loop => loop.id === args.loop_id)
-        if (!loop) throw new Error('Unknown loop id.')
-        await ctx.symphonaiBoard.loops.decisions.ask(exec.agent, loop.id)
-        return {
-          loopId: loop.id,
-          state: (await ctx.symphonaiBoard.store.read(exec.agent.id)).loops?.find(value => value.id === loop.id)?.state ?? loop.state,
-        }
+        const leader = exec.agent
+        if (!leader || ctx.agentPresets.composedPreset(leader.ctx) !== 'leader')
+          throw new Error('Only the Leader discards loop work.')
+        const board = ctx.symphonaiBoard
+        const selected = (await board.store.read(leader.id)).loops?.find(loop => loop.id === args.loop_id)
+        if (!selected) throw new Error('Unknown loop id.')
+        if (selected.merged) throw new Error('This work has already been merged.')
+        if (selected.state === 'discarded') return { loopId: selected.id, state: 'discarded' }
+        await board.loops.recovery.cancel(leader, selected.id)
+        await board.loops.decisions.dismiss(leader.id, selected.id)
+        const loop = (await board.store.read(leader.id)).loops!.find(value => value.id === selected.id)!
+        if (loop.merged) throw new Error('This work has already been merged.')
+        await board.loops.decisions.finish(leader, loop, 'Discard')
+        return { loopId: loop.id, state: 'discarded' }
       },
     }),
   )

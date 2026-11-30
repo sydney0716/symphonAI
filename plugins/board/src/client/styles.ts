@@ -1,16 +1,4 @@
 const styles = `
-.symphonai-agents-action {
-  font: var(--dsw-font-xs-13);
-  min-height: 28px;
-  color: inherit;
-  background: none;
-  border: 1px solid var(--dsw-alias-border-l3);
-  border-radius: var(--dsw-radius-sm);
-  padding: 4px 8px;
-  cursor: pointer;
-  white-space: normal;
-}
-
 .symphonai-agents-panel {
   box-sizing: border-box;
   padding: 16px;
@@ -87,6 +75,7 @@ const styles = `
 
 .symphonai-team-card {
   display: flex;
+  flex-direction: column;
   min-width: 0;
   min-height: 32px;
   background: var(--dsw-alias-card-fill);
@@ -111,20 +100,32 @@ const styles = `
   font: var(--dsw-font-xs-13);
   text-align: start;
   white-space: nowrap;
+}
+
+button.symphonai-team-member,
+.symphonai-team-work {
   cursor: pointer;
 }
 
 .symphonai-team-member {
-  flex: 1 1 auto;
-}
-
-.symphonai-team-member:disabled {
-  cursor: default;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
 }
 
 .symphonai-team-work {
-  flex: 0 1 auto;
-  max-width: 65%;
+  min-height: 28px;
+}
+
+.symphonai-team-activity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.symphonai-team-result {
+  display: inline-flex;
+  flex: none;
 }
 
 .symphonai-team-label,
@@ -144,6 +145,8 @@ const styles = `
 }
 
 .symphonai-team-icon[data-state="waiting"],
+.symphonai-team-label[data-state="waiting"],
+.symphonai-status-strip button[data-state="waiting"],
 .symphonai-team-status[data-state="waiting"] {
   color: var(--dsw-alias-state-warn-label);
 }
@@ -238,6 +241,15 @@ const styles = `
   padding-left: 16px;
 }
 
+[data-chain-overlay-fallback="conversation.composer"][style*="display: none"]:has(.symphonai-status-strip) {
+  display: contents !important;
+}
+
+/* The composer takeover hides its fallback. Keep just the strip above the interaction. */
+[data-chain-overlay-fallback="conversation.composer"][style*="display: none"]:has(.symphonai-status-strip) :not(.symphonai-status-strip, .symphonai-status-strip *, :has(.symphonai-status-strip)) {
+  display: none !important;
+}
+
 .symphonai-status-strip {
   box-sizing: border-box;
   flex: none;
@@ -288,7 +300,7 @@ const styles = `
   }
 }
 
-.symphonai-status-strip button:focus-visible,.symphonai-agents-action:focus-visible,.symphonai-roadmap-row:focus-visible {
+.symphonai-status-strip button:focus-visible,.symphonai-roadmap-row:focus-visible {
   outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
   outline-offset: var(--dsw-focus-ring-width);
 }
