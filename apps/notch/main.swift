@@ -209,14 +209,30 @@ final class NotchPanel: NSPanel {
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }
 
+private extension NSScreen {
+    var displayID: CGDirectDisplayID? {
+        (deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+    }
+}
+
 @MainActor final class Island: NSObject, NSApplicationDelegate {
     private let model = IslandModel()
     private let panel = NotchPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
                                    backing: .buffered, defer: true)
     private var timer: Timer?
     private var lastCheck = Date.distantPast
-    private var lastFullscreenMatch = Date.distantPast
+    private var checkedDisplay: CGDirectDisplayID?
     private var fullscreen = false
+    // AppKit's full-screen presentation flag describes the active app, not a display's Space.
+    private let displaySpaces: (() -> [[String: Any]]?)? = {
+        guard let handle = dlopen(nil, RTLD_LAZY) else { return nil }
+        defer { dlclose(handle) }
+        guard let connection = dlsym(handle, "CGSMainConnectionID"),
+              let copy = dlsym(handle, "CGSCopyManagedDisplaySpaces") else { return nil }
+        let getConnection = unsafeBitCast(connection, to: (@convention(c) () -> Int32).self)
+        let copySpaces = unsafeBitCast(copy, to: (@convention(c) (Int32) -> Unmanaged<CFArray>?).self)
+        return { copySpaces(getConnection())?.takeRetainedValue() as? [[String: Any]] }
+    }()
     private var queued: [Notice] = []
     private var expires = Date.distantPast
     private var sounds = false
@@ -272,40 +288,30 @@ final class NotchPanel: NSPanel {
         refresh()
     }
 
-    private func hasFullscreenWindow() -> Bool {
-        guard let owner = NSWorkspace.shared.frontmostApplication?.processIdentifier,
-              let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-                as? [[String: Any]] else { return false }
-        let displays = NSScreen.screens.compactMap { screen -> (bounds: CGRect, topInset: CGFloat)? in
-            guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { return nil }
-            return (CGDisplayBounds(number.uint32Value), screen.safeAreaInsets.top)
-        }
-        return list.contains { window in
-            guard window[kCGWindowOwnerPID as String] as? pid_t == owner,
-                  window[kCGWindowLayer as String] as? Int == 0,
-                  let bounds = window[kCGWindowBounds as String] as? [String: Any],
-                  let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { return false }
-            return displays.contains { display, topInset in
-                // Full-screen windows on notched displays can either cover the
-                // full display or start below the hardware safe area.
-                let startsAtTop = abs(rect.minY - display.minY) <= 2
-                    || (topInset > 0 && abs(rect.minY - display.minY - topInset) <= 2)
-                return startsAtTop && abs(rect.minX - display.minX) <= 2
-                    && abs(rect.maxX - display.maxX) <= 2 && abs(rect.maxY - display.maxY) <= 2
-            }
-        }
+    private func isFullscreenSpace(on display: CGDirectDisplayID) -> Bool {
+        guard let spaces = displaySpaces?(),
+              let uuid = CGDisplayCreateUUIDFromDisplayID(display)?.takeRetainedValue() else { return false }
+        let identifier = CFUUIDCreateString(nil, uuid) as String
+        let current = spaces.first { space in
+            let name = space["Display Identifier"] as? String
+            return name == identifier || name == "Main"
+        }?["Current Space"] as? [String: Any]
+        return current?["type"] as? Int == 4
     }
 
     private func refresh() {
+        let screens = NSScreen.screens
+        let screen = screens.first { screen in
+            screen.displayID.map { CGDisplayIsBuiltin($0) == 0 } ?? false
+        } ?? screens.first
+        let display = screen?.displayID
         let now = Date()
-        if now.timeIntervalSince(lastCheck) > 0.2 {
+        if display != checkedDisplay || now.timeIntervalSince(lastCheck) > 0.2 {
+            checkedDisplay = display
             lastCheck = now
-            if hasFullscreenWindow() { lastFullscreenMatch = now }
-            // WindowServer can omit the full-screen window for a frame during
-            // a Spaces transition. Wait for the normal window to settle.
-            fullscreen = now.timeIntervalSince(lastFullscreenMatch) < 0.75
+            fullscreen = display.map { isFullscreenSpace(on: $0) } ?? false
         }
-        guard !fullscreen, let screen = NSScreen.screens.first else {
+        guard !fullscreen, let screen else {
             if model.popout != nil { model.popout = nil }
             if panel.isVisible { panel.orderOut(nil) }
             if model.hovered { model.hovered = false }
@@ -321,7 +327,8 @@ final class NotchPanel: NSPanel {
         let frame = screen.frame
         let left = screen.auxiliaryTopLeftArea
         let right = screen.auxiliaryTopRightArea
-        let gap = screen.safeAreaInsets.top > 0 ? max(0, (right?.minX ?? frame.midX) - (left?.maxX ?? frame.midX)) : 0
+        let builtIn = display.map { CGDisplayIsBuiltin($0) != 0 } ?? false
+        let gap = builtIn && screen.safeAreaInsets.top > 0 ? max(0, (right?.minX ?? frame.midX) - (left?.maxX ?? frame.midX)) : 0
         let center = gap > 0 ? (left!.maxX + right!.minX) / 2 : frame.midX
         let cap = max(22, gap > 0 ? screen.safeAreaInsets.top : NSStatusBar.system.thickness)
         let width = (gap > 0 ? gap + 150 : 182) + (model.waiting.isEmpty ? 0 : 38)
