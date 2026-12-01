@@ -292,10 +292,9 @@ private extension NSScreen {
         guard let spaces = displaySpaces?(),
               let uuid = CGDisplayCreateUUIDFromDisplayID(display)?.takeRetainedValue() else { return false }
         let identifier = CFUUIDCreateString(nil, uuid) as String
-        let current = spaces.first { space in
-            let name = space["Display Identifier"] as? String
-            return name == identifier || name == "Main"
-        }?["Current Space"] as? [String: Any]
+        let screen = spaces.first { $0["Display Identifier"] as? String == identifier }
+            ?? spaces.first { $0["Display Identifier"] as? String == "Main" }
+        let current = screen?["Current Space"] as? [String: Any]
         return current?["type"] as? Int == 4
     }
 

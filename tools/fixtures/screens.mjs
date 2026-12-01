@@ -6,7 +6,7 @@ import { wait } from './scope.mjs'
 export const debuggerAddress = (profile, task) => wait(async () => {
   const port = Number((await readFile(profile + '/DevToolsActivePort', 'utf8')).split('\n')[0])
   return port > 0 && port < 65536 ? 'http://127.0.0.1:' + port : undefined
-}, 'Electron debugger did not start.', 25_000, task)
+}, 'Browser debugger did not start.', 25_000, task)
 
 function loopback(address, protocol) {
   const url = new URL(address)
@@ -71,9 +71,9 @@ async function save(prefix, theme, data) {
   await writeFile(prefix + '-' + theme + '.png', data)
 }
 
-export async function electronScreens(page, prefix) {
+export async function electronScreens(page, prefix, { darkOnly = false } = {}) {
   try {
-    for (const theme of ['light', 'dark']) {
+    for (const theme of darkOnly ? ['dark'] : ['light', 'dark']) {
       await page.call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: theme }] })
       await sleep(350)
       const screenshot = await page.call('Page.captureScreenshot', { format: 'png', fromSurface: true })
