@@ -67,7 +67,7 @@ function HeroPickers({ bridge, context, switchDevice, pickWorkspace, open, ancho
         anchor={<button type="button" className="symphonai-device-chip" aria-label="Device" aria-haspopup="menu"
           aria-expanded={deviceOpen && !open} title={current?.label} disabled={!current || !!switchingWorkspace}
           onClick={() => { onClose(); setError(''); setDeviceOpen(value => !value || open) }}>
-          <span>{current ? `Device · ${current.label}` : 'Device'}</span><IconChevronDownOutlineRegular size={12}/>
+          <span>{current ? current.remote ? current.label : 'Mac' : 'Device'}</span><IconChevronDownOutlineRegular size={12}/>
         </button>}>
         {snapshot?.computers.map(computer => <MenuItemButton key={computer.id} current={computer.id === current?.id}
           disabled={computer.state !== 'connected'}

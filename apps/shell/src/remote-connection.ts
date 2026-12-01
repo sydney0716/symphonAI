@@ -4,7 +4,7 @@ import { createConnection, createServer } from 'node:net'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
-import { diagnoseAuthentication, ensureServer, readRemoteServer, remoteError, RemoteError, sshArguments } from './remote-install.js'
+import { diagnoseAuthentication, ensureServer, readRemoteServer, remoteError, RemoteError, sshArguments, sshDiagnostic } from './remote-install.js'
 
 export type Computer = { id: string; label: string; remote: boolean; addedAt?: string }
 
@@ -27,7 +27,11 @@ const accepts = (port: number) => new Promise<boolean>(resolve => {
 
 type MobileRelay = { port: number; secret: string }
 
-export interface Forward { port: number; closed: Promise<void>; close(): void }
+type ForwardFailure = { seconds: number; detail?: string }
+export interface Forward { port: number; closed: Promise<ForwardFailure | undefined>; close(): void }
+const withSSHDetail = (message: string, detail?: string) => detail ? `${message} (${detail})` : message
+const detailOf = (reason: unknown) => reason instanceof Error && 'sshDetail' in reason && typeof reason.sshDetail === 'string'
+  ? reason.sshDetail : undefined
 export async function openForward(host: string, peer: string, targetPort: number, port: number, signal: AbortSignal, mobile?: MobileRelay): Promise<Forward> {
   signal.throwIfAborted()
   const spec = `127.0.0.1:${port}:${peer}:${targetPort}`
@@ -64,14 +68,24 @@ export async function openForward(host: string, peer: string, targetPort: number
     }
   })
   let ended = false
-  const closed = new Promise<void>(resolve => {
-    const end = () => { ended = true; resolve() }
-    child.once('error', end)
-    child.once('close', end)
+  let requestedClose = false
+  let startedAt: number | undefined
+  const closed = new Promise<ForwardFailure | undefined>(resolve => {
+    child.once('close', () => {
+      ended = true
+      resolve(requestedClose || startedAt === undefined ? undefined : {
+        seconds: (performance.now() - startedAt) / 1000, detail: sshDiagnostic(error),
+      })
+    })
+    child.once('error', () => { ended = true })
   })
-  const close = () => { if (!ended) child.kill('SIGTERM') }
+  const close = () => {
+    if (ended) return
+    requestedClose = true
+    child.kill('SIGTERM')
+  }
   if (mobile) {
-    const watchdog = setInterval(() => { if (ready && Date.now() - lastBeat > 12_000) close() }, 3000)
+    const watchdog = setInterval(() => { if (ready && Date.now() - lastBeat > 12_000) child.kill('SIGTERM') }, 3000)
     watchdog.unref()
     void closed.then(() => clearInterval(watchdog))
   }
@@ -81,7 +95,10 @@ export async function openForward(host: string, peer: string, targetPort: number
     const expires = Date.now() + 15_000
     while (!ended && Date.now() < expires) {
       signal.throwIfAborted()
-      if (ready && await accepts(port)) return { port, closed, close }
+      if (ready && await accepts(port) && !ended) {
+        startedAt = performance.now()
+        return { port, closed, close }
+      }
       await wait(150, undefined, { signal })
     }
     throw remoteError('SSH port forward could not start.', error)
@@ -133,10 +150,11 @@ export class RemoteConnection {
       try { forward = await openForward(this.computer.id, '127.0.0.1', info.port, this.port, this.lifetime.signal, this.mobile) }
       catch (reason) {
         if (!this.mobile || this.lifetime.signal.aborted || (reason instanceof RemoteError && reason.kind === 'auth')) throw reason
-        void this.log('Mobile relay unavailable. Connecting the desktop without it.').catch(() => {})
+        void this.log(withSSHDetail('Mobile relay unavailable. Connecting the desktop without it.', detailOf(reason))).catch(() => {})
         forward = await openForward(this.computer.id, '127.0.0.1', info.port, this.port, this.lifetime.signal)
       }
       this.forward = forward
+      this.watchForward(forward)
       this.serverPort = info.port
       const url = new URL('http://127.0.0.1:' + this.port)
       url.searchParams.set('token', info.token)
@@ -149,7 +167,7 @@ export class RemoteConnection {
     } catch (reason) {
       this.forward?.close()
       const error = reason instanceof Error ? reason.message : 'Remote connection failed.'
-      void this.log(error).catch(() => {})
+      void this.log(withSSHDetail(error, detailOf(reason))).catch(() => {})
       if (reason instanceof RemoteError && reason.kind === 'auth' && !this.lifetime.signal.aborted) {
         throw await diagnoseAuthentication(this.computer.id)
       }
@@ -181,6 +199,7 @@ export class RemoteConnection {
       const peer = target.hostname
       pending = freeLocalPort().then(async local => {
         const forward = await openForward(this.computer.id, peer, port, local, this.lifetime.signal)
+        this.watchForward(forward)
         if (this.previews.get(port) !== pending) { forward.close(); throw new Error('Preview disconnected.') }
         const preview: PreviewForward = { remote: new URL(target), forward, guests: new Set<number>() }
         this.activePreviews.set(local, preview)
@@ -206,6 +225,12 @@ export class RemoteConnection {
   private expirePreview(preview: PreviewForward) {
     clearTimeout(preview.idle)
     if (!preview.guests.size) preview.idle = setTimeout(() => preview.forward.close(), 300_000)
+  }
+
+  private watchForward(forward: Forward) {
+    void forward.closed.then(failure => {
+      if (failure) return this.log(withSSHDetail(`SSH tunnel ended after ${failure.seconds.toFixed(1)}s.`, failure.detail))
+    }).catch(() => {})
   }
 
   usePreview(id: number, url?: URL) {

@@ -155,10 +155,9 @@ function ComputerTree({ bridge, useSessions, useSessionStatus, useWorkspaces, us
             <span className="symphonai-computer-dot" role="img" aria-label={computer.state} title={computer.state}/>
           </span>
           <strong className="symphonai-computer-tree-title" title={computer.label}>{computer.label}</strong>
-          <InlineWarning message={[computer.error, (failure?.id ? failure.id === computer.id : active) ? failure?.text : undefined].filter(Boolean).join(' · ')}/>
+          {!disabled && <InlineWarning message={[computer.error, (failure?.id ? failure.id === computer.id : active) ? failure?.text : undefined].filter(Boolean).join(' · ')}/>}
         </summary>
         <div className={disabled ? 'symphonai-computer-offline' : undefined}>
-          {disabled && computer.remote && <button type="button" onClick={() => run(bridge.reconnect(computer.id), computer.id)}>Reconnect</button>}
           {computer.error && computer.canCopy && <button type="button" onClick={() => run(bridge.copyCommand(computer.id), computer.id)}>Copy command</button>}
           {catalog?.workspaces.filter(workspace => workspace.conversations.length > 0).map(workspace => <details key={workspace.id} open>
             <summary>

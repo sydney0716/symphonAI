@@ -33,14 +33,33 @@ export class RemoteError extends Error {
   constructor(message: string, readonly kind: 'auth' | 'network' | 'packages', readonly keyPath?: string) { super(message) }
 }
 
+const endpoint = String.raw`(?:[A-Za-z0-9_.-]+|[\da-f:.]+)`
+const transportError = 'Connection (?:refused|timed out|reset by peer|closed by remote host)|Operation timed out|No route to host|Network is unreachable|Broken pipe'
+const sshErrors = new RegExp([
+  String.raw`(?:ssh: )?[Cc]onnection (?:closed|reset) by ${endpoint} port \d+\.?`,
+  String.raw`Connection to ${endpoint}(?: port \d+)? closed by remote host\.?`,
+  String.raw`ssh: connect to host ${endpoint} port \d+: (?:${transportError})\.?`,
+  String.raw`ssh: Could not resolve hostname ${endpoint}: (?:nodename nor servname provided, or not known|Name or service not known|Temporary failure in name resolution)\.?`,
+  String.raw`ssh_dispatch_run_fatal: Connection to ${endpoint} port \d+: (?:${transportError})\.?`,
+  String.raw`(?:client_loop: send disconnect|(?:kex_exchange_identification|banner exchange): read): (?:${transportError})\.?`,
+  String.raw`(?:[\w.-]+@)?${endpoint}: Permission denied \((?:publickey|password|keyboard-interactive|hostbased|gssapi-with-mic)(?:,(?:publickey|password|keyboard-interactive|hostbased|gssapi-with-mic))*\)\.?`,
+  String.raw`Host key verification failed\.?`,
+].map(pattern => '^(?:' + pattern + ')$').join('|'), 'i')
+
+export function sshDiagnostic(stderr: string) {
+  // Only fixed OpenSSH sentence forms can reach the log.
+  return stderr.split('\n').map(line => line.trim()).findLast(line => sshErrors.test(line))?.slice(0, 200)
+}
+
 export function remoteError(step: string, stderr: string) {
-  if (/permission denied \(|no supported authentication/i.test(stderr)) return new RemoteError('SSH authentication failed.', 'auth')
-  if (/could not resolve|connection refused|timed out|no route to host|network is unreachable|connection reset|connection closed by|broken pipe/i.test(stderr)) {
-    return new RemoteError('SSH host unreachable.', 'network')
-  }
-  if (/host key verification failed/i.test(stderr)) return new Error('SSH host key verification failed.')
+  const sshDetail = sshDiagnostic(stderr)
+  if (/permission denied \(|no supported authentication/i.test(stderr))
+    return Object.assign(new RemoteError('SSH authentication failed.', 'auth'), { sshDetail })
+  if (/could not resolve|connection refused|timed out|no route to host|network is unreachable|connection reset|connection closed by|closed by remote host|broken pipe/i.test(stderr))
+    return Object.assign(new RemoteError('SSH host unreachable.', 'network'), { sshDetail })
+  if (/host key verification failed/i.test(stderr)) return Object.assign(new Error('SSH host key verification failed.'), { sshDetail })
   const phase = [...stderr.matchAll(/SYMPHONAI_STEP:([a-z-]+)/g)].at(-1)?.[1]
-  return new Error(phase ? `Server install failed at ${phase}.` : step)
+  return Object.assign(new Error(phase ? `Server install failed at ${phase}.` : step), { sshDetail })
 }
 
 export function diagnoseAuthentication(host: string) {

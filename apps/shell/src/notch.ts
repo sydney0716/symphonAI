@@ -35,6 +35,8 @@ export interface IslandSession {
   activeAt: number
 }
 
+type IslandRecent = Pick<IslandSession, 'device' | 'deviceName' | 'conversation' | 'title'> & { updatedAt: number }
+
 export interface IslandAlert {
   type: 'alert'
   kind: 'finished' | 'needs-you' | 'attention'
@@ -77,6 +79,7 @@ export class NotchHelper {
   private launch?: Promise<string>
   private exiting?: Promise<void>
   private sessions: IslandSession[] = []
+  private recent: IslandRecent[] = []
   private alerts = new Map<string, IslandAlert>()
   private emitted = new Set<string>()
   private sounds = false
@@ -95,8 +98,19 @@ export class NotchHelper {
     else { this.alerts.clear(); this.emitted.clear(); void this.stop() }
   }
 
-  update(sessions: IslandSession[]) {
-    const state = JSON.stringify({ type: 'state', sessions })
+  update(sessions: IslandSession[], recent: IslandRecent[] = []) {
+    const seen = new Set<string>()
+    this.recent = recent.filter(row => id.test(row.device) && id.test(row.conversation) && typeof row.title === 'string' &&
+      Number.isFinite(row.updatedAt) && row.updatedAt >= 0)
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .filter(row => {
+        const key = row.device + ':' + row.conversation
+        if (seen.has(key)) return false
+        seen.add(key)
+        return true
+      }).slice(0, 256)
+      .map(row => ({ ...row, title: line(row.title, 240) || 'Conversation', deviceName: line(row.deviceName, 80) }))
+    const state = JSON.stringify({ type: 'state', sessions, recent: this.recent })
     this.sessions = sessions
     if (state === this.state) return
     this.state = state
@@ -106,9 +120,12 @@ export class NotchHelper {
   alert(alert: IslandAlert) {
     if (!this.wanted) return
     const id = alertId(alert.device, alert.conversation, alert.key)
+    if (alert.kind === 'finished') {
+      this.clearFinished(alert.device, alert.conversation, alert.key)
+    }
     this.alerts.set(id, alert)
     if (this.alerts.size > 1024) {
-      const expendable = [...this.alerts].find(([, row]) => row.kind !== 'needs-you')
+      const expendable = [...this.alerts].find(([, row]) => row.kind === 'attention')
       if (expendable) { this.alerts.delete(expendable[0]); this.emitted.delete(expendable[0]) }
     }
     if (this.write(JSON.stringify(alert))) this.emitted.add(id)
@@ -121,8 +138,17 @@ export class NotchHelper {
     this.write(JSON.stringify({ type: 'clear', device, conversation, key }))
   }
 
-  disconnected(device: string) {
-    for (const alert of this.alerts.values()) if (alert.device === device) this.clear(device, alert.conversation, alert.key)
+  clearFinished(device: string, conversation: string, except?: string) {
+    for (const alert of this.alerts.values()) {
+      if (alert.kind === 'finished' && alert.device === device && alert.conversation === conversation && alert.key !== except)
+        this.clear(device, conversation, alert.key)
+    }
+  }
+
+  disconnected(device: string, removed = false) {
+    for (const alert of this.alerts.values()) {
+      if (alert.device === device && (removed || alert.kind !== 'finished')) this.clear(device, alert.conversation, alert.key)
+    }
   }
 
   private write(message: string) {
@@ -175,7 +201,7 @@ export class NotchHelper {
       this.write(JSON.stringify({ type: 'preferences', sounds: this.sounds }))
       this.write(this.state)
       for (const [id, alert] of this.alerts) {
-        if (!this.emitted.has(id) || alert.kind === 'needs-you') {
+        if (!this.emitted.has(id) || alert.kind === 'needs-you' || alert.kind === 'finished') {
           this.write(JSON.stringify(this.emitted.has(id) ? { ...alert, quiet: true } : alert))
           this.emitted.add(id)
         }
@@ -198,7 +224,7 @@ export class NotchHelper {
       if (typeof key === 'string' && key.length <= 220) {
         const alert = this.alerts.get(alertId(device, conversation, key))
         if (alert) this.open(device, conversation, alert.reveal)
-      } else if (key === undefined && this.sessions.some(row => row.device === device && row.conversation === conversation)) {
+      } else if (key === undefined && [...this.sessions, ...this.recent].some(row => row.device === device && row.conversation === conversation)) {
         this.open(device, conversation)
       }
     } catch { /* Ignore malformed helper output. */ }

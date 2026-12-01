@@ -19,6 +19,19 @@ struct Conversation: Decodable, Identifiable, Equatable {
     }
 }
 
+struct RecentConversation: Decodable, Identifiable {
+    let device: String
+    let deviceName: String
+    let conversation: String
+    let title: String
+    let updatedAt: Double
+    var id: String { device + ":" + conversation }
+    var valid: Bool {
+        identifier(device) && identifier(conversation) && title.count <= 240
+            && deviceName.count <= 80 && updatedAt.isFinite && updatedAt >= 0
+    }
+}
+
 func identifier(_ value: String) -> Bool {
     value.range(of: "^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$", options: .regularExpression) != nil
 }
@@ -58,6 +71,7 @@ struct Notice: Equatable, Identifiable {
 struct Envelope: Decodable {
     let type: String
     let sessions: [Conversation]?
+    let recent: [RecentConversation]?
     let sounds: Bool?
     let kind: AlertKind?
     let device: String?
@@ -90,15 +104,21 @@ struct OpenMessage: Encodable {
 
 @MainActor final class IslandModel: ObservableObject {
     @Published var sessions: [Conversation] = []
+    @Published var recent: [RecentConversation] = []
     @Published var waiting: [Notice] = []
+    @Published var finished: [Notice] = []
     @Published var popout: Notice?
     @Published var hovered = false
     @Published var gap: CGFloat = 0
     @Published var cap: CGFloat = 24
     @Published var width: CGFloat = 182
 
-    var active: Bool { !sessions.isEmpty || !waiting.isEmpty || popout != nil }
-    var visibleRows: Int { min(waiting.count + sessions.count, 8) }
+    var active: Bool { !sessions.isEmpty || !waiting.isEmpty || !finished.isEmpty || popout != nil }
+    var recentRows: [RecentConversation] {
+        let occupied = Set(sessions.map(\.id) + (waiting + finished).map { $0.device + ":" + $0.conversation })
+        return Array(recent.lazy.filter { !occupied.contains($0.id) }.prefix(5))
+    }
+    var visibleRows: Int { min(max(1, waiting.count + finished.count + sessions.count + recentRows.count), 8) }
 
     func open(_ session: Conversation) {
         open(device: session.device, conversation: session.conversation, key: nil)
@@ -108,9 +128,14 @@ struct OpenMessage: Encodable {
         open(device: notice.device, conversation: notice.conversation, key: notice.key)
     }
 
+    func open(_ recent: RecentConversation) {
+        open(device: recent.device, conversation: recent.conversation, key: nil)
+    }
+
     func openResting() {
         if let notice = waiting.first { open(notice) }
         else if let session = sessions.first { open(session) }
+        else if let notice = finished.first { open(notice) }
         else if let notice = popout { open(notice) }
     }
 
@@ -142,36 +167,37 @@ struct IslandView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if model.active {
-                Button { model.openResting() } label: {
-                    HStack(spacing: 0) {
-                        Text("♫  \(model.sessions.count)").frame(maxWidth: .infinity)
-                        Spacer(minLength: 0).frame(width: model.gap)
-                        HStack(spacing: 3) {
-                            Text(model.sessions.first?.status ?? model.waiting.first?.heading ?? "")
-                                .lineLimit(1)
-                            if !model.waiting.isEmpty {
-                                Text(String(model.waiting.count)).font(.system(size: 9, weight: .semibold))
-                                    .padding(.horizontal, 4).padding(.vertical, 2)
-                                    .background(NotchColors.badge, in: Capsule())
-                                    .foregroundStyle(NotchColors.warning)
-                            }
-                        }.frame(maxWidth: .infinity)
-                    }.frame(width: model.width, height: model.cap).contentShape(Rectangle())
-                }.buttonStyle(.plain)
+            if model.active || model.hovered {
+                if model.active {
+                    Button { model.openResting() } label: { header }.buttonStyle(.plain)
+                } else {
+                    header
+                }
                 if let notice = model.popout {
                     row(Text(notice.heading).foregroundColor(notice.kind.color) + Text(" · " + notice.title)) { model.open(notice) }
                         .transition(.opacity)
                 }
-                if model.hovered && model.visibleRows > 0 {
+                if model.hovered {
+                    let recent = model.recentRows
                     ScrollView {
                         VStack(spacing: 0) {
                             ForEach(model.waiting) { notice in
                                 row(Text("\(notice.deviceName ?? notice.device) · \(notice.title) · ")
                                     + Text("Needs you").foregroundColor(NotchColors.warning)) { model.open(notice) }
                             }
+                            ForEach(model.finished) { notice in
+                                row(Text("\(notice.deviceName ?? notice.device) · \(notice.title) · ")
+                                    + Text("Finished").foregroundColor(NotchColors.done)) { model.open(notice) }
+                            }
                             ForEach(model.sessions) { entry in
                                 row(Text("\(entry.deviceName ?? entry.device) · \(entry.title) · \(entry.status)")) { model.open(entry) }
+                            }
+                            ForEach(recent) { entry in
+                                row(Text("\(entry.deviceName) · \(entry.title)")) { model.open(entry) }
+                            }
+                            if model.waiting.isEmpty && model.finished.isEmpty && model.sessions.isEmpty && recent.isEmpty {
+                                Text("No conversations").padding(.horizontal, 14)
+                                    .frame(maxWidth: .infinity, minHeight: 27, alignment: .leading)
                             }
                         }.padding(.vertical, 4)
                     }.frame(height: CGFloat(model.visibleRows * 27 + 8))
@@ -182,12 +208,33 @@ struct IslandView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .font(.system(size: 12, weight: .medium)).foregroundStyle(NotchColors.text)
         .background {
-            if model.active { Color.black }
+            if model.active || model.hovered { Color.black }
         }
         .clipShape(IslandShape())
         .animation(reduceMotion ? nil : .spring(response: 0.27, dampingFraction: 0.83), value: model.hovered)
         .animation(reduceMotion ? nil : .spring(response: 0.27, dampingFraction: 0.83), value: model.popout)
         .preferredColorScheme(.dark)
+    }
+
+    private var header: some View {
+        HStack(spacing: 0) {
+            HStack(spacing: 3) {
+                Text("♫  \(model.sessions.count)")
+                if !model.finished.isEmpty { badge(model.finished.count, color: NotchColors.done) }
+            }.frame(maxWidth: .infinity)
+            Spacer(minLength: 0).frame(width: model.gap)
+            HStack(spacing: 3) {
+                Text(model.sessions.first?.status ?? model.waiting.first?.heading ?? "").lineLimit(1)
+                if !model.waiting.isEmpty { badge(model.waiting.count, color: NotchColors.warning) }
+            }.frame(maxWidth: .infinity)
+        }.frame(width: model.width, height: model.cap).contentShape(Rectangle())
+    }
+
+    private func badge(_ count: Int, color: Color) -> some View {
+        Text(String(count)).font(.system(size: 9, weight: .semibold))
+            .padding(.horizontal, 4).padding(.vertical, 2)
+            .background(NotchColors.badge, in: Capsule())
+            .foregroundStyle(color)
     }
 
     private func row(_ title: Text, action: @escaping () -> Void) -> some View {
@@ -256,9 +303,12 @@ private extension NSScreen {
     func receive(_ envelope: Envelope) {
         switch envelope.type {
         case "state":
+            let recent = envelope.recent ?? []
             guard let sessions = envelope.sessions, sessions.count <= 256, sessions.allSatisfy(\.valid),
-                  Set(sessions.map(\.id)).count == sessions.count else { return }
+                  Set(sessions.map(\.id)).count == sessions.count,
+                  recent.count <= 256, recent.allSatisfy(\.valid), Set(recent.map(\.id)).count == recent.count else { return }
             model.sessions = sessions.sorted { $0.activeAt > $1.activeAt }
+            model.recent = recent.sorted { $0.updatedAt > $1.updatedAt }
         case "preferences":
             if let value = envelope.sounds { sounds = value }
         case "alert":
@@ -269,6 +319,17 @@ private extension NSScreen {
                     break
                 }
                 model.waiting.append(notice)
+            }
+            if notice.kind == .finished {
+                if let existing = model.finished.firstIndex(where: { $0.device == notice.device && $0.conversation == notice.conversation }) {
+                    let previous = model.finished.remove(at: existing)
+                    model.finished.insert(notice, at: 0)
+                    if previous.id == notice.id { break }
+                    queued.removeAll { $0.id == previous.id }
+                    if model.popout?.id == previous.id { model.popout = nil }
+                } else {
+                    model.finished.insert(notice, at: 0)
+                }
             }
             if envelope.quiet != true && model.popout?.id != notice.id && !queued.contains(where: { $0.id == notice.id }) {
                 queued.append(notice)
@@ -281,6 +342,7 @@ private extension NSScreen {
                     && (envelope.key == nil || notice.key == envelope.key)
             }
             model.waiting.removeAll(where: matches)
+            model.finished.removeAll(where: matches)
             queued.removeAll(where: matches)
             if let notice = model.popout, matches(notice) { model.popout = nil }
         default: return
@@ -330,22 +392,22 @@ private extension NSScreen {
         let gap = builtIn && screen.safeAreaInsets.top > 0 ? max(0, (right?.minX ?? frame.midX) - (left?.maxX ?? frame.midX)) : 0
         let center = gap > 0 ? (left!.maxX + right!.minX) / 2 : frame.midX
         let cap = max(22, gap > 0 ? screen.safeAreaInsets.top : NSStatusBar.system.thickness)
-        let width = (gap > 0 ? gap + 150 : 182) + (model.waiting.isEmpty ? 0 : 38)
+        let width = (gap > 0 ? gap + 150 : 182) + (model.waiting.isEmpty ? 0 : 38) + (model.finished.isEmpty ? 0 : 38)
         let resting = CGRect(x: center - width / 2, y: frame.maxY - cap, width: width, height: cap)
         let hoverRegion = model.hovered ? panel.frame : resting
         let active = model.active
-        let hovered = active && hoverRegion.contains(NSEvent.mouseLocation)
+        let hovered = hoverRegion.contains(NSEvent.mouseLocation)
         if model.hovered != hovered { model.hovered = hovered }
         if model.gap != gap { model.gap = gap }
         if model.cap != cap { model.cap = cap }
         if model.width != width { model.width = width }
         let visibleWidth = hovered || model.popout != nil ? min(frame.width, max(width, 410)) : width
-        let bodyHeight = (hovered && model.visibleRows > 0 ? CGFloat(model.visibleRows * 27 + 8) : 0)
+        let bodyHeight = (hovered ? CGFloat(model.visibleRows * 27 + 8) : 0)
             + (model.popout == nil ? 0 : 27)
-        let height = active ? cap + bodyHeight : 1
+        let height = active || hovered ? cap + bodyHeight : 1
         let target = CGRect(x: center - visibleWidth / 2, y: frame.maxY - height, width: visibleWidth, height: height)
         if panel.frame != target { panel.setFrame(target, display: true) }
-        panel.ignoresMouseEvents = !active
+        panel.ignoresMouseEvents = !active && !hovered
         if !panel.isVisible { panel.orderFrontRegardless() }
     }
 }

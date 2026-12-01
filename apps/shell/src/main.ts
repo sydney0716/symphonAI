@@ -180,13 +180,16 @@ async function run() {
   function publishNotch() {
     if (!notchPreferences.enabled || quitting) return
     for (const machine of machines.values()) if (machine.state !== 'connected') disconnectNotch(machine)
-    notch.update(islandSessions([...machines.values()].filter(machine => machine.state === 'connected' && machine.notchReachable)
+    const devices = [...machines.values()].filter(machine => machine.state === 'connected' && machine.notchReachable)
       .map(machine => {
         const conversations = [...(machine.catalog?.ungrouped ?? []),
           ...(machine.catalog?.workspaces.flatMap(workspace => workspace.conversations) ?? [])]
         const waiting = new Set(conversations.filter(row => row.waiting).map(row => row.id))
-        return { ...machine.computer, activity: (machine.notchActivity ?? []).filter(agent => !waiting.has(agent.agent)) }
-      })))
+        return { ...machine.computer, conversations, activity: (machine.notchActivity ?? []).filter(agent => !waiting.has(agent.agent)) }
+      })
+    notch.update(islandSessions(devices), devices.flatMap(device => device.conversations.map(row => ({
+      device: device.id, deviceName: device.label, conversation: row.id, title: row.title, updatedAt: row.updatedAt,
+    }))))
   }
   notch.preferences(notchPreferences)
 
@@ -208,13 +211,12 @@ async function run() {
     const owner = id && machines.get(id)
     if (!owner) return
     const targetId = owner.computer.id
+    const openLocal = `<a href="${actionScheme}//open-local/">Open This Mac</a>`
     if (!selected) {
       const failed = !!offlineTarget || missingSession
       const label = missingSession ? 'Conversation is unavailable' :
         targetId === 'local' ? 'This Mac could not start' : targetId === computers.defaultId ? 'Home is offline' : owner.computer.label + ' is offline'
-      const reconnect = actionScheme + '//retry/?owner=' + encodeURIComponent(targetId)
-      const links = failed ? `<nav>${missingSession ? '' : `<a href="${html(reconnect)}">Reconnect</a>`}
-        ${targetId !== 'local' || missingSession ? `<a href="${actionScheme}//open-local/">Open This Mac</a>` : ''}</nav>` : ''
+      const links = failed && (targetId !== 'local' || missingSession) ? `<nav>${openLocal}</nav>` : ''
       updateFallback(failed ? openingPage(label, links) : openingPage())
       return
     }
@@ -230,8 +232,6 @@ async function run() {
           `<details open><summary>${html(workspace.title)}</summary><ul>${workspace.conversations.map(link).join('')}</ul></details>` : '').join('') ?? ''}
         <ul>${computer.catalog?.ungrouped.map(link).join('') ?? ''}</ul></details>`
     }).join('')
-    const reconnect = new URL(actionScheme + '//retry/')
-    reconnect.searchParams.set('owner', targetId)
     const label = missingSession ? 'Conversation is unavailable' :
       offlineTarget ? (targetId === computers.defaultId ? 'Home' : owner.computer.label) + ' is offline' : 'Loading…'
     const next = page(`<style>body{margin:0;display:grid;grid-template-columns:minmax(190px,260px) 1fr;place-content:stretch;padding:0;min-height:100vh}
@@ -239,7 +239,7 @@ async function run() {
       section{display:grid;place-content:center;text-align:center} ul{list-style:none;margin:0;padding:0 0 0 18px}
       summary,li{padding:4px;cursor:pointer} summary+details{margin-left:12px}.offline ul{opacity:.55}</style>
       <aside aria-label="Computers"><strong>SymphonAI</strong>${render}</aside><section><h1>${html(label)}</h1>
-      ${offlineTarget && !missingSession ? `<a href="${html(reconnect.href)}">Reconnect</a>` : ''}</section>`)
+      ${offlineTarget && (targetId !== 'local' || missingSession) ? openLocal : ''}</section>`)
     updateFallback(next)
   }
 
@@ -255,7 +255,7 @@ async function run() {
     event.preventDefault()
     const url = URL.parse(event.url)
     if (url?.protocol !== actionScheme) return
-    if (!selected && url.hostname === 'open-local') {
+    if (url.hostname === 'open-local') {
       clearTimeout(switchTimer)
       switchTarget = undefined
       startup = 'local'
@@ -269,15 +269,6 @@ async function run() {
     }
     const target = machines.get(url.searchParams.get('owner') ?? '')
     if (!target) return
-    if (url.hostname === 'retry' && target.state === 'offline') {
-      if (!selected && offlineTarget === target.computer.id && !target.connecting) {
-        offlineTarget = undefined
-        target.startupUnavailable = false
-        showOffline()
-      }
-      if (target.remote) void connect(target, true)
-      else void startLocal()
-    }
     const id = url.searchParams.get('id')
     if (url.hostname === 'session' && id && /^[A-Za-z0-9_-]{1,200}$/.test(id)) open(target, { type: 'open', sessionId: id })
   })
@@ -650,8 +641,8 @@ async function run() {
         const command = key ? 'ssh-add --apple-use-keychain ' + (key.startsWith('-') ? '-- ' : '') + argument : 'ssh-copy-id ' + machine.computer.id
         machine.command = command
         machine.socketError = key
-          ? `Your SSH key ${key} has a passphrase, and SymphonAI can't type it. In Terminal, run ${command} once, then Reconnect.`
-          : `The Ubuntu account doesn't know any of this Mac's SSH keys. In Terminal, run ${command}, then Reconnect.`
+          ? `Your SSH key ${key} has a passphrase, and SymphonAI can't type it. In Terminal, run ${command} once, then restart SymphonAI.`
+          : `The Ubuntu account doesn't know any of this Mac's SSH keys. In Terminal, run ${command}, then restart SymphonAI.`
       }
       machine.state = 'offline'
       publish()
@@ -852,6 +843,7 @@ async function run() {
           typeof value !== 'string' || value.length > 4096 || source.expectedOpen && source.expectedOpen !== id) return
       source.expectedOpen = undefined
       notchAlerts.opened(source.computer.id, id)
+      notch.clearFinished(source.computer.id, id)
       source.sessionTitle = value || 'SymphonAI'
       if (source === switchTarget) choose(source)
       window.setTitle(source.sessionTitle)
@@ -944,6 +936,7 @@ async function run() {
       machine.generation++
       clearTimeout(machine.timer)
       machine.remote.dispose()
+      notch.disconnected(machine.computer.id, true)
       detach(machine)
       machines.delete(machine.computer.id)
       if (selected === machine.computer.id) {
