@@ -18,7 +18,7 @@ pnpm run pack:bundle
 (
   export DSH_HOME="$(mktemp -d)"
   export PATH="$PWD/apps/shell/node_modules/.bin:$PATH"
-  pnpm exec dsh --profile web --from-default-profile web --dump-config >/dev/null
+  pnpm exec dsh --profile web --dump-config >/dev/null
   pnpm exec dsh plugin --profile web add "$PWD/dist/symphonai-bundle-0.1.0.tgz"
   pnpm exec dsh --profile web
 )

@@ -53,10 +53,6 @@ const styles = `
   font: var(--dsw-font-l-20);
 }
 
-.symphonai-agents-panel[aria-label="Agents"] > div > section + section > h2 {
-  margin-block-start: 24px;
-}
-
 .symphonai-agents-panel ul {
   list-style: none;
   padding: 0;
@@ -144,7 +140,6 @@ button.symphonai-team-member,
   flex: none;
 }
 
-.symphonai-team-icon[data-state="waiting"],
 .symphonai-team-label[data-state="waiting"],
 .symphonai-status-strip button[data-state="waiting"],
 .symphonai-team-status[data-state="waiting"] {
@@ -184,6 +179,11 @@ button.symphonai-team-member,
 
 .symphonai-roadmap-row:hover {
   background: var(--dsw-alias-card-fill-hover);
+}
+
+.symphonai-roadmap-icon {
+  display: inline-flex;
+  flex: 0 0 16px;
 }
 
 .symphonai-roadmap-title {
@@ -263,6 +263,7 @@ button.symphonai-team-member,
   white-space: nowrap;
   overflow-x: auto;
   overflow-y: hidden;
+  scrollbar-width: none;
 }
 
 .symphonai-status-strip button {

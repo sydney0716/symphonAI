@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react'
 import {
-  IconCheckCircleFillRegular, IconChecklistOutlineRegular, IconCloseCircleFillRegular, IconCodeOutlineRegular,
-  IconLoadingOutlineRegular, IconSearchOutlineRegular, IconSparkleRegular, Tooltip,
+  IconCheckCircleFillRegular, IconCloseCircleFillRegular, IconLoadingOutlineRegular, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ScopeStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
@@ -10,13 +9,6 @@ import { entryId, entryTitle } from './lanes.js'
 import { agentName, entryStatus } from './presentation.js'
 import type { Actions } from './index.js'
 
-const roleIcons = {
-  leader: IconSparkleRegular,
-  implementer: IconCodeOutlineRegular,
-  reviewer: IconChecklistOutlineRegular,
-  explorer: IconSearchOutlineRegular,
-}
-type Role = keyof typeof roleIcons
 type State = 'idle' | 'running' | 'waiting' | 'completed' | 'failed'
 type Member = {
   id: SessionId
@@ -70,10 +62,10 @@ export function useTeam(props: ScopeStandardProps<'session'>, root: SessionId, s
   return { members: [leader, ...agents], running, decision, childRunning: catalog.some(agent => statuses.get(agent.id)?.running === true) }
 }
 
-export function TeamIcon({ role, state, result = false }: { role?: Role; state: State; result?: boolean }) {
+export function TeamIcon({ state, result = false }: { state: State; result?: boolean }) {
   const Icon = state === 'running' ? IconLoadingOutlineRegular
     : result && state === 'completed' ? IconCheckCircleFillRegular
-    : result && state === 'failed' ? IconCloseCircleFillRegular : role && roleIcons[role]
+    : result && state === 'failed' ? IconCloseCircleFillRegular : undefined
   if (!Icon) return null
   return <span className={state === 'running' ? 'symphonai-team-icon symphonai-status-spinner' : 'symphonai-team-icon'} data-state={state} aria-hidden="true">
     <Icon size={16}/>
