@@ -26,7 +26,6 @@ export interface ComputerRow {
   catalog?: ComputerCatalog
   error?: string
   settingsError?: string
-  canCopy?: boolean
   collapsed: boolean
 }
 
@@ -50,8 +49,6 @@ export interface ComputersBridge {
   openConfiguration(): Promise<void>
   openConversation(computerId: string, sessionId: string): Promise<void>
   start(computerId: string, draft: string): Promise<void>
-  reconnect(computerId: string): Promise<void>
-  copyCommand(computerId: string): Promise<void>
   setCollapsed(computerId: string, collapsed: boolean): Promise<void>
   add(): Promise<void>
   rename(computerId: string, label: string): Promise<void>

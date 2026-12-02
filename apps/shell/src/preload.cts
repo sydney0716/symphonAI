@@ -47,8 +47,6 @@ if (computer) {
     openConversation: (id, sessionId) => readOnlyPreview
       ? ipcRenderer.invoke('symphonai:preview:navigate', id, sessionId) : command('open', id, sessionId),
     start: (id, draft) => readOnlyPreview ? ipcRenderer.invoke('symphonai:preview:navigate', id) : command('new', id, draft),
-    reconnect: id => command('retry', id),
-    copyCommand: id => command('copy', id),
     setCollapsed: (id, collapsed) => command('collapse', id, collapsed),
     add: () => command('add'),
     rename: (id, label) => command('rename', id, label),

@@ -3,7 +3,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { connect as connectTLS } from 'node:tls'
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, powerMonitor, shell, WebContentsView, type IpcMainInvokeEvent, type WebContents } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, powerMonitor, shell, WebContentsView, type IpcMainInvokeEvent, type WebContents } from 'electron'
 import { isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { ComputerAction, ComputerCatalog, ComputerRow, ComputerSnapshot, NotchActivity, NotchPreferences } from './computer-contract.js'
@@ -101,7 +101,7 @@ type Machine = {
   credentialAttempt?: string
   credentialError?: string
   sharedSettings?: string
-  command?: string
+  authRetryInstall?: boolean
   generation: number
   retries: number
   timer?: ReturnType<typeof setTimeout>
@@ -288,7 +288,7 @@ async function run() {
         ungrouped: machine.catalog.ungrouped.filter(visible),
       }
       return { ...machine.computer, state: machine.state, catalog,
-        error: machine.socketError, settingsError: [machine.settingsError, machine.credentialError].filter(Boolean).join(' · ') || undefined, canCopy: !!machine.command, collapsed: computers.collapsed?.[machine.computer.id] === true }
+        error: machine.socketError, settingsError: [machine.settingsError, machine.credentialError].filter(Boolean).join(' · ') || undefined, collapsed: computers.collapsed?.[machine.computer.id] === true }
     }) }
   }
 
@@ -582,7 +582,6 @@ async function run() {
     machine.cookie = cookie
     machine.sharedSettings = undefined
     machine.credentialAttempt = undefined
-    machine.command = undefined
     machine.socketError = undefined
     machine.retries = 0
     machine.startupUnavailable = false
@@ -605,6 +604,7 @@ async function run() {
   async function connect(machine: Machine, install: boolean) {
     if (quitting || !machine.remote || machine.connecting) return
     machine.connecting = true
+    machine.authRetryInstall = undefined
     clearTimeout(machine.timer)
     machine.timer = undefined
     const generation = ++machine.generation
@@ -629,20 +629,12 @@ async function run() {
         offlineTarget = machine.computer.id
         machine.startupUnavailable = true
       }
-      machine.socketError = error instanceof Error ? error.message : 'Remote connection failed.'
-      machine.command = undefined
       if (error instanceof RemoteError && error.kind === 'network') {
         retry(machine, install)
         return
       }
       if (error instanceof RemoteError && error.kind === 'auth') {
-        const key = error.keyPath
-        const argument = key && (/^[A-Za-z0-9_./~-]+$/.test(key) && !key.startsWith('-') ? key : "'" + key.replaceAll("'", "'\\''") + "'")
-        const command = key ? 'ssh-add --apple-use-keychain ' + (key.startsWith('-') ? '-- ' : '') + argument : 'ssh-copy-id ' + machine.computer.id
-        machine.command = command
-        machine.socketError = key
-          ? `Your SSH key ${key} has a passphrase, and SymphonAI can't type it. In Terminal, run ${command} once, then restart SymphonAI.`
-          : `The Ubuntu account doesn't know any of this Mac's SSH keys. In Terminal, run ${command}, then restart SymphonAI.`
+        machine.authRetryInstall = install
       }
       machine.state = 'offline'
       publish()
@@ -911,10 +903,6 @@ async function run() {
       if (machine.state !== 'connected' || !machine.view) throw new Error('Computer is unavailable.')
       if (typeof value !== 'string' || value.length > 1_000_000) throw new Error('Invalid conversation draft.')
       open(machine, { type: 'new', draft: value })
-    } else if (action === 'copy' && machine.command) clipboard.writeText(machine.command)
-    else if (action === 'retry' && machine.remote && machine.state !== 'connected') {
-      machine.retries = 0
-      void connect(machine, true)
     } else if (action === 'collapse' && typeof value === 'boolean') {
       await changeComputers(current => ({ ...current, collapsed: { ...current.collapsed, [machine.computer.id]: value } }))
       publish()
@@ -992,7 +980,13 @@ async function run() {
     if (notchPreferences.enabled) for (const machine of machines.values()) void fetchCatalog(machine)
   }, 2200)
   const sharedSettingsTimer = setInterval(() => { void syncSettings() }, 2000)
-  window.on('focus', () => { void poll() })
+  window.on('focus', () => {
+    for (const machine of machines.values()) {
+      if (machine.state === 'offline' && !machine.connecting && machine.authRetryInstall !== undefined)
+        void connect(machine, machine.authRetryInstall)
+    }
+    void poll()
+  })
   window.on('blur', () => { clearTimeout(pollTimer) })
   void poll()
   powerMonitor.on('resume', () => {
