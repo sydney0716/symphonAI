@@ -145,7 +145,7 @@ export function ProvidersSettings({ keys }: { keys: ProviderKeys }) {
   const keyed = (row: TableRow) => row.billingKey || apiKeys(row).length > 0 || !!(row.balance || row.spent)
   const query = search.trim().toLocaleLowerCase()
   const choices = table.filter(row => !keyed(row) && row.name.toLocaleLowerCase().includes(query))
-  const warning = [hub.unavailable && 'Home is offline', keyError && 'Provider directory unavailable.', error].filter(Boolean).join(' · ')
+  const warning = [keyError && 'Provider directory unavailable.', error].filter(Boolean).join(' · ')
 
   return <section aria-labelledby="symphonai-providers">
     <header className="symphonai-settings-heading"><h2 id="symphonai-providers">Providers<InlineWarning message={warning}/></h2>

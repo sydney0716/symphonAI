@@ -112,6 +112,7 @@ struct OpenMessage: Encodable {
     @Published var gap: CGFloat = 0
     @Published var cap: CGFloat = 24
     @Published var width: CGFloat = 182
+    @Published var expandedWidth: CGFloat = 410
 
     var active: Bool { !sessions.isEmpty || !waiting.isEmpty || !finished.isEmpty || popout != nil }
     var recentRows: [RecentConversation] {
@@ -146,21 +147,6 @@ struct OpenMessage: Encodable {
     }
 }
 
-struct IslandShape: Shape {
-    func path(in rect: CGRect) -> Path {
-        let r = min(12, rect.height / 2)
-        return Path { path in
-            path.move(to: .zero)
-            path.addLine(to: CGPoint(x: rect.maxX, y: 0))
-            path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - r))
-            path.addQuadCurve(to: CGPoint(x: rect.maxX - r, y: rect.maxY), control: CGPoint(x: rect.maxX, y: rect.maxY))
-            path.addLine(to: CGPoint(x: r, y: rect.maxY))
-            path.addQuadCurve(to: CGPoint(x: 0, y: rect.maxY - r), control: CGPoint(x: 0, y: rect.maxY))
-            path.closeSubpath()
-        }
-    }
-}
-
 struct IslandView: View {
     @ObservedObject var model: IslandModel
     @Environment(\.accessibilityReduceMotion) var reduceMotion
@@ -175,6 +161,7 @@ struct IslandView: View {
                 }
                 if let notice = model.popout {
                     row(Text(notice.heading).foregroundColor(notice.kind.color) + Text(" · " + notice.title)) { model.open(notice) }
+                        .frame(width: model.expandedWidth)
                         .transition(.opacity)
                 }
                 if model.hovered {
@@ -200,19 +187,15 @@ struct IslandView: View {
                                     .frame(maxWidth: .infinity, minHeight: 27, alignment: .leading)
                             }
                         }.padding(.vertical, 4)
-                    }.frame(height: CGFloat(model.visibleRows * 27 + 8))
+                    }.frame(width: model.expandedWidth, height: CGFloat(model.visibleRows * 27 + 8))
                     .transition(.opacity)
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .font(.system(size: 12, weight: .medium)).foregroundStyle(NotchColors.text)
-        .background {
-            if model.active || model.hovered { Color.black }
-        }
-        .clipShape(IslandShape())
-        .animation(reduceMotion ? nil : .spring(response: 0.27, dampingFraction: 0.83), value: model.hovered)
-        .animation(reduceMotion ? nil : .spring(response: 0.27, dampingFraction: 0.83), value: model.popout)
+        .animation(reduceMotion ? nil : .easeOut(duration: model.hovered ? 0.34 : 0.16), value: model.hovered)
+        .animation(reduceMotion ? nil : .easeOut(duration: model.popout == nil ? 0.16 : 0.34), value: model.popout)
         .preferredColorScheme(.dark)
     }
 
@@ -264,8 +247,13 @@ private extension NSScreen {
 
 @MainActor final class Island: NSObject, NSApplicationDelegate {
     private let model = IslandModel()
-    private let panel = NotchPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+    private let panel = NotchPanel(contentRect: CGRect(x: 0, y: 0, width: 480, height: 360),
+                                   styleMask: [.borderless, .nonactivatingPanel],
                                    backing: .buffered, defer: true)
+    private let mask = CAShapeLayer()
+    private var islandSize = CGSize.zero
+    private var islandRadius: CGFloat = 0
+    private var pointerLeftAt: Date?
     private var timer: Timer?
     private var lastCheck = Date.distantPast
     private var checkedDisplay: CGDirectDisplayID?
@@ -292,7 +280,17 @@ private extension NSScreen {
         panel.isOpaque = false
         panel.hasShadow = false
         panel.hidesOnDeactivate = false
-        panel.contentView = IslandHostingView(rootView: IslandView(model: model))
+        panel.ignoresMouseEvents = true
+        let surface = NSView(frame: CGRect(origin: .zero, size: panel.frame.size))
+        surface.wantsLayer = true
+        surface.layer?.backgroundColor = NSColor.black.cgColor
+        mask.frame = surface.bounds
+        surface.layer?.mask = mask
+        let hosting = IslandHostingView(rootView: IslandView(model: model))
+        hosting.frame = surface.bounds
+        hosting.autoresizingMask = [.width, .height]
+        surface.addSubview(hosting)
+        panel.contentView = surface
         timer = Timer(timeInterval: 1 / 30, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.refresh() }
         }
@@ -360,6 +358,56 @@ private extension NSScreen {
         return current?["type"] as? Int == 4
     }
 
+    private func islandPath(size: CGSize, radius: CGFloat) -> CGPath {
+        let left = (mask.bounds.width - size.width) / 2
+        let right = left + size.width
+        let top = mask.bounds.height
+        let bottom = top - size.height
+        let radius = min(radius, size.width / 2, size.height / 2)
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: left, y: top))
+        path.addLine(to: CGPoint(x: right, y: top))
+        path.addLine(to: CGPoint(x: right, y: bottom + radius))
+        path.addQuadCurve(to: CGPoint(x: right - radius, y: bottom), control: CGPoint(x: right, y: bottom))
+        path.addLine(to: CGPoint(x: left + radius, y: bottom))
+        path.addQuadCurve(to: CGPoint(x: left, y: bottom + radius), control: CGPoint(x: left, y: bottom))
+        path.closeSubpath()
+        return path
+    }
+
+    private func resizeIsland(to size: CGSize, radius: CGFloat) {
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if reduceMotion, mask.animation(forKey: "path") != nil { mask.removeAnimation(forKey: "path") }
+        guard islandSize != size || islandRadius != radius else { return }
+        let from = mask.presentation()?.path ?? mask.path
+        let to = islandPath(size: size, radius: radius)
+        let growing = size.height > islandSize.height || size.width > islandSize.width
+        islandSize = size
+        islandRadius = radius
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        mask.path = to
+        CATransaction.commit()
+        guard !reduceMotion, let from else { return }
+
+        let animation: CABasicAnimation
+        if growing {
+            let spring = CASpringAnimation(keyPath: "path")
+            let frequency = 2 * CGFloat.pi / 0.5
+            spring.stiffness = frequency * frequency
+            spring.damping = 2 * 0.72 * frequency
+            spring.duration = spring.settlingDuration
+            animation = spring
+        } else {
+            animation = CABasicAnimation(keyPath: "path")
+            animation.duration = 0.34
+            animation.timingFunction = CAMediaTimingFunction(controlPoints: 0.45, 0, 0.2, 1)
+        }
+        animation.fromValue = from
+        animation.toValue = to
+        mask.add(animation, forKey: "path")
+    }
+
     private func refresh() {
         let screens = NSScreen.screens
         let screen = screens.first { screen in
@@ -367,6 +415,10 @@ private extension NSScreen {
         } ?? screens.first
         let display = screen?.displayID
         let now = Date()
+        let recentCutoff = (now.timeIntervalSince1970 - 2 * 60 * 60) * 1000
+        if let oldest = model.recent.last, oldest.updatedAt < recentCutoff {
+            model.recent.removeAll { $0.updatedAt < recentCutoff }
+        }
         if display != checkedDisplay || now.timeIntervalSince(lastCheck) > 0.2 {
             checkedDisplay = display
             lastCheck = now
@@ -376,6 +428,7 @@ private extension NSScreen {
             if model.popout != nil { model.popout = nil }
             if panel.isVisible { panel.orderOut(nil) }
             if model.hovered { model.hovered = false }
+            pointerLeftAt = nil
             return
         }
         if model.popout != nil && now >= expires { model.popout = nil }
@@ -392,22 +445,43 @@ private extension NSScreen {
         let gap = builtIn && screen.safeAreaInsets.top > 0 ? max(0, (right?.minX ?? frame.midX) - (left?.maxX ?? frame.midX)) : 0
         let center = gap > 0 ? (left!.maxX + right!.minX) / 2 : frame.midX
         let cap = max(22, gap > 0 ? screen.safeAreaInsets.top : NSStatusBar.system.thickness)
-        let width = (gap > 0 ? gap + 150 : 182) + (model.waiting.isEmpty ? 0 : 38) + (model.finished.isEmpty ? 0 : 38)
-        let resting = CGRect(x: center - width / 2, y: frame.maxY - cap, width: width, height: cap)
-        let hoverRegion = model.hovered ? panel.frame : resting
-        let active = model.active
-        let hovered = hoverRegion.contains(NSEvent.mouseLocation)
-        if model.hovered != hovered { model.hovered = hovered }
+        let maxWidth = min(frame.width, panel.frame.width - 20)
+        let width = min(maxWidth, (gap > 0 ? gap + 150 : 182)
+            + (model.waiting.isEmpty ? 0 : 38) + (model.finished.isEmpty ? 0 : 38))
+        let expandedWidth = min(maxWidth, max(width, 410))
+        let origin = CGPoint(x: center - panel.frame.width / 2, y: frame.maxY - panel.frame.height)
+        if panel.frame.origin != origin { panel.setFrameOrigin(origin) }
         if model.gap != gap { model.gap = gap }
         if model.cap != cap { model.cap = cap }
         if model.width != width { model.width = width }
-        let visibleWidth = hovered || model.popout != nil ? min(frame.width, max(width, 410)) : width
-        let bodyHeight = (hovered ? CGFloat(model.visibleRows * 27 + 8) : 0)
+        if model.expandedWidth != expandedWidth { model.expandedWidth = expandedWidth }
+
+        let mouse = NSEvent.mouseLocation
+        let local = CGPoint(x: mouse.x - origin.x, y: mouse.y - origin.y)
+        let currentPath = mask.presentation()?.path ?? mask.path
+        let restingPath = islandPath(size: CGSize(width: width, height: cap), radius: 12)
+        let hoverPath = currentPath.flatMap { $0.boundingBoxOfPath.height > 0 ? $0 : nil } ?? restingPath
+        let insideHoverArea = hoverPath.boundingBoxOfPath.insetBy(dx: -6, dy: -6).contains(local)
+            && (hoverPath.contains(local)
+                || hoverPath.copy(strokingWithWidth: 12, lineCap: .round, lineJoin: .round, miterLimit: 0).contains(local))
+        if insideHoverArea {
+            pointerLeftAt = nil
+            if !model.hovered { model.hovered = true }
+        } else if model.hovered {
+            if let leftAt = pointerLeftAt {
+                if now.timeIntervalSince(leftAt) >= 0.6 { model.hovered = false }
+            } else {
+                pointerLeftAt = now
+            }
+        }
+
+        let expanded = model.hovered || model.popout != nil
+        let bodyHeight = (model.hovered ? CGFloat(model.visibleRows * 27 + 8) : 0)
             + (model.popout == nil ? 0 : 27)
-        let height = active || hovered ? cap + bodyHeight : 1
-        let target = CGRect(x: center - visibleWidth / 2, y: frame.maxY - height, width: visibleWidth, height: height)
-        if panel.frame != target { panel.setFrame(target, display: true) }
-        panel.ignoresMouseEvents = !active && !hovered
+        let height = model.active || expanded ? cap + bodyHeight : 0
+        resizeIsland(to: CGSize(width: expanded ? expandedWidth : width, height: height), radius: expanded ? 22 : 12)
+        let hitPath = mask.presentation()?.path ?? mask.path
+        panel.ignoresMouseEvents = hitPath?.contains(local) != true
         if !panel.isVisible { panel.orderFrontRegardless() }
     }
 }

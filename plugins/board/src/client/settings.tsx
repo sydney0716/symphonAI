@@ -183,7 +183,7 @@ function SymphonAISettings({ form }: { form: RolesForm }) {
     return () => controller.abort()
   }, [])
   return <div className="symphonai-settings" aria-label="SymphonAI settings">
-    <header className="symphonai-settings-heading"><h2>SymphonAI<InlineWarning message={hub.unavailable ? 'Home is offline' : undefined}/></h2>
+    <header className="symphonai-settings-heading"><h2>SymphonAI</h2>
       {harnessVersion && <span>Harness {harnessVersion}</span>}
     </header>
     {<ComputerSettings/>}<RolesSettings form={form}/><NotchSettings/>{hub.remote && <Phones/>}{remoteSettings() && <AwakeSetting/>}

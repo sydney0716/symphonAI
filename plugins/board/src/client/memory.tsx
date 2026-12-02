@@ -104,7 +104,6 @@ function MemorySection({ session, homeUnavailable }: { session: string; homeUnav
       <IconChevronDownOutlineRegular size={14} aria-hidden="true"/>Memory{count === undefined ? '' : ` (${count})`}
     </Button></h2>
     <div className="symphonai-memory-content" id={content} hidden={!open}>
-      {offline && <p role="status"><span className="symphonai-settings-warning" aria-hidden="true">⚠</span> Home is offline</p>}
       {error && !(offline && error === 'Home is offline') && <p role="alert">{error}</p>}
       {!snapshot && !error && <p role="status">Loading…</p>}
       {count === 0 && <p>Nothing remembered yet. Tell the Leader what to remember.</p>}
