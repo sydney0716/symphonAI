@@ -102,11 +102,7 @@ function ComputerTree({ bridge, useSessions, useSessionStatus, useWorkspaces, us
   const workspaces = useWorkspaces(state => state)
   const statuses = useSessionStatus(state => state)
   const { bindScrollerRef } = useSectionScroller()
-  const [failure, setFailure] = useState<{ id?: string; text: string }>()
-  const run = (action: Promise<unknown>, id: string) => {
-    setFailure(undefined)
-    void action.catch(() => setFailure({ id, text: 'Could not complete the computer action.' }))
-  }
+  const [failedComputer, setFailedComputer] = useState<string>()
   const archived = new Set(workspaces.archivedSessionIds)
   const group = new Set(workspaces.items.flatMap(workspace => [...workspace.sessionIds]))
   const row = (id: SessionId): ConversationRow[] => {
@@ -132,7 +128,10 @@ function ComputerTree({ bridge, useSessions, useSessionStatus, useWorkspaces, us
       const current = active && item.id === selectedConversation
       return <li key={item.id}>
         <button type="button" className="symphonai-conversation-row" aria-current={current ? 'page' : undefined}
-          onClick={() => run(bridge.openConversation(computerId, item.id), computerId)}>
+          onClick={() => {
+            setFailedComputer(undefined)
+            void bridge.openConversation(computerId, item.id).catch(() => setFailedComputer(computerId))
+          }}>
           <span className="symphonai-computer-tree-title" title={item.title}>{item.title}</span>
           {!disabled && item.waiting ? <small aria-label="Waiting">Waiting</small> : !disabled && item.running ? <small aria-label="Running">Running</small> : null}
           <small title={item.updatedAt ? new Date(item.updatedAt).toLocaleString() : undefined}>{timeLabel(item.updatedAt)}</small>
@@ -148,14 +147,14 @@ function ComputerTree({ bridge, useSessions, useSessionStatus, useWorkspaces, us
       const catalog = computer.id === ownComputer && !disabled && !window.symphonaiShell?.readOnlyPreview ? own : computer.catalog
       return <details key={computer.id} open={!computer.collapsed} onToggle={event => {
         const closed = !event.currentTarget.open
-        if (closed !== computer.collapsed) run(bridge.setCollapsed(computer.id, closed), computer.id)
+        if (closed !== computer.collapsed) void bridge.setCollapsed(computer.id, closed).catch(() => {})
       }}>
         <summary data-state={computer.state}>
           <span className="symphonai-computer-tree-icon">
             <span className="symphonai-computer-dot" role="img" aria-label={computer.state} title={computer.state}/>
           </span>
           <strong className="symphonai-computer-tree-title" title={computer.label}>{computer.label}</strong>
-          {!disabled && failure?.id === computer.id && <InlineWarning message={failure.text}/>}
+          {!disabled && failedComputer === computer.id && <InlineWarning message="Couldn't open this conversation."/>}
         </summary>
         <div className={disabled ? 'symphonai-computer-offline' : undefined}>
           {catalog?.workspaces.filter(workspace => workspace.conversations.length > 0).map(workspace => <details key={workspace.id} open>

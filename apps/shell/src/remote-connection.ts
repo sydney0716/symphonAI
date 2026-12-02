@@ -5,6 +5,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { diagnoseAuthentication, ensureServer, readRemoteServer, remoteError, RemoteError, sshArguments, sshDiagnostic } from './remote-install.js'
+import { macRelayCloseMessages } from './server.js'
 
 export type Computer = { id: string; label: string; remote: boolean; addedAt?: string }
 
@@ -27,7 +28,7 @@ const accepts = (port: number) => new Promise<boolean>(resolve => {
 
 type MobileRelay = { port: number; secret: string }
 
-type ForwardFailure = { seconds: number; detail?: string }
+type ForwardFailure = { seconds: number; cause: string; detail?: string }
 export interface Forward { port: number; closed: Promise<ForwardFailure | undefined>; close(): void }
 const withSSHDetail = (message: string, detail?: string) => detail ? `${message} (${detail})` : message
 const detailOf = (reason: unknown) => reason instanceof Error && 'sshDetail' in reason && typeof reason.sshDetail === 'string'
@@ -45,6 +46,13 @@ export async function openForward(host: string, peer: string, targetPort: number
   let announced = false
   let ready = !mobile
   let lastBeat = Date.now()
+  let cause: string | undefined
+  let requestedClose = false
+  const stopForCause = (reason: string) => {
+    if (requestedClose || cause) return
+    cause = reason
+    child.kill('SIGTERM')
+  }
   child.stdin?.on('error', () => {})
   let output = ''
   child.stdout?.on('data', chunk => {
@@ -54,7 +62,10 @@ export async function openForward(host: string, peer: string, targetPort: number
       const line = output.slice(0, boundary)
       output = output.slice(boundary + 1)
       if (line === 'ready') { ready = true; lastBeat = Date.now() }
-      if (line === 'closed') child.kill('SIGTERM')
+      if (line === 'closed' || line.startsWith('closed ')) {
+        const message = macRelayCloseMessages.find(message => line === 'closed ' + message)
+        stopForCause('Home relay closed. ' + (message ?? 'Mac relay closed.'))
+      }
     }
     output = output.slice(-512)
   })
@@ -68,24 +79,27 @@ export async function openForward(host: string, peer: string, targetPort: number
     }
   })
   let ended = false
-  let requestedClose = false
   let startedAt: number | undefined
   const closed = new Promise<ForwardFailure | undefined>(resolve => {
-    child.once('close', () => {
+    child.once('close', (code, signal) => {
       ended = true
       resolve(requestedClose || startedAt === undefined ? undefined : {
-        seconds: (performance.now() - startedAt) / 1000, detail: sshDiagnostic(error),
+        seconds: (performance.now() - startedAt) / 1000,
+        cause: cause ?? (signal ? `SSH exited with signal ${signal}.` : `SSH exited with code ${code}.`),
+        detail: sshDiagnostic(error),
       })
     })
     child.once('error', () => { ended = true })
   })
   const close = () => {
-    if (ended) return
+    if (ended || cause) return
     requestedClose = true
     child.kill('SIGTERM')
   }
   if (mobile) {
-    const watchdog = setInterval(() => { if (ready && Date.now() - lastBeat > 12_000) child.kill('SIGTERM') }, 3000)
+    const watchdog = setInterval(() => {
+      if (ready && Date.now() - lastBeat > 12_000) stopForCause('Watchdog stopped SSH after 12 seconds without a relay heartbeat.')
+    }, 3000)
     watchdog.unref()
     void closed.then(() => clearInterval(watchdog))
   }
@@ -229,7 +243,7 @@ export class RemoteConnection {
 
   private watchForward(forward: Forward) {
     void forward.closed.then(failure => {
-      if (failure) return this.log(withSSHDetail(`SSH tunnel ended after ${failure.seconds.toFixed(1)}s.`, failure.detail))
+      if (failure) return this.log(withSSHDetail(`SSH tunnel ended after ${failure.seconds.toFixed(1)}s. ${failure.cause}`, failure.detail))
     }).catch(() => {})
   }
 

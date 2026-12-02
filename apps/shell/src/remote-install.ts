@@ -41,6 +41,7 @@ const sshErrors = new RegExp([
   String.raw`ssh: connect to host ${endpoint} port \d+: (?:${transportError})\.?`,
   String.raw`ssh: Could not resolve hostname ${endpoint}: (?:nodename nor servname provided, or not known|Name or service not known|Temporary failure in name resolution)\.?`,
   String.raw`ssh_dispatch_run_fatal: Connection to ${endpoint} port \d+: (?:${transportError})\.?`,
+  String.raw`Timeout, server(?: ${endpoint})? not responding\.?`,
   String.raw`(?:client_loop: send disconnect|(?:kex_exchange_identification|banner exchange): read): (?:${transportError})\.?`,
   String.raw`(?:[\w.-]+@)?${endpoint}: Permission denied \((?:publickey|password|keyboard-interactive|hostbased|gssapi-with-mic)(?:,(?:publickey|password|keyboard-interactive|hostbased|gssapi-with-mic))*\)\.?`,
   String.raw`Host key verification failed\.?`,

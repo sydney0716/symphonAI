@@ -1071,10 +1071,19 @@ async function run() {
   }
 }
 
+export const macRelayCloseMessages = ['Mac relay closed.', 'Mac relay refused.', 'Invalid Mac relay.', 'Mac relay failed.'] as const
+
 // The SSH channel supplies one bounded registration and remains open for its lease.
 async function relayMac() {
+  let message: string = 'Mac relay closed.'
   try { await leaseMac() }
-  finally { process.stdin.destroy(); process.stdout.write('closed\n') }
+  catch (error) {
+    message = macRelayCloseMessages.find(message => error instanceof Error && error.message === message) ?? 'Mac relay failed.'
+    throw new Error(message)
+  } finally {
+    process.stdin.destroy()
+    process.stdout.write('closed ' + message + '\n')
+  }
 }
 
 async function leaseMac() {

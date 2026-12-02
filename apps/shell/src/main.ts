@@ -3,7 +3,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { connect as connectTLS } from 'node:tls'
-import { app, BrowserWindow, dialog, ipcMain, Menu, powerMonitor, shell, WebContentsView, type IpcMainInvokeEvent, type WebContents } from 'electron'
+import { app, BrowserWindow, ipcMain, Menu, powerMonitor, shell, WebContentsView, type IpcMainInvokeEvent, type WebContents } from 'electron'
 import { isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { ComputerAction, ComputerCatalog, ComputerRow, ComputerSnapshot, NotchActivity, NotchPreferences } from './computer-contract.js'
@@ -610,14 +610,10 @@ async function run() {
     const generation = ++machine.generation
     machine.state = machine.startupUnavailable ? 'offline' : 'reconnecting'
     publish()
-    let linger: string | undefined
     try {
-      const host = await machine.remote.connect(install, step => {
-        if (step.startsWith('To keep ')) linger = step
-      })
+      const host = await machine.remote.connect(install, () => {})
       if (quitting || generation !== machine.generation) return
       linked(machine, host.url, host.cookie)
-      if (linger) void dialog.showMessageBox(window, { type: 'info', message: linger })
       void host.closed.then(() => {
         if (generation !== machine.generation || quitting) return
         if (selected === machine.computer.id) offlineTarget = machine.computer.id
