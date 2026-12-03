@@ -151,10 +151,6 @@ button.symphonai-team-member,
   color: var(--dsw-alias-state-success-primary);
 }
 
-.symphonai-team-icon[data-state="failed"] {
-  color: var(--dsw-alias-state-error-primary);
-}
-
 .symphonai-roadmap-work {
   display: grid;
   gap: 4px;
@@ -930,10 +926,6 @@ button.symphonai-team-member,
 }
 
 /* The pinned Harness slots still own the menu rows and settings navigation. */
-[class*="_signedOutMenu"] [class$="_itemWrap"] ~ [class$="_itemWrap"] {
-  display: none;
-}
-
 [data-shortcut-modal="settings"] nav button:has(>span:last-child:empty) {
   display: none;
 }
