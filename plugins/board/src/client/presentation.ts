@@ -15,6 +15,6 @@ export function entryStatus(entry: Entry | undefined, running: boolean): 'stoppe
 }
 
 export function workStateColor(state: string) {
-  if (state === 'Problem' || state === 'Error') return 'var(--dsw-alias-state-error-primary)'
+  if (state === 'Problem') return 'var(--dsw-alias-state-error-primary)'
   if (state === 'Question') return 'var(--dsw-alias-state-warn-label)'
 }

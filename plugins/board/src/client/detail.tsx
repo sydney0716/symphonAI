@@ -3,7 +3,7 @@ import { LoopCost } from './usage.js'
 import type { LoopUsage } from '../usage.js'
 import type { ReactNode } from 'react'
 import type { Entry, Spec } from '../work.js'
-import { CheckRows, DraftHeading, FindingRows, WorkEntry } from './entry.js'
+import { CheckRows, FindingRows, WorkEntry } from './entry.js'
 import { Changes } from './diff.js'
 import { cardWarning, workStateColor } from './presentation.js'
 import type { Card } from './lanes.js'
@@ -78,13 +78,17 @@ export function CardDetail({ card, cards, session, open, back, conversation, act
     </>}
     {plan && <>
       {plan.outcome && <p>{plan.outcome}</p>}
-      <h4>Steps</h4>
       {plan.verification && <p><strong>How it will be checked:</strong> {plan.verification}</p>}
       {!!plan.assumptions?.length && <p><strong>Assumptions:</strong> {plan.assumptions.join('; ')}</p>}
       {plan.decision && <><p>{plan.decision.state === 'revise' ? 'Keep planning' : plan.decision.state === 'approved' ? 'Approved' : 'Cancelled'}</p>
         {plan.decision.note && <p>{plan.decision.note}</p>}</>}
+      <h4>Steps</h4>
       {plan.drafts.map((draft,index) => <section key={index}>
-        <DraftHeading id={`${entry.plan_id}.${index + 1}`} draft={draft} decision={plan.decision}/>
+        <h4 className="symphonai-work-columns">
+          <strong>{entry.plan_id}.{index + 1}</strong>
+          <span>{draft.description}</span>
+          <span>{draft.after?.length ? 'After ' + draft.after.map(number => `${entry.plan_id}.${number}`).join(', ') : 'Independent'}</span>
+        </h4>
         {draft.sent_as && <p>{link(draft.sent_as, 'Open ' + draft.sent_as)}</p>}
         <details><summary>{draft.description}</summary><SpecFields spec={draft}/><p>{draft.context}</p><p>{draft.contract}</p>{draft.cwd && <p>{draft.cwd}</p>}</details>
       </section>)}

@@ -43,7 +43,7 @@ export function cardsFor(snapshot: WorkResponse | undefined, running: Set<string
       const passed = checks.filter(check => 'passed' in check && check.passed).length
       let status = 'Running'
       if (entry.stopped || entry.stop_reason === 'aborted') status = 'Stopped'
-      else if (entry.error) status = 'Error'
+      else if (entry.error) status = 'Problem'
       else if (pending) status = 'Question'
       else if (entry.planning)
         status = loop
