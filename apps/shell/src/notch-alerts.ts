@@ -18,10 +18,10 @@ export class NotchAlerts {
     private readonly focused: () => boolean) {}
 
   async refresh(options: {
-    device: string; label: string; catalog: ComputerCatalog; activity: NotchActivity[]; failures: Map<string, number>;
+    device: string; catalog: ComputerCatalog; activity: NotchActivity[]; failures: Map<string, number>;
     work(session: string): Promise<Work | undefined>; current(): boolean
   }) {
-    const { device, label, work, current } = options
+    const { device, work, current } = options
     const state = this.devices.get(device) ?? { seen: false, sessions: new Map(), failures: new Map() } satisfies Device
     this.devices.set(device, state)
     const catalog = new Map(rows(options.catalog).filter(row => typeof row.id === 'string' && key.test(row.id)).map(row => [row.id, row]))
@@ -33,7 +33,7 @@ export class NotchAlerts {
     candidates.sort((a, b) => Number(Boolean(b.waiting)) - Number(Boolean(a.waiting)) || b.updatedAt - a.updatedAt)
     for (const [conversation, tracked] of state.sessions) {
       if (catalog.has(conversation)) continue
-      for (const [alert, sent] of [...tracked.waiting, ...tracked.attention]) if (sent) this.clear(device, conversation, alert)
+      for (const [alert, sent] of tracked.waiting) if (sent) this.clear(device, conversation, alert)
       state.sessions.delete(conversation)
     }
     const candidateWork = await Promise.all(candidates.slice(0, 24).map(async row => ({ row, snapshot: await work(row.id).catch(() => undefined) })))
@@ -42,10 +42,10 @@ export class NotchAlerts {
       if (!snapshot) continue
       const existing = state.sessions.get(row.id)
       const tracked: Tracked = existing ?? { previous: new Map(), waiting: new Map(), attention: new Map() }
-      const emit = (kind: IslandAlert['kind'], id: string, labelText: string, reveal?: string) => {
+      const emit = (kind: IslandAlert['kind'], id: string, reveal: string) => {
         if (this.focused()) return false
-        this.send({ type: 'alert', kind, device, deviceName: oneLine(label, 80), conversation: row.id,
-          title: oneLine(row.title, 240) || 'Conversation', label: labelText, key: id, reveal })
+        this.send({ type: 'alert', kind, device, conversation: row.id,
+          title: oneLine(row.title, 240) || 'Conversation', key: id, reveal })
         return true
       }
       const waiting = new Map<string, string>()
@@ -63,12 +63,12 @@ export class NotchAlerts {
         const freshPlan = loop.plan_id && snapshot.agents?.some(agent => agent.entries?.some(entry =>
           entry.plan_id === loop.plan_id && typeof entry.created_at === 'number' && entry.created_at > Date.now() - 15_000))
         if (loop.state !== previous && (previous || state.seen && freshPlan)) {
-          if (loop.state === 'kept' || loop.state === 'done') emit('finished', 'finished-' + loop.id, loop.id, loop.id)
+          if (loop.state === 'kept' || loop.state === 'done') emit('finished', 'finished-' + loop.id, loop.id)
           if (loop.state === 'needs_attention') tracked.attention.set('attention-' + loop.id, false)
         }
         const alert = 'attention-' + loop.id
         if (tracked.attention.get(alert) === false) {
-          if (loop.state === 'needs_attention') tracked.attention.set(alert, emit('attention', alert, 'Needs attention', loop.id))
+          if (loop.state === 'needs_attention') tracked.attention.set(alert, emit('attention', alert, loop.id))
           else tracked.attention.delete(alert)
         }
         tracked.previous.set(loop.id, loop.state)
@@ -79,17 +79,15 @@ export class NotchAlerts {
         waiting.set('waiting-conversation', 'conversation')
       }
       for (const [previous, sent] of tracked.waiting) if (sent && !waiting.has(previous)) this.clear(device, row.id, previous)
-      tracked.waiting = new Map([...waiting].map(([id, reveal]) => [id, tracked.waiting.get(id) || emit('needs-you', id, 'Needs you', reveal)]))
+      tracked.waiting = new Map([...waiting].map(([id, reveal]) => [id, tracked.waiting.get(id) || emit('needs-you', id, reveal)]))
 
       const failure = options.failures.get(row.id)
       if (failure !== undefined && failure !== state.failures.get(row.id)) {
-        const old = 'attention-turn'
-        if (tracked.attention.get(old)) this.clear(device, row.id, old)
-        tracked.attention.set(old, false)
+        tracked.attention.set('attention-turn', false)
         state.failures.set(row.id, failure)
       }
-      if (tracked.attention.get('attention-turn') === false)
-        tracked.attention.set('attention-turn', emit('attention', 'attention-turn', 'Needs attention', 'conversation'))
+      if (failure !== undefined && tracked.attention.get('attention-turn') === false)
+        tracked.attention.set('attention-turn', emit('attention', 'attention-turn-' + failure, 'conversation'))
       if (tracked.waiting.size || tracked.attention.size || [...tracked.previous.values()].some(activeLoop) ||
           row.running || owners.has(row.id) || row.updatedAt > Date.now() - 30_000) state.sessions.set(row.id, tracked)
       else state.sessions.delete(row.id)
@@ -100,7 +98,6 @@ export class NotchAlerts {
   opened(device: string, conversation: string) {
     const tracked = this.devices.get(device)?.sessions.get(conversation)
     if (!tracked) return
-    for (const [alert, sent] of tracked.attention) if (sent) this.clear(device, conversation, alert)
     tracked.attention.clear()
   }
 
@@ -108,7 +105,7 @@ export class NotchAlerts {
     const state = this.devices.get(device)
     if (!state) return
     for (const [conversation, tracked] of state.sessions) {
-      for (const [alert, sent] of [...tracked.waiting, ...tracked.attention]) if (sent) this.clear(device, conversation, alert)
+      for (const [alert, sent] of tracked.waiting) if (sent) this.clear(device, conversation, alert)
     }
     this.devices.delete(device)
   }

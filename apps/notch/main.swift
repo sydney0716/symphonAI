@@ -10,7 +10,10 @@ struct Conversation: Decodable, Identifiable, Equatable {
     let more: Int
     let activeAt: Double
     var id: String { device + ":" + conversation }
-    var status: String { more == 0 ? label : "\(label) +\(more)" }
+    var status: String {
+        let role = ["Imp": "Implementer", "Exp": "Explorer", "Rev": "Reviewer"][label] ?? label
+        return more == 0 ? role : "\(role) +\(more)"
+    }
     var valid: Bool {
         identifier(device) && identifier(conversation) && title.count <= 240
             && deviceName.map { $0.count <= 80 } != false
@@ -36,16 +39,24 @@ func identifier(_ value: String) -> Bool {
     value.range(of: "^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$", options: .regularExpression) != nil
 }
 
-enum AlertKind: String, Decodable {
-    case finished
+enum AlertKind: String, Decodable, CaseIterable {
     case needsYou = "needs-you"
     case attention
+    case finished
+
+    var title: String {
+        switch self {
+        case .needsYou: return "Question"
+        case .attention: return "Problem"
+        case .finished: return "Done"
+        }
+    }
 
     var color: Color {
         switch self {
-        case .finished: return NotchColors.done
         case .needsYou: return NotchColors.warning
         case .attention: return NotchColors.error
+        case .finished: return NotchColors.success
         }
     }
 }
@@ -53,19 +64,10 @@ enum AlertKind: String, Decodable {
 struct Notice: Equatable, Identifiable {
     let kind: AlertKind
     let device: String
-    let deviceName: String?
     let conversation: String
     let title: String
-    let label: String
     let key: String
     var id: String { [device, conversation, key].joined(separator: ":") }
-    var heading: String {
-        switch kind {
-        case .finished: return label + " finished"
-        case .needsYou: return "Needs you"
-        case .attention: return "Needs attention"
-        }
-    }
 }
 
 struct Envelope: Decodable {
@@ -76,19 +78,15 @@ struct Envelope: Decodable {
     let focused: Bool?
     let kind: AlertKind?
     let device: String?
-    let deviceName: String?
     let conversation: String?
     let title: String?
-    let label: String?
     let key: String?
     let quiet: Bool?
 
     var notice: Notice? {
         guard let kind, let device, identifier(device), let conversation, identifier(conversation),
-              let title, title.count <= 240, let label, label.count <= 40, let key, validKey(key),
-              deviceName.map({ $0.count <= 80 }) != false else { return nil }
-        return Notice(kind: kind, device: device, deviceName: deviceName, conversation: conversation,
-                      title: title, label: label, key: key)
+              let title, title.count <= 240, let key, validKey(key) else { return nil }
+        return Notice(kind: kind, device: device, conversation: conversation, title: title, key: key)
     }
 }
 
@@ -106,8 +104,7 @@ struct OpenMessage: Encodable {
 @MainActor final class IslandModel: ObservableObject {
     @Published var sessions: [Conversation] = []
     @Published var recent: [RecentConversation] = []
-    @Published var waiting: [Notice] = []
-    @Published var finished: [Notice] = []
+    @Published var notices: [Notice] = []
     @Published var popout: Notice?
     @Published var hovered = false
     @Published var gap: CGFloat = 0
@@ -115,12 +112,12 @@ struct OpenMessage: Encodable {
     @Published var width: CGFloat = 182
     @Published var expandedWidth: CGFloat = 410
 
-    var active: Bool { !sessions.isEmpty || !waiting.isEmpty || !finished.isEmpty || popout != nil }
+    var active: Bool { !sessions.isEmpty || !notices.isEmpty || popout != nil }
     var recentRows: [RecentConversation] {
-        let occupied = Set(sessions.map(\.id) + (waiting + finished).map { $0.device + ":" + $0.conversation })
+        let occupied = Set(sessions.map(\.id) + notices.map { $0.device + ":" + $0.conversation })
         return Array(recent.lazy.filter { !occupied.contains($0.id) }.prefix(5))
     }
-    var visibleRows: Int { min(max(1, waiting.count + finished.count + sessions.count + recentRows.count), 8) }
+    var visibleRows: Int { min(max(1, notices.count + sessions.count + recentRows.count), 8) }
 
     func open(_ session: Conversation) {
         open(device: session.device, conversation: session.conversation, key: nil)
@@ -135,9 +132,10 @@ struct OpenMessage: Encodable {
     }
 
     func openResting() {
-        if let notice = waiting.first { open(notice) }
+        if let notice = notices.first(where: { $0.kind == .needsYou }) { open(notice) }
+        else if let notice = notices.first(where: { $0.kind == .attention }) { open(notice) }
         else if let session = sessions.first { open(session) }
-        else if let notice = finished.first { open(notice) }
+        else if let notice = notices.first { open(notice) }
         else if let notice = popout { open(notice) }
     }
 
@@ -160,7 +158,7 @@ struct IslandView: View {
                 header
             }
             if let notice = model.popout {
-                row(Text(notice.heading).foregroundColor(notice.kind.color) + Text(" · " + notice.title)) { model.open(notice) }
+                noticeRow(notice)
                     .frame(width: model.expandedWidth)
                     .transition(.opacity)
             }
@@ -168,22 +166,24 @@ struct IslandView: View {
                 let recent = model.recentRows
                 ScrollView {
                     VStack(spacing: 0) {
-                        ForEach(model.waiting) { notice in
-                            row(Text("\(notice.deviceName ?? notice.device) · \(notice.title) · ")
-                                + Text("Needs you").foregroundColor(NotchColors.warning)) { model.open(notice) }
-                        }
-                        ForEach(model.finished) { notice in
-                            row(Text("\(notice.deviceName ?? notice.device) · \(notice.title) · ")
-                                + Text("Finished").foregroundColor(NotchColors.done)) { model.open(notice) }
+                        ForEach(AlertKind.allCases, id: \.self) { kind in
+                            ForEach(model.notices.filter { $0.kind == kind }) { notice in
+                                noticeRow(notice)
+                            }
                         }
                         ForEach(model.sessions) { entry in
-                            row(Text("\(entry.deviceName ?? entry.device) · \(entry.title) · \(entry.status)")) { model.open(entry) }
+                            row(entry.title) {
+                                HStack(spacing: 4) {
+                                    arc
+                                    Text(entry.status)
+                                }.accessibilityLabel("Running, " + entry.status)
+                            } action: { model.open(entry) }
                         }
                         ForEach(recent) { entry in
-                            row(Text("\(entry.deviceName) · \(entry.title)")) { model.open(entry) }
+                            row(entry.title) { EmptyView() } action: { model.open(entry) }
                         }
-                        if model.waiting.isEmpty && model.finished.isEmpty && model.sessions.isEmpty && recent.isEmpty {
-                            Text("No conversations").padding(.horizontal, 14)
+                        if model.notices.isEmpty && model.sessions.isEmpty && recent.isEmpty {
+                            Text("No conversations").padding(.horizontal, 16)
                                 .frame(maxWidth: .infinity, minHeight: 27, alignment: .leading)
                         }
                     }.padding(.vertical, 4)
@@ -200,29 +200,52 @@ struct IslandView: View {
 
     private var header: some View {
         HStack(spacing: 0) {
-            HStack(spacing: 3) {
-                Text("♫  \(model.sessions.count)")
-                if !model.finished.isEmpty { badge(model.finished.count, color: NotchColors.done) }
+            HStack(spacing: 4) {
+                Text("♫").accessibilityLabel("SymphonAI")
+                ForEach(AlertKind.allCases, id: \.self) { kind in
+                    let count = model.notices.filter { $0.kind == kind }.count
+                    if count > 0 {
+                        Text(String(kind.title.prefix(1)) + (count > 1 ? String(count) : ""))
+                            .foregroundStyle(kind.color)
+                            .accessibilityLabel("\(kind.title), \(count)")
+                    }
+                }
             }.frame(maxWidth: .infinity)
             Spacer(minLength: 0).frame(width: model.gap)
-            HStack(spacing: 3) {
-                Text(model.sessions.first?.status ?? model.waiting.first?.heading ?? "").lineLimit(1)
-                if !model.waiting.isEmpty { badge(model.waiting.count, color: NotchColors.warning) }
+            HStack(spacing: 4) {
+                if !model.sessions.isEmpty {
+                    arc
+                    if model.sessions.count > 1 { Text(String(model.sessions.count)) }
+                }
             }.frame(maxWidth: .infinity)
+                .accessibilityLabel("Running, \(model.sessions.count)")
         }.frame(width: model.width, height: model.cap).contentShape(Rectangle())
     }
 
-    private func badge(_ count: Int, color: Color) -> some View {
-        Text(String(count)).font(.system(size: 9, weight: .semibold))
-            .padding(.horizontal, 4).padding(.vertical, 2)
-            .background(NotchColors.badge, in: Capsule())
-            .foregroundStyle(color)
+    private var arc: some View {
+        TimelineView(.animation(paused: reduceMotion)) { context in
+            Circle().trim(from: 0, to: 0.72)
+                .stroke(style: StrokeStyle(lineWidth: 1, lineCap: .round))
+                .frame(width: 12, height: 12)
+                .rotationEffect(.degrees(reduceMotion ? 0 : context.date.timeIntervalSinceReferenceDate
+                    .truncatingRemainder(dividingBy: 1) * 360))
+        }.accessibilityHidden(true)
     }
 
-    private func row(_ title: Text, action: @escaping () -> Void) -> some View {
+    private func noticeRow(_ notice: Notice) -> some View {
+        row(notice.title) {
+            Text(notice.kind.title).foregroundStyle(notice.kind.color)
+        } action: { model.open(notice) }
+    }
+
+    private func row<Status: View>(_ title: String, @ViewBuilder status: () -> Status, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            title.foregroundStyle(NotchColors.text).lineLimit(1).padding(.horizontal, 14)
-                .frame(maxWidth: .infinity, minHeight: 27, alignment: .leading)
+            HStack(spacing: 8) {
+                Text(title).lineLimit(1)
+                Spacer(minLength: 0)
+                status().fixedSize(horizontal: true, vertical: false)
+            }.padding(.horizontal, 16)
+                .frame(minHeight: 27)
                 .contentShape(Rectangle())
         }.buttonStyle(.plain)
     }
@@ -313,23 +336,20 @@ private extension NSScreen {
             if let value = envelope.focused { focused = value }
         case "alert":
             guard let notice = envelope.notice else { return }
-            if notice.kind == .needsYou {
-                if let existing = model.waiting.firstIndex(where: { $0.id == notice.id }) {
-                    model.waiting[existing] = notice
-                    break
-                }
-                model.waiting.append(notice)
+            let existing = model.notices.firstIndex {
+                $0.kind == notice.kind && $0.device == notice.device && $0.conversation == notice.conversation
+                    && (notice.kind != .needsYou || $0.key == notice.key)
             }
-            if notice.kind == .finished {
-                if let existing = model.finished.firstIndex(where: { $0.device == notice.device && $0.conversation == notice.conversation }) {
-                    let previous = model.finished.remove(at: existing)
-                    model.finished.insert(notice, at: 0)
-                    if previous.id == notice.id { break }
-                    queued.removeAll { $0.id == previous.id }
-                    if model.popout?.id == previous.id { model.popout = nil }
-                } else {
-                    model.finished.insert(notice, at: 0)
-                }
+            if let existing {
+                let previous = model.notices[existing]
+                model.notices[existing] = notice
+                if previous.id == notice.id { break }
+                queued.removeAll { $0.id == previous.id }
+                if model.popout?.id == previous.id { model.popout = nil }
+            } else if notice.kind == .needsYou {
+                model.notices.append(notice)
+            } else {
+                model.notices.insert(notice, at: 0)
             }
             if envelope.quiet != true && model.popout?.id != notice.id && !queued.contains(where: { $0.id == notice.id }) {
                 queued.append(notice)
@@ -341,8 +361,7 @@ private extension NSScreen {
                 notice.conversation == conversation && (envelope.device == nil || notice.device == envelope.device)
                     && (envelope.key == nil || notice.key == envelope.key)
             }
-            model.waiting.removeAll(where: matches)
-            model.finished.removeAll(where: matches)
+            model.notices.removeAll(where: matches)
             queued.removeAll(where: matches)
             if let notice = model.popout, matches(notice) { model.popout = nil }
         default: return
@@ -429,19 +448,12 @@ private extension NSScreen {
             lastCheck = now
             fullscreen = display.map { isFullscreenSpace(on: $0) } ?? false
         }
-        guard !focused, !fullscreen, let screen else {
+        guard !fullscreen, let screen else {
             if model.popout != nil { model.popout = nil }
             if panel.isVisible { panel.orderOut(nil) }
             if model.hovered { model.hovered = false }
             pointerLeftAt = nil
             return
-        }
-        if model.popout != nil && now >= expires { model.popout = nil }
-        if model.popout == nil && !queued.isEmpty {
-            let notice = queued.removeFirst()
-            model.popout = notice
-            expires = now.addingTimeInterval(4)
-            if sounds && notice.kind != .finished { NSSound(named: "Tink")?.play() }
         }
         let frame = screen.frame
         let left = screen.auxiliaryTopLeftArea
@@ -451,8 +463,7 @@ private extension NSScreen {
         let center = gap > 0 ? (left!.maxX + right!.minX) / 2 : frame.midX
         let cap = max(22, gap > 0 ? screen.safeAreaInsets.top : NSStatusBar.system.thickness)
         let maxWidth = min(frame.width, panel.frame.width - 20)
-        let width = min(maxWidth, (gap > 0 ? gap + 150 : 182)
-            + (model.waiting.isEmpty ? 0 : 38) + (model.finished.isEmpty ? 0 : 38))
+        let width = min(maxWidth, gap > 0 ? gap + 150 : 182)
         let expandedWidth = min(maxWidth, max(width, 410))
         let origin = CGPoint(x: center - panel.frame.width / 2, y: frame.maxY - panel.frame.height)
         if panel.frame.origin != origin { panel.setFrameOrigin(origin) }
@@ -461,11 +472,34 @@ private extension NSScreen {
         if model.width != width { model.width = width }
         if model.expandedWidth != expandedWidth { model.expandedWidth = expandedWidth }
 
+        let tucked = CGSize(width: gap > 0 ? gap : width, height: 0)
+        if focused {
+            if model.popout != nil { model.popout = nil }
+            if model.hovered { model.hovered = false }
+            pointerLeftAt = nil
+            panel.ignoresMouseEvents = true
+            resizeIsland(to: tucked, radius: 0)
+            if panel.isVisible && mask.animation(forKey: "path") == nil { panel.orderOut(nil) }
+            return
+        }
+        let revealing = !panel.isVisible
+        if revealing {
+            resizeIsland(to: tucked, radius: 0)
+            panel.orderFrontRegardless()
+        }
+        if model.popout != nil && now >= expires { model.popout = nil }
+        if model.popout == nil && !queued.isEmpty {
+            let notice = queued.removeFirst()
+            model.popout = notice
+            expires = now.addingTimeInterval(4)
+            if sounds && notice.kind != .finished { NSSound(named: "Tink")?.play() }
+        }
+
         let mouse = NSEvent.mouseLocation
         let local = CGPoint(x: mouse.x - origin.x, y: mouse.y - origin.y)
         let currentPath = mask.presentation()?.path ?? mask.path
         let restingPath = islandPath(size: CGSize(width: width, height: cap), radius: 12)
-        let hoverPath = panel.isVisible ? currentPath ?? restingPath : restingPath
+        let hoverPath = revealing ? restingPath : currentPath ?? restingPath
         let insideHoverArea = hoverPath.boundingBoxOfPath.insetBy(dx: -6, dy: -6).contains(local)
             && (hoverPath.contains(local)
                 || hoverPath.copy(strokingWithWidth: 12, lineCap: .round, lineJoin: .round, miterLimit: 0).contains(local))
@@ -486,7 +520,6 @@ private extension NSScreen {
         resizeIsland(to: CGSize(width: expanded ? expandedWidth : width, height: cap + bodyHeight), radius: expanded ? 22 : 12)
         let hitPath = mask.presentation()?.path ?? mask.path
         panel.ignoresMouseEvents = hitPath?.contains(local) != true
-        if !panel.isVisible { panel.orderFrontRegardless() }
     }
 }
 

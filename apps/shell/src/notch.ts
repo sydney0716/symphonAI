@@ -41,10 +41,8 @@ export interface IslandAlert {
   type: 'alert'
   kind: 'finished' | 'needs-you' | 'attention'
   device: string
-  deviceName: string
   conversation: string
   title: string
-  label: string
   key: string
   reveal?: string
   quiet?: boolean
@@ -127,14 +125,13 @@ export class NotchHelper {
   alert(alert: IslandAlert) {
     if (!this.wanted) return
     const id = alertId(alert.device, alert.conversation, alert.key)
-    if (alert.kind === 'finished') {
-      this.clearFinished(alert.device, alert.conversation, alert.key)
+    if (alert.kind !== 'needs-you') {
+      for (const prior of this.alerts.values()) {
+        if (prior.kind === alert.kind && prior.device === alert.device && prior.conversation === alert.conversation && prior.key !== alert.key)
+          this.clear(prior.device, prior.conversation, prior.key)
+      }
     }
     this.alerts.set(id, alert)
-    if (this.alerts.size > 1024) {
-      const expendable = [...this.alerts].find(([, row]) => row.kind === 'attention')
-      if (expendable) { this.alerts.delete(expendable[0]); this.emitted.delete(expendable[0]) }
-    }
     if (this.write(JSON.stringify(alert))) this.emitted.add(id)
   }
 
@@ -145,16 +142,16 @@ export class NotchHelper {
     this.write(JSON.stringify({ type: 'clear', device, conversation, key }))
   }
 
-  clearFinished(device: string, conversation: string, except?: string) {
+  opened(device: string, conversation: string) {
     for (const alert of this.alerts.values()) {
-      if (alert.kind === 'finished' && alert.device === device && alert.conversation === conversation && alert.key !== except)
+      if (alert.kind !== 'needs-you' && alert.device === device && alert.conversation === conversation)
         this.clear(device, conversation, alert.key)
     }
   }
 
   disconnected(device: string, removed = false) {
     for (const alert of this.alerts.values()) {
-      if (alert.device === device && (removed || alert.kind !== 'finished')) this.clear(device, alert.conversation, alert.key)
+      if (alert.device === device && (removed || alert.kind === 'needs-you')) this.clear(device, alert.conversation, alert.key)
     }
   }
 
@@ -209,10 +206,8 @@ export class NotchHelper {
       this.write(JSON.stringify({ type: 'preferences', sounds: this.sounds }))
       this.write(this.state)
       for (const [id, alert] of this.alerts) {
-        if (!this.emitted.has(id) || alert.kind === 'needs-you' || alert.kind === 'finished') {
-          this.write(JSON.stringify(this.emitted.has(id) ? { ...alert, quiet: true } : alert))
-          this.emitted.add(id)
-        }
+        this.write(JSON.stringify(this.emitted.has(id) ? { ...alert, quiet: true } : alert))
+        this.emitted.add(id)
       }
     } catch {
       this.launch = undefined

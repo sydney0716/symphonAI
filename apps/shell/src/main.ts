@@ -473,7 +473,7 @@ async function run() {
         if (reached && notchPreferences.enabled && !alertFetches.has(machine) && machine.catalog) {
           alertFetches.add(machine)
           void notchAlerts.refresh({
-            device: machine.computer.id, label: machine.computer.label, catalog: machine.catalog,
+            device: machine.computer.id, catalog: machine.catalog,
             activity: machine.notchActivity ?? [], failures: machine.notchFailures ?? new Map(),
             current: () => !quitting && notchPreferences.enabled && machine.generation === generation && machine.state === 'connected' && !!machine.notchReachable,
             async work(session) {
@@ -836,7 +836,7 @@ async function run() {
           typeof value !== 'string' || value.length > 4096 || source.expectedOpen && source.expectedOpen !== id) return
       source.expectedOpen = undefined
       notchAlerts.opened(source.computer.id, id)
-      notch.clearFinished(source.computer.id, id)
+      notch.opened(source.computer.id, id)
       source.sessionTitle = value || 'SymphonAI'
       if (source === switchTarget) choose(source)
       window.setTitle(source.sessionTitle)
