@@ -8,6 +8,7 @@ import type { UsageResponse } from '../usage.js'
 import type { WorkResponse } from '../work.js'
 import { useWorkDetails } from './lanes.js'
 import { TeamIcon } from './team.js'
+import { workStateColor } from './presentation.js'
 
 function useRoadmap(sessionId: string) {
   const [view, setView] = useState<RoadmapWorkView>()
@@ -38,7 +39,7 @@ function useRoadmap(sessionId: string) {
   return { view, error }
 }
 
-const stateLabel = { waiting: 'Waiting for you', running: 'Running', completed: 'Finished', failed: 'Failed', idle: 'Queued' }
+const stateLabel = { waiting: 'Question', running: 'Running', completed: 'Finished', failed: 'Problem', idle: 'Queued' }
 
 export function RoadmapTab({ sessionId, open, snapshot, running, usage, conversation }: {
   sessionId: SessionId; open(id: SessionId): void; snapshot?: WorkResponse; running: Set<string>; usage?: UsageResponse
@@ -49,12 +50,13 @@ export function RoadmapTab({ sessionId, open, snapshot, running, usage, conversa
   const details = useWorkDetails({ session: sessionId, snapshot, running, usage, view, panel, conversation })
   const work = (row: RoadmapWork) => {
     const state = stateLabel[row.state]
-    return <Tooltip key={row.session + '/' + row.id} label={row.title + ' · ' + state}>
-      <button type="button" className="symphonai-roadmap-row" data-kind={row.kind} aria-label={row.title + ' · ' + state}
+    return <Tooltip key={row.session + '/' + row.id} label={`${row.title} (${state})`}>
+      <button type="button" className="symphonai-roadmap-row" data-kind={row.kind} aria-label={`${row.title} (${state})`}
         onClick={() => row.session === sessionId ? details.open(row.id) : open(row.session as SessionId)}>
         <span className="symphonai-roadmap-icon" aria-hidden="true"><TeamIcon state={row.state} result/></span>
         <span className="symphonai-roadmap-title">{row.title}</span>
-        {row.state === 'waiting' && <span className="symphonai-team-status" data-state="waiting">{state}</span>}
+        {(row.state === 'waiting' || row.state === 'failed') && <span className="symphonai-team-status"
+          style={{ color: workStateColor(state) }}>{state}</span>}
       </button>
     </Tooltip>
   }
@@ -66,7 +68,8 @@ export function RoadmapTab({ sessionId, open, snapshot, running, usage, conversa
     {view?.phases.map(phase => {
       const run = phase.runs?.at(-1)
       return <article key={phase.key} className="symphonai-work-entry">
-        <h3>Phase {phase.position} · {phase.title} · <span title={phase.loop && `${phase.loop.id} on ${phase.loop.branch}`}>{phase.state}</span></h3>
+        <h3 className="symphonai-split-line"><span>Phase {phase.position} {phase.title}</span>
+          <span style={{ color: workStateColor(phase.state) }} title={phase.loop && `${phase.loop.id} on ${phase.loop.branch}`}>{phase.state}</span></h3>
         <p>Gives: {phase.gives}</p>
         <p>Check: {phase.check}</p>
         {phase.note && <p>{phase.note}</p>}

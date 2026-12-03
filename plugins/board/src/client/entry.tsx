@@ -1,6 +1,50 @@
 import { CodeBlock } from '@deepseek-ai/dsh-client-ui-primitives'
 import { InlineWarning } from './inline-warning.js'
+import type { ReactNode } from 'react'
 import type { Entry } from '../work.js'
+
+type Check = { passed: boolean } & (
+  { command: string; exit_code: number | null; output: string; timed_out?: boolean; aborted?: boolean } | { evidence: string }
+)
+
+export function CheckRows({ checks }: { checks: Check[] }) {
+  const system = checks.filter(check => 'command' in check)
+  const claimed = checks.filter(check => 'evidence' in check)
+  const mark = (passed: boolean) => <span aria-label={passed ? 'Passed' : 'Failed'}>{passed ? '✓' : '✗'}</span>
+  return <>
+    {!!system.length && <section><h4>Run by the system</h4><ul>{system.map((check, index) => <li key={index}><details>
+      <summary title={check.timed_out ? 'Timeout' : check.aborted ? 'Cancelled' : `Exit code ${check.exit_code ?? 'unavailable'}`}>
+        {mark(check.passed)} {check.command}
+      </summary>
+      <CodeBlock code={check.output} showHeader={false} copyLabel="Copy" copiedLabel="Copied"/>
+    </details></li>)}</ul></section>}
+    {!!claimed.length && <section><h4>Claimed by the agent</h4><ul>{claimed.map((check, index) => <li key={index}>
+      {mark(check.passed)} {check.evidence}
+    </li>)}</ul></section>}
+  </>
+}
+
+export function FindingRows({ findings, spec }: {
+  findings: NonNullable<Entry['findings']>; spec(id: string): ReactNode
+}) {
+  if (!findings.length) return <p>No findings.</p>
+  return <ul>{[...findings].sort((a, b) => Number(b.severity === 'must_fix') - Number(a.severity === 'must_fix')).map((finding, index) => <li key={index}>
+    <h4 className="symphonai-split-line"><span>{finding.severity === 'must_fix' ? 'Must fix' : 'Suggestion'}</span>{spec(finding.spec_id)}</h4>
+    <p>{finding.finding}</p>
+    <p>{finding.evidence}</p>
+  </li>)}</ul>
+}
+
+export function DraftHeading({ id, draft, decision }: {
+  id: string; draft: NonNullable<Entry['plan']>['drafts'][number]; decision?: NonNullable<Entry['plan']>['decision']
+}) {
+  return <h4 className="symphonai-work-columns">
+    <strong>{id}</strong>
+    <span>{draft.description}</span>
+    <span>{draft.sent_as ? `Sent as ${draft.sent_as}` : decision?.state === 'cancelled' ? 'Cancelled'
+      : decision?.state === 'approved' ? 'Approved, not sent' : 'Waiting for approval'}</span>
+  </h4>
+}
 
 export function WorkEntry(props: { entry: Entry; waiting: boolean }) {
   const entry = props.entry
@@ -11,7 +55,7 @@ export function WorkEntry(props: { entry: Entry; waiting: boolean }) {
 
 function WorkEntryBody({ entry, waiting }: { entry: Entry; waiting: boolean }) {
   if (entry.planning) return <article className="symphonai-work-entry">
-    <h3>{entry.plan_id ?? 'Planning request'}{entry.follows ? ` · Follow-up to ${entry.follows}` : ''}<InlineWarning message={entry.error}/></h3>
+    <h3><strong>{entry.plan_id ?? 'Planning request'}</strong>{entry.follows ? ` Follow-up to ${entry.follows}` : ''}<InlineWarning message={entry.error}/></h3>
     <h4>Goal</h4><p>{entry.planning.goal}</p>
     {entry.planning.context ? <><h4>Context</h4><p>{entry.planning.context}</p></> : null}
     {entry.notes?.map(note => <div key={note.id}><h4>Note</h4><p>{note.text}<InlineWarning message={note.error}/></p></div>)}
@@ -23,10 +67,11 @@ function WorkEntryBody({ entry, waiting }: { entry: Entry; waiting: boolean }) {
       <p role="status">{entry.plan.decision?.state === 'approved' ? 'Approved'
         : entry.plan.decision?.state === 'cancelled' ? 'Cancelled'
         : entry.plan.decision?.state === 'revise'
-          ? entry.plan.decision.note ? `Keep planning: ${entry.plan.decision.note}` : 'Keep planning'
+          ? 'Keep planning'
           : 'Waiting for approval'}</p>
+      {entry.plan.decision?.note && <p>{entry.plan.decision.note}</p>}
       <ol>{entry.plan.drafts.map((draft, index) => <li key={index}>
-        <h4>{entry.plan_id}.{index + 1} · {draft.description} · {draft.sent_as ? `Sent as ${draft.sent_as}` : entry.plan!.decision?.state === 'cancelled' ? 'Cancelled' : entry.plan!.decision?.state === 'approved' ? 'Approved; not sent' : 'Waiting for approval'}</h4>
+        <DraftHeading id={`${entry.plan_id}.${index + 1}`} draft={draft} decision={entry.plan?.decision}/>
         <p>Goal: {draft.goal}</p><p>Edit only: {draft.edit}</p>
         {draft.do_not_touch ? <p>Do not touch: {draft.do_not_touch}</p> : null}
         <p>{draft.after?.length ? `After: ${draft.after.map(number => `${entry.plan_id}.${number}`).join(', ')}` : 'Independent; may run alongside other ready drafts.'}</p>
@@ -39,18 +84,17 @@ function WorkEntryBody({ entry, waiting }: { entry: Entry; waiting: boolean }) {
     {entry.stop_reason && entry.stop_reason !== 'completed' ? <p role="status">Agent stopped: {entry.stop_reason}</p> : null}
   </article>
   if (entry.review) return <article className="symphonai-work-entry">
-    <h3>{entry.review_id ?? 'Review'} · Round {entry.review.round} of 2<InlineWarning message={entry.error}/></h3>
+    <h3><strong>{entry.review_id ?? 'Review'}</strong> Round {entry.review.round} of 2<InlineWarning message={entry.error}/></h3>
     <h4>Specs</h4><p>{entry.review.spec_ids.join(', ')}</p>
     {entry.review.context ? <><h4>Context</h4><p>{entry.review.context}</p></> : null}
     {entry.notes?.map(note => <div key={note.id}><h4>Note</h4><p>{note.text}<InlineWarning message={note.error}/></p></div>)}
     {entry.cap_notice ? <p role="status">Review cap reached. Remaining must-fix findings go to the person.</p> : null}
-    {entry.findings !== undefined ? entry.findings.length ? <ol>{[...entry.findings].sort((a, b) => Number(b.severity === 'must_fix') - Number(a.severity === 'must_fix')).map((finding, index) => <li key={index}>
-      <h4>{finding.severity} · {finding.spec_id}</h4><p>{finding.finding}</p><p>{finding.evidence}</p>
-    </li>)}</ol> : <p>No findings.</p> : entry.unformatted ? <><h4>Unformatted review</h4><p>{entry.unformatted}</p></> : <p role="status">{waiting && !entry.error ? 'Waiting for review' : 'No review was submitted.'}</p>}
+    {entry.findings !== undefined ? <FindingRows findings={entry.findings}
+      spec={id => <a href={`#symphonai-${id}`}>{id}</a>}/> : entry.unformatted ? <><h4>Unformatted review</h4><p>{entry.unformatted}</p></> : <p role="status">{waiting && !entry.error ? 'Waiting for review' : 'No review was submitted.'}</p>}
     {entry.stop_reason && entry.stop_reason !== 'completed' ? <p role="status">Agent stopped: {entry.stop_reason}</p> : null}
   </article>
   if (entry.question) return <article className="symphonai-work-entry">
-    <h3>{entry.question_id ?? 'Question'}{entry.follows ? ` · Follow-up to ${entry.follows}` : ''}<InlineWarning message={entry.error}/></h3>
+    <h3><strong>{entry.question_id ?? 'Question'}</strong>{entry.follows ? ` Follow-up to ${entry.follows}` : ''}<InlineWarning message={entry.error}/></h3>
     <h4>Question</h4><p>{entry.question.question}</p>
     {entry.question.context ? <><h4>Context</h4><p>{entry.question.context}</p></> : null}
     {entry.notes?.map(note => <div key={note.id}><h4>Note</h4><p>{note.text}<InlineWarning message={note.error}/></p></div>)}
@@ -61,7 +105,9 @@ function WorkEntryBody({ entry, waiting }: { entry: Entry; waiting: boolean }) {
   </article>
   const show = (field: string) => !entry.own_fields || entry.own_fields.includes(field)
   return <article className="symphonai-work-entry">
-    <h3>{entry.stopped ? 'stopped · ' : ''}{entry.spec_id ? `${entry.spec_id} · ` : ''}{entry.spec?.description ?? 'Follow-up'}<InlineWarning message={entry.error}/></h3>
+    <h3 className="symphonai-split-line"><span>{entry.spec_id && <><strong>{entry.spec_id}</strong>{' '}</>}
+      {entry.spec?.description ?? 'Follow-up'}<InlineWarning message={entry.error}/></span>
+      {entry.stopped && <span>Stopped</span>}</h3>
     {entry.follows ? <p><a href={`#symphonai-${entry.follows}`}>Parent {entry.follows}</a></p> : null}
     {entry.request !== undefined && (!entry.follows || entry.request_changed) ? <><h4>Request</h4><blockquote><p>{entry.request}</p></blockquote></> : null}
     {entry.spec ? <>
@@ -80,16 +126,7 @@ function WorkEntryBody({ entry, waiting }: { entry: Entry; waiting: boolean }) {
         <h4>Acceptance criteria</h4><ol>{entry.report.criteria.map(item => <li key={item.number} value={item.number}><span aria-label={item.met ? 'Met' : 'Not met'}>{item.met ? '✓' : '✗'}</span> {item.evidence}</li>)}</ol>
         {entry.report.checks?.length ? <>
           <h4>Checks</h4>
-          <ol>{entry.report.checks.map(item => <li key={item.number} value={item.number}>
-            {'source' in item ? <details>
-              <summary title={item.timed_out ? 'Timeout' : item.aborted ? 'Cancelled' : `Exit code · ${item.exit_code ?? 'unavailable'}`}>
-                {item.passed ? '✓' : '✗'} Run by the system: {item.command}
-              </summary>
-              <CodeBlock code={item.output} showHeader={false} copyLabel="Copy" copiedLabel="Copied"/>
-            </details> : <>
-              <span aria-label={item.passed ? 'Passed' : 'Failed'}>{item.passed ? '✓' : '✗'}</span> Agent-claimed: {item.evidence}
-            </>}
-          </li>)}</ol>
+          <CheckRows checks={entry.report.checks}/>
         </> : <p>{entry.spec && 'no_checks' in entry.spec && entry.spec.no_checks ? entry.spec.no_checks : 'No checks'}</p>}
       </> : null}
       <h4>Summary</h4><p>{entry.report.summary}</p>

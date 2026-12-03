@@ -29,7 +29,7 @@ export function PricePopup({ providerIds, close }: { providerIds: string[]; clos
     }).catch(() => { if (!controller.signal.aborted) setError(true) })
     return () => controller.abort()
   }, [selection])
-  const name = (row: PriceTableRow) => row.tier ? `${row.name} · ${row.tier}` : row.name
+  const name = (row: PriceTableRow) => row.tier ? `${row.name} (${row.tier})` : row.name
   const cell = (row: PriceTableRow, key: Column) => key === 'name' ? name(row)
     : key === 'providerName' ? row.providerName : row.prices[key]
   const query = search.trim().toLocaleLowerCase()
@@ -40,7 +40,7 @@ export function PricePopup({ providerIds, close }: { providerIds: string[]; clos
     const order = typeof left === 'number' && typeof right === 'number' ? left - right : String(left).localeCompare(String(right))
     return sort.descending ? -order : order
   })
-  return <Modal open title="Model prices · USD per million tokens" closeLabel="Close prices" onClose={close}
+  return <Modal open title="Model prices (USD per million tokens)" closeLabel="Close prices" onClose={close}
     className="symphonai-settings-modal symphonai-price-popup">
     <Input data-modal-autofocus="" aria-label="Search prices" type="search" placeholder="Search models or providers" value={search}
       onChange={event => setSearch(event.currentTarget.value)}/>

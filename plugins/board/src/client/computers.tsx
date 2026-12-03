@@ -133,7 +133,7 @@ function ComputerTree({ bridge, useSessions, useSessionStatus, useWorkspaces, us
             void bridge.openConversation(computerId, item.id).catch(() => setFailedComputer(computerId))
           }}>
           <span className="symphonai-computer-tree-title" title={item.title}>{item.title}</span>
-          {!disabled && item.waiting ? <small aria-label="Waiting">Waiting</small> : !disabled && item.running ? <small aria-label="Running">Running</small> : null}
+          {!disabled && item.waiting ? <small aria-label="Question">Question</small> : !disabled && item.running ? <small aria-label="Running">Running</small> : null}
           <small title={item.updatedAt ? new Date(item.updatedAt).toLocaleString() : undefined}>{timeLabel(item.updatedAt)}</small>
         </button>
       </li>

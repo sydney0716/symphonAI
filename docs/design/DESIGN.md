@@ -42,8 +42,8 @@ A quiet developer workbench for someone directing agents and reviewing their wor
 | Card | `--dsw-alias-card-fill` and `-hover` | Work cards in the Agents panel |
 | Settings card | `--dsw-alias-settings-card-fill` and `-stroke` | Settings sections |
 | Success | `--dsw-alias-state-success-primary` | Passed, merged, connected |
-| Warning | `--dsw-alias-state-warn-primary` (text: `-label`) | Waiting for you, plan mode, offline |
-| Error | `--dsw-alias-state-error-primary` | Failed, refused, destructive |
+| Warning | `--dsw-alias-state-warn-primary` (text: `-label`) | Question, plan mode, offline |
+| Error | `--dsw-alias-state-error-primary` | Problem, failed checks, refused, destructive |
 | Idle | `--dsw-alias-state-idle-primary` | Idle agents, queued work |
 | Done | `--dsw-alias-state-done-primary` | Finished work |
 | Diff | `--dsw-alias-code-diff-added`, `--dsw-alias-code-diff-deleted` | Added and removed line backgrounds |
@@ -100,7 +100,7 @@ Use Harness's UI kit (`@deepseek-ai/dsh-client-ui-primitives`) before writing ou
 | Surface | Treatment |
 |---|---|
 | Settings | Sections in settings cards; data as tables; row actions in a hover **…** menu; **+** beside a section title to add; saves on change, with no Save button |
-| Agents panel | Lanes in order: Needs you, Running, Queued, Done. A compact card per piece of work; a card opens to its spec, report, checks and diff |
+| Agents panel | Team, Memory, and the conversation total. Work rows in Roadmap open the spec, report, checks and diff |
 | Decisions | Plan, keep and merge questions: one primary button and plain alternatives, the same in the panel, the chat popup and the phone |
 | Tables | Header row in `xs-13` strong; numbers right-aligned; long values truncated with the full value in a tooltip |
 | Icons | Harness's icon set, 16px, beside a text label for any action a person must recognise. An icon-only control has an accessible name and a tooltip |
@@ -110,7 +110,7 @@ Use Harness's UI kit (`@deepseek-ai/dsh-client-ui-primitives`) before writing ou
 
 - **No secondary text:** never a small muted line under a name or value. Put details in their own column or a tooltip.
 - **Naming:** the main agent is the Leader in all UI text. "Orchestration" is only its name in the agent picker. Agents are called agents, never subagents or teammates.
-- **State words:** Running, Waiting for you, Queued, Finished, Failed, Stopped, Offline. Use one word, plus a semantic dot.
+- **State words:** Running, Question, Problem, Queued, Finished, Stopped, Offline. Use one word, plus a semantic dot.
 - **Labels say what the action does,** such as Start the work, Merge into main, Remove. Never use OK or Submit.
 - **Errors** name what failed and what to do, and keep the person's input, for example "Could not reach Home. Check the SSH connection, then choose Reconnect."
 - **Plain words:** no internal terms (must_fix, batch, follows) and no raw git or shell output.

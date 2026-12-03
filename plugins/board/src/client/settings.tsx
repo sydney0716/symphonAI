@@ -220,6 +220,16 @@ function RolesSettings({ form }: { form: RolesForm }) {
   }, [hub.id, hub.unavailable, bridged])
   const values = hubRoles ?? state.value?.roles ?? roleDefaults()
   const catalog = new Map(directory?.models.map(model => [modelKey(model), model]))
+  const providers = new Map<string, CatalogModel[]>()
+  for (const model of catalogFailed ? [] : catalog.values()) {
+    const models = providers.get(model.provider)
+    if (models) models.push(model)
+    else providers.set(model.provider, [model])
+  }
+  const modelItems = [...providers].flatMap(([provider, models]) => [
+    { id: 'provider:' + provider, type: 'label' as const, text: models[0].providerName },
+    ...models.map(model => ({ id: modelKey(model), label: model.name })),
+  ])
   useEffect(() => {
     if (!feedback || feedback.failed) return
     const timer = setTimeout(() => setFeedback(undefined), 2200)
@@ -262,12 +272,12 @@ function RolesSettings({ form }: { form: RolesForm }) {
   const result = (control: string): ReactNode => feedback?.control === control
     ? feedback.failed ? <InlineWarning message={feedback.text}/> : <span role="status">Saved</span> : null
   const disabled = hub.unavailable || !!saving || (bridged ? !hubRoles : state.status !== 'ready' || !state.writable)
-  const reason = hub.unavailable ? (hub.remote && !remoteSettings() ? 'Managed by Home · Home is offline' : 'Home is offline') : hub.remote && !remoteSettings() ? 'Managed by Home' : undefined
+  const reason = hub.unavailable ? (hub.remote && !remoteSettings() ? 'Managed by Home. Home is offline.' : 'Home is offline') : hub.remote && !remoteSettings() ? 'Managed by Home' : undefined
       return <section aria-labelledby="symphonai-settings-roles">
-        <header className="symphonai-settings-heading"><h3 id="symphonai-settings-roles">Roles{state.status === 'loading' && <span role="status"> · Loading…</span>}
+        <header className="symphonai-settings-heading"><h3 id="symphonai-settings-roles">Roles
           <InlineWarning message={state.status !== 'ready' && state.status !== 'loading' ? 'Settings are unavailable.'
             : catalogFailed || directory?.partial ? 'Some models could not be loaded. Unavailable choices fall back to Leader.' : undefined}/>
-        </h3></header>
+        </h3>{state.status === 'loading' && <span role="status">Loading…</span>}</header>
         <div className="symphonai-settings-table-frame"><table className="symphonai-settings-table"><thead><tr><th className="symphonai-settings-role-column" scope="col">Role</th><th scope="col">Model</th><th className="symphonai-settings-limit-column" scope="col">Limit</th></tr></thead>
           <tbody>{roles.map(role => {
             const label = role[0].toUpperCase() + role.slice(1)
@@ -276,7 +286,7 @@ function RolesSettings({ form }: { form: RolesForm }) {
             const selectedModel = catalog.get(key)
             const missing = current !== '' && !selectedModel
             const modelLabel = current === '' ? 'Same as Leader' :
-              selectedModel ? `${selectedModel.providerName} · ${selectedModel.name}` : `${current.model} (unavailable)`
+              selectedModel ? selectedModel.name : `${current.model} (unavailable)`
             const modelControl = role + '-model'
             const limitControl = role + '-limit'
             return <tr key={role}><th scope="row">{label}</th>
@@ -285,8 +295,7 @@ function RolesSettings({ form }: { form: RolesForm }) {
                 items={[
                   { id: '', label: 'Same as Leader' },
                   ...(missing ? [{ id: key, label: modelLabel, disabled: true }] : []),
-                  ...(catalogFailed ? [] : directory?.models ?? []).map(model =>
-                    ({ id: modelKey(model), label: `${model.providerName} · ${model.name}` })),
+                  ...modelItems,
                 ]} onSelect={id => {
                   const selected = catalog.get(id)
                   void save(modelControl, { op: 'set', path: ['roles', role, 'model'],

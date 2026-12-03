@@ -65,13 +65,18 @@ const styles = `
 
 .symphonai-team {
   display: grid;
+  grid-template-columns: minmax(0, max-content) minmax(0, 1fr) auto auto;
   gap: 8px;
   margin-block-end: 24px;
 }
 
 .symphonai-team-card {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
+  gap: 8px;
+  padding-inline-end: 8px;
   min-width: 0;
   min-height: 32px;
   background: var(--dsw-alias-card-fill);
@@ -104,24 +109,20 @@ button.symphonai-team-member,
 }
 
 .symphonai-team-member {
-  flex-direction: column;
-  align-items: stretch;
-  gap: 4px;
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .symphonai-team-work {
   min-height: 28px;
-}
-
-.symphonai-team-activity {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+  padding-inline: 0;
 }
 
 .symphonai-team-result {
   display: inline-flex;
-  flex: none;
+  align-items: center;
+  gap: 4px;
 }
 
 .symphonai-team-label,
@@ -205,7 +206,35 @@ button.symphonai-team-member,
   gap: 8px;
 }
 
+.symphonai-split-line,
 .symphonai-usage-total {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.symphonai-split-line > :nth-child(2),
+.symphonai-work-columns > :last-child,
+.symphonai-usage-total > :not(:first-child) {
+  text-align: end;
+}
+
+.symphonai-work-columns {
+  display: grid;
+  grid-template-columns: minmax(4ch, auto) minmax(0, 1fr) minmax(0, max-content);
+  align-items: baseline;
+  gap: 8px;
+}
+
+.symphonai-loop-spec-link {
+  display: grid;
+  grid-column: span 2;
+  grid-template-columns: subgrid;
+}
+
+.symphonai-usage-total {
+  grid-template-columns: minmax(0, 1fr) auto auto;
   overflow-wrap: anywhere;
 }
 
@@ -278,6 +307,12 @@ button.symphonai-team-member,
   font: var(--dsw-font-xxs-12);
   padding: 4px;
   cursor: pointer;
+}
+
+.symphonai-chat-agent-work {
+  max-width: 18ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .symphonai-show-activity {
@@ -843,6 +878,30 @@ button.symphonai-team-member,
 .symphonai-preview li {
   margin-block: 8px;
   overflow-wrap: anywhere;
+}
+
+.symphonai-preview-launches {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, auto) auto;
+  gap: 8px;
+}
+
+.symphonai-preview-launches li {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: baseline;
+  margin: 0;
+}
+
+.symphonai-preview-launches li > :last-child {
+  justify-self: start;
+}
+
+.symphonai-preview-launch-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
 }
 
 .symphonai-preview li p {

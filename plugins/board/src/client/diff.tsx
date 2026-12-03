@@ -30,7 +30,10 @@ export function Changes({ session, item }: { session: string; item: string }) {
   return <details onToggle={event => {
     if (event.currentTarget.open && !result && !loading) void load()
   }}>
-    <summary>Changes<InlineWarning message={error ? `Changes could not be loaded. ${error}` : undefined}/>{loading && ' · Loading…'}</summary>
+    <summary><span className="symphonai-split-line">
+      <span>Changes<InlineWarning message={error ? `Changes could not be loaded. ${error}` : undefined}/></span>
+      {loading && <span role="status">Loading…</span>}
+    </span></summary>
     {result?.note && <p>{result.note}</p>}
     {result?.files.map((file, index) => {
       const counts = [file.added ? '+' + file.added : '', file.removed ? '−' + file.removed : ''].filter(Boolean).join(' ')

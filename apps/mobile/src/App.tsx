@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { BackHandler, KeyboardAvoidingView, Linking, Modal, PanResponder, Platform, Pressable, ScrollView, StatusBar, useColorScheme, useWindowDimensions, View } from 'react-native'
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context'
 import { version } from '../package.json'
-import type { Agent, Agents, Computer, Preview } from '../../../plugins/board/src/mobile/protocol'
+import type { Agents, Computer, Preview } from '../../../plugins/board/src/mobile/protocol'
 import { get, ownerPath } from './api'
 import Chat from './Chat'
 import { errorText, offlineText, routeKey, useMobile, type Mobile, type Route } from './model'
@@ -14,11 +14,29 @@ type Screen =
   | { kind: 'chat' | 'settings' | 'device' }
   | { kind: 'workspace' | 'previews'; computer: Computer }
   | { kind: 'agents'; route?: Route }
-  | { kind: 'agent'; route: Route; from?: Route; previous?: Route }
+  | { kind: 'agent'; route: Route; model?: string; from?: Route; previous?: Route }
   | { kind: 'preview'; computer: Computer; target: Preview }
 
 const clock = (time: number) => time ? new Date(time).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : undefined
 const stateLabel = (state: string) => state.replace(/_/g, ' ').replace(/^./, char => char.toUpperCase())
+
+function ColumnRow({ title, columns, onPress, disabled, offline, selected, indent = 0 }: {
+  title: string; columns: [string | undefined, string | undefined]; onPress(): void
+  disabled?: boolean; offline?: boolean; selected?: boolean; indent?: number
+}) {
+  const theme = useTheme()
+  const color = offline ? theme.offline : undefined
+  return <Pressable accessibilityRole="button" accessibilityLabel={[title, ...columns].filter(Boolean).join(', ')}
+    onPress={onPress} disabled={disabled} style={({ pressed }) => ({
+      flexDirection: 'row', alignItems: 'center', gap: theme.spacing.xs, minHeight: 44,
+      paddingHorizontal: theme.spacing.md, paddingLeft: theme.spacing.md + indent,
+      borderRadius: theme.radius.sm, backgroundColor: pressed || selected ? theme.selected : undefined,
+    })}>
+    <Body color={color} lines={1} style={{ flex: 1 }}>{title}</Body>
+    {columns.map((text, index) => <Body key={index} small color={color} lines={1}
+      style={{ width: '24%', minWidth: index === 0 ? theme.spacing.xxl + theme.spacing.xl : undefined, textAlign: 'right' }}>{text}</Body>)}
+  </Pressable>
+}
 
 function Drawer({ model, close, open, chosen, navigate }: {
   model: Mobile; close(): void; open(route: Route): void; chosen?: Route; navigate(screen: Screen): void
@@ -46,7 +64,7 @@ function Drawer({ model, close, open, chosen, navigate }: {
       <Action label="New Session" primary onPress={() => change({ kind: 'device' })} />
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingVertical: theme.spacing.sm }}>
         {waiting.length ? <View style={{ marginBottom: theme.spacing.md }}>
-          <Row title="Waiting" value={`${waiting.length} ${isFolded('waiting') ? '›' : '⌄'}`} onPress={() => fold('waiting')} />
+          <Row title="Question" value={`${waiting.length} ${isFolded('waiting') ? '›' : '⌄'}`} onPress={() => fold('waiting')} />
           {!isFolded('waiting') ? waiting.map(route => <Row key={routeKey(route)} title={route.title} indent={theme.spacing.md}
             value={route.computer === 'mac' ? 'This Mac' : 'Ubuntu'} onPress={() => open(route)} />) : null}
         </View> : null}
@@ -61,8 +79,8 @@ function Drawer({ model, close, open, chosen, navigate }: {
               const key = `${device.id}:${workspace.id}`
               return <View key={key}>
                 <Row title={workspace.title} value={isFolded(key) ? '›' : '⌄'} indent={theme.spacing.md} offline={offline || workspace.available === false} onPress={() => fold(key)} />
-                {!isFolded(key) ? [...conversations].sort((a, b) => b.updatedAt - a.updatedAt).map(row => <Row key={row.id} title={row.title}
-                  value={[!offline && (row.waiting ? 'Waiting' : row.running ? 'Running' : ''), clock(row.updatedAt)].filter(Boolean).join(' · ')} indent={theme.spacing.xl} offline={offline || row.available === false}
+                {!isFolded(key) ? [...conversations].sort((a, b) => b.updatedAt - a.updatedAt).map(row => <ColumnRow key={row.id} title={row.title}
+                  columns={[offline ? undefined : row.waiting ? 'Question' : row.running ? 'Running' : undefined, clock(row.updatedAt)]} indent={theme.spacing.lg} offline={offline || row.available === false}
                   selected={chosen?.computer === device.id && chosen.id === row.id}
                   onPress={() => open({ id: row.id, title: row.title, computer: device.id })} />) : null}
               </View>
@@ -92,7 +110,7 @@ function waitingRoutes(model: Mobile): Route[] {
   return [...result.values()]
 }
 
-function AgentsPanel({ target, model, back, open }: { target?: Route; model: Mobile; back(): void; open(route: Route): void }) {
+function AgentsPanel({ target, model, back, open }: { target?: Route; model: Mobile; back(): void; open(route: Route, modelName?: string): void }) {
   const [data, setData] = useState<{ route: Route; response: Agents }[]>()
   const [error, setError] = useState('')
   const owners = model.devices.filter(device => model.isOnline(device.id)).map(device => device.id)
@@ -113,7 +131,6 @@ function AgentsPanel({ target, model, back, open }: { target?: Route; model: Mob
     })().catch(failure => { if (live) setError(errorText(failure)) })
     return () => { live = false }
   }, [available, target, model.revision])
-  const label = (agent: Agent) => [agent.role, stateLabel(agent.state), agent.model, agent.spec].filter(Boolean).join(' · ')
   const theme = useTheme()
   return <>
     <Bar leading={<Action label="Back" onPress={back} />} title="Agents" />
@@ -124,8 +141,8 @@ function AgentsPanel({ target, model, back, open }: { target?: Route; model: Mob
         (!target || model.isOnline(target.computer)) ? <Body padded>{target ? 'No agents in this conversation.' : 'No agents are running.'}</Body> : null}
       {data?.map(({ route, response }) => <View key={routeKey(route)}>
         {!target && response.agents.length ? <Body weight="bold" padded>{model.devices.find(device => device.id === route.computer)?.title}</Body> : null}
-        {response.agents.map(agent => <Row key={agent.id} title={agent.title} value={label(agent)} wrapValue
-          onPress={() => open({ computer: route.computer, id: agent.id, title: agent.title, parent: agent.parent ?? route.id })} />)}
+        {response.agents.map(agent => <ColumnRow key={agent.id} title={agent.title} columns={[agent.spec, stateLabel(agent.state)]}
+          onPress={() => open({ computer: route.computer, id: agent.id, title: agent.title, parent: agent.parent ?? route.id }, agent.model)} />)}
         {response.loops.map(loop => <View key={loop.id}>
           <Row title={loop.title} value={stateLabel(loop.state)} />
           {loop.specs.map(spec => <Row indent={theme.spacing.md} key={spec.id} title={spec.title} value={stateLabel(spec.state)} />)}
@@ -245,7 +262,7 @@ function PairedApp({ address, onAddress, background }: { address?: string; onAdd
           </> : null}
           {!settings && screen.kind === 'chat' ? <>
             <Bar leading={<View>
-              <Action label="☰" name={waiting ? `Open drawer, ${waiting} waiting` : 'Open drawer'} onPress={() => { setMenu(false); setDrawer(true) }} />
+              <Action label="☰" name={waiting ? `Open drawer, ${waiting} ${waiting === 1 ? 'question' : 'questions'}` : 'Open drawer'} onPress={() => { setMenu(false); setDrawer(true) }} />
               {waiting > 0 ? <View pointerEvents="none" style={{ position: 'absolute', right: 0, top: 0,
                 backgroundColor: theme.button, minWidth: 17, alignItems: 'center', borderRadius: theme.radius.md, paddingHorizontal: theme.spacing.xs }}>
                 <Body small color={theme.buttonText}>{waiting}</Body></View> : null}
@@ -284,9 +301,10 @@ function PairedApp({ address, onAddress, background }: { address?: string; onAdd
             </ScrollView>
           </> : null}
           {!settings && screen.kind === 'agents' ? <AgentsPanel target={screen.route} model={model} back={back}
-            open={agent => { model.select(agent); go({ kind: 'agent', route: agent, from: screen.route, previous: route }) }} /> : null}
+            open={(agent, modelName) => { model.select(agent); go({ kind: 'agent', route: agent, model: modelName, from: screen.route, previous: route }) }} /> : null}
           {!settings && screen.kind === 'agent' ? <>
-            <Bar leading={<Action label="Back" onPress={back} />} title={screen.route.title} />
+            <Bar leading={<Action label="Back" onPress={back} />} title={screen.route.title}
+              trailing={screen.model && <Body small lines={1} style={{ maxWidth: '45%' }}>{screen.model}</Body>} />
             <Chat key={routeKey(screen.route)} model={model} route={screen.route} running={false} />
           </> : null}
           {!settings && screen.kind === 'previews' ? <>
@@ -294,8 +312,8 @@ function PairedApp({ address, onAddress, background }: { address?: string; onAdd
             <ScrollView contentContainerStyle={{ padding: theme.spacing.md }}>
               {!model.isOnline(screen.computer) ? <Body padded>{offlineText(screen.computer)}</Body> : null}
               {!model.previews[screen.computer]?.length ? <Body padded>No previews are available.</Body> : null}
-              {model.previews[screen.computer]?.map(target => <Row key={target.id} title={target.name}
-                value={`Port ${target.port} · ${stateLabel(target.state)}`} disabled={!model.isOnline(screen.computer) || !target.address}
+              {model.previews[screen.computer]?.map(target => <ColumnRow key={target.id} title={target.name}
+                columns={[`Port ${target.port}`, stateLabel(target.state)]} disabled={!model.isOnline(screen.computer) || !target.address}
                 onPress={() => go({ kind: 'preview', computer: screen.computer, target })} />)}
             </ScrollView>
           </> : null}

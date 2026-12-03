@@ -328,20 +328,27 @@ function NativePreview({ sessionId, useTabInfo, bridge, remote }: PreviewProps &
     {remote ? <details
       open={portsOpen && hasPorts} onToggle={event => { if (hasPorts) setPortsOpen(event.currentTarget.open) }}>
       <summary onClick={event => { if (!hasPorts) event.preventDefault() }}>Ports</summary>
-      <ul>{staticFiles.map(({ name: file, port }) => <li key={file}>
-        {file} · Port {port} · Running{status?.phone && !status.phone.ready.includes(port) ? ' · Getting certificate…' : ''}{' '}
+      <ul className="symphonai-preview-launches">{staticFiles.map(({ name: file, port }) => <li key={file}>
+        <span>{file}</span>
+        <span>Port {port}</span>
+        <span>{status?.phone && !status.phone.ready.includes(port) ? 'Getting certificate…' : 'Running'}</span>
         <button type="button" disabled={!!busy} onClick={() => { void perform({ action: 'file', file }, file) }}>Open in Preview</button>
       </li>)}
       {status?.launches?.map(row => <li key={row.name}>
-        {row.name} · Port {row.port} · {row.running ? 'Running' : 'Stopped'}
-        {row.running && status.phone && !status.phone.ready.includes(row.port) ? ' · Getting certificate…' : ''}{' '}
-        <button type="button" disabled={!!busy} onClick={() => { void perform({ action: 'start', name: row.name }, row.name) }}>Open in Preview</button>{' '}
-        {row.running && <button type="button" disabled={!!busy} onClick={() => { void perform({ action: 'stop', name: row.name }, row.name) }}>Stop</button>}
+        <span>{row.name}</span>
+        <span>Port {row.port}</span>
+        <span>{row.running ? status.phone && !status.phone.ready.includes(row.port) ? 'Getting certificate…' : 'Running' : 'Stopped'}</span>
+        <span className="symphonai-preview-launch-actions">
+          <button type="button" disabled={!!busy} onClick={() => { void perform({ action: 'start', name: row.name }, row.name) }}>Open in Preview</button>
+          {row.running && <button type="button" disabled={!!busy} onClick={() => { void perform({ action: 'stop', name: row.name }, row.name) }}>Stop</button>}
+        </span>
       </li>)}</ul>
     </details> : status?.launches?.length ? <section aria-label="Saved launches">
       <h3>Saved launches</h3>
-      <ul>{status.launches.map(row => <li key={row.name}>
-        {row.name} · Port {row.port}{' '}
+      <ul className="symphonai-preview-launches">{status.launches.map(row => <li key={row.name}>
+        <span>{row.name}</span>
+        <span>Port {row.port}</span>
+        <span>{row.running ? 'Running' : 'Stopped'}</span>
         <button type="button" disabled={!!busy} onClick={() => { void perform({ action: row.running ? 'stop' : 'start', name: row.name }, row.name) }}>
           {busy === row.name ? row.running ? 'Stopping…' : 'Starting…' : row.running ? 'Stop' : 'Start'}
         </button>
@@ -356,7 +363,7 @@ function NativePreview({ sessionId, useTabInfo, bridge, remote }: PreviewProps &
       setNotes(current => draft.index === undefined ? [...current, next] : current.map((note, index) => index === draft.index ? next : note))
       setDraft(undefined)
     }}>
-      <strong title={draft.element.boundary ? `Picked the ${draft.element.boundary} host.` : undefined}>{draft.element.tag} · {draft.element.selector}</strong>
+      <span title={draft.element.boundary ? `Picked the ${draft.element.boundary} host.` : undefined}><strong>{draft.element.tag}</strong> {draft.element.selector}</span>
       {draft.element.screenshot && <img src={draft.element.screenshot} alt="Selected element"/>}
       <label><input type="checkbox" checked={draft.includeScreenshot} disabled={!draft.element.screenshot}
         onChange={event => setDraft({ ...draft, includeScreenshot: event.target.checked })}/> Include screenshot</label>

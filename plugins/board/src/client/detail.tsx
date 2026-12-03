@@ -1,12 +1,11 @@
-import { CodeBlock } from '@deepseek-ai/dsh-client-ui-primitives'
 import { InlineWarning } from './inline-warning.js'
 import { LoopCost } from './usage.js'
 import type { LoopUsage } from '../usage.js'
 import type { ReactNode } from 'react'
 import type { Entry, Spec } from '../work.js'
-import { WorkEntry } from './entry.js'
+import { CheckRows, DraftHeading, FindingRows, WorkEntry } from './entry.js'
 import { Changes } from './diff.js'
-import { cardWarning } from './presentation.js'
+import { cardWarning, workStateColor } from './presentation.js'
 import type { Card } from './lanes.js'
 
 function Collapsed({ title, children }: { title: string; children: ReactNode }) {
@@ -34,9 +33,7 @@ function Report({ report }: { report: NonNullable<Entry['report']> }) {
   return <section>
     <h4>Report</h4>
     {'criteria' in report && <ol>{report.criteria.map(item => <li key={item.number}>{item.met ? '✓' : '✗'} {item.evidence}</li>)}</ol>}
-    {'checks' in report && report.checks?.map(check => 'source' in check
-      ? <details key={check.number}><summary title={`Exit code · ${check.exit_code ?? '—'}`}>{check.passed ? '✓' : '✗'} {check.command} · run by the system</summary><CodeBlock code={check.output} showHeader={false} copyLabel="Copy" copiedLabel="Copied"/></details>
-      : <p key={check.number}>{check.passed ? '✓' : '✗'} {check.evidence} · agent-claimed</p>)}
+    {'checks' in report && report.checks && <CheckRows checks={report.checks}/>}
     {'validation' in report && <p>{report.validation}</p>}
     <p>{report.summary}</p>
     {report.risks_and_notes && <p>{report.risks_and_notes}</p>}
@@ -47,16 +44,18 @@ export function CardDetail({ card, cards, session, open, back, conversation, act
   card: Card; loopUsage?: LoopUsage; cards: Card[]; session: string; open(id: string): void; back(): void; conversation?(id: string): void; actions?: ReactNode
 }) {
   const { entry, loop, queue } = card
-  const link = (id: string, title = id) => cards.some(card => card.id === id)
-    ? <a href={`#symphonai-${id}`} onClick={event => { event.preventDefault(); open(id) }}>{title}</a>
+  const link = (id: string, title: ReactNode = id, className?: string) => cards.some(card => card.id === id)
+    ? <a className={className} href={`#symphonai-${id}`} onClick={event => { event.preventDefault(); open(id) }}>{title}</a>
     : <span>{title}</span>
   const plan = entry?.plan
   const loopSpecs = cards.filter(item => !item.queue && item.entry?.spec && item.entry.loop_id === loop?.id)
+  const loopFindings = loop ? cards.flatMap(item => item.entry?.loop_id === loop.id ? item.entry.findings ?? [] : []) : []
   loopSpecs.sort((a,b) => Number(a.entry?.draft_id?.split('.')[1] ?? Infinity) - Number(b.entry?.draft_id?.split('.')[1] ?? Infinity))
   return <article className="symphonai-work-entry" id={`symphonai-${card.id}`}>
     <button onClick={back}>← Back</button>
-    <h3>{card.id} · {card.title}<InlineWarning message={cardWarning(card)}/>
-      {' '}<span title={[card.status, queue && queue.state !== 'blocked' && queue.reason].filter(Boolean).join(' · ')}>· {card.state}</span></h3>
+    <h3 className="symphonai-split-line"><span><strong>{card.id}</strong> {card.title}<InlineWarning message={cardWarning(card)}/></span>
+      <span style={{ color: workStateColor(card.state) }} title={[card.status, queue && queue.state !== 'blocked' && queue.reason].filter(Boolean).join('\n')}>{card.state}</span>
+    </h3>
     {card.owner && conversation && <button onClick={() => conversation(card.owner!)}>Open conversation</button>}
     {actions}
     {entry?.follows && <p>Parent {link(entry.follows)}</p>}
@@ -64,7 +63,7 @@ export function CardDetail({ card, cards, session, open, back, conversation, act
       {entry.request && <><h4>Request</h4><blockquote>{entry.request}</blockquote></>}
       <SpecFields spec={entry.spec}/>
       {!queue && entry.report && <><Report report={entry.report}/><Changes key={entry.id} session={session} item={entry.id}/></>}
-      {!queue && cards.some(item => item.entry?.follows === card.id) && <><h4>Follow-ups</h4><ul>{cards.filter(item => item.entry?.follows === card.id).map(item => <li key={item.id}>{link(item.id, item.id + ' · ' + item.title)}</li>)}</ul></>}
+      {!queue && cards.some(item => item.entry?.follows === card.id) && <><h4>Follow-ups</h4><ul>{cards.filter(item => item.entry?.follows === card.id).map(item => <li key={item.id}>{link(item.id, <><strong>{item.id}</strong> {item.title}</>)}</li>)}</ul></>}
       <Collapsed title="Context">{entry.spec.context}</Collapsed>
       <Collapsed title="Contract">{entry.spec.contract}</Collapsed>
     </>}
@@ -75,27 +74,31 @@ export function CardDetail({ card, cards, session, open, back, conversation, act
     </>}
     {entry?.review && <>
       <h4>Specs reviewed</h4><ul>{entry.review.spec_ids.map(id => <li key={id}>{link(id)}</li>)}</ul>
-      {[...entry.findings ?? []].sort((a,b) => Number(b.severity === 'must_fix') - Number(a.severity === 'must_fix')).map((finding,index) =>
-        <section key={index}><h4>{finding.severity === 'must_fix' ? 'Must fix' : 'Suggestion'} · {link(finding.spec_id)}</h4><p>{finding.finding}</p><p>{finding.evidence}</p></section>)}
-      {entry.findings?.length === 0 && <p>No findings.</p>}
+      {entry.findings && <FindingRows findings={entry.findings} spec={link}/>}
     </>}
     {plan && <>
       {plan.outcome && <p>{plan.outcome}</p>}
-      <h4>Steps</h4><ol>{plan.drafts.map((draft,index) => <li key={index}>{draft.description}{draft.after?.length ? ' (after ' + draft.after.join(', ') + ')' : ''}</li>)}</ol>
+      <h4>Steps</h4>
       {plan.verification && <p><strong>How it will be checked:</strong> {plan.verification}</p>}
       {!!plan.assumptions?.length && <p><strong>Assumptions:</strong> {plan.assumptions.join('; ')}</p>}
-      {plan.decision && <p>{plan.decision.state}{plan.decision.note && ' · ' + plan.decision.note}</p>}
+      {plan.decision && <><p>{plan.decision.state === 'revise' ? 'Keep planning' : plan.decision.state === 'approved' ? 'Approved' : 'Cancelled'}</p>
+        {plan.decision.note && <p>{plan.decision.note}</p>}</>}
       {plan.drafts.map((draft,index) => <section key={index}>
-        {draft.sent_as && <p>{link(draft.sent_as, 'Sent as ' + draft.sent_as)}</p>}
+        <DraftHeading id={`${entry.plan_id}.${index + 1}`} draft={draft} decision={plan.decision}/>
+        {draft.sent_as && <p>{link(draft.sent_as, 'Open ' + draft.sent_as)}</p>}
         <details><summary>{draft.description}</summary><SpecFields spec={draft}/><p>{draft.context}</p><p>{draft.contract}</p>{draft.cwd && <p>{draft.cwd}</p>}</details>
       </section>)}
     </>}
     {loopUsage && <LoopCost loop={loopUsage}/>}
     {loop && <>
       <p>Base commit {loop.base}</p>
-      {!!loopSpecs.length && <><h4>Specs</h4><ul>{loopSpecs.map(item => <li key={item.id}>{link(item.id, item.id + ' · ' + item.title)}{' '}<span title={item.status}>· {item.state}</span><InlineWarning message={item.entry?.error}/></li>)}</ul></>}
-      {loop.final_checks?.map((check,index) => <details key={index}><summary title={`Exit code · ${check.exit_code ?? '—'}`}>{check.passed ? '✓' : '✗'} {check.command}</summary><CodeBlock code={check.output} showHeader={false} copyLabel="Copy" copiedLabel="Copied"/></details>)}
-      {loop.merged && <p>Merged into {loop.merged.into} · {loop.merged.commit}{loop.merged.branch_deleted && ' · branch removed'}</p>}
+      {!!loopSpecs.length && <><h4>Specs</h4><ul>{loopSpecs.map(item => <li key={item.id} className="symphonai-work-columns">
+        {link(item.id, <><strong>{item.id}</strong><span>{item.title}<InlineWarning message={item.entry?.error}/></span></>, 'symphonai-loop-spec-link')}
+        <span title={item.status} style={{ color: workStateColor(item.state) }}>{item.state}</span>
+      </li>)}</ul></>}
+      {loop.final_checks && <CheckRows checks={loop.final_checks}/>}
+      {!!loopFindings.length && <><h4>Findings</h4><FindingRows findings={loopFindings} spec={link}/></>}
+      {loop.merged && <p>Merged into {loop.merged.into} at {loop.merged.commit}.{loop.merged.branch_deleted && ' Branch removed.'}</p>}
       <Changes key={loop.id} session={session} item={loop.id}/>
     </>}
     {entry && !entry.spec && !entry.question && !entry.review && !entry.plan && <WorkEntry entry={entry} waiting={card.lane === 'Running'}/>}

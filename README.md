@@ -28,7 +28,7 @@ pnpm run pack:bundle
 
 ### Agents
 
-Open **Agents** from the conversation header. **Needs you**, **Running**, **Queued**, and **Done** show where work stands. Open a card to see its spec, saved report, check output, and available Git changes. The **Team** list opens agent conversations. Use **Settings → SymphonAI** to set each role's model and limit. A follow-up to an existing spec goes to its original agent.
+Open **Agents** from the conversation header. The Team list shows each agent’s state. In **Roadmap**, **Question** marks work that needs an answer or approval, and **Problem** marks work that needs attention. Open a work row to see its spec, saved report, check output, and available Git changes. The **Team** list opens agent conversations. Use **Settings → SymphonAI** to set each role's model and limit. A follow-up to an existing spec goes to its original agent.
 
 ### Plans and loops
 
@@ -156,7 +156,7 @@ Run `pnpm run android:build` to generate the native project and build `dist/Symp
 
 The first release build creates `release.p12` and `password` in `~/.symphonai-app/android-signing/`. Back up both together and restore both before building updates on a different machine. Updating with the same signing identity preserves pairing.
 
-Choose **Scan pairing code** to connect to Home. Use the drawer to switch devices and workspaces, answer decisions under **Waiting**, and see running agents in **Agents**. The conversation menu opens its agents and available previews. In **Settings**, use **Re-pair** or **Remove pairing** to manage the connection. For a local browser preview with sample data, run `pnpm run mobile:web` in the checkout.
+Choose **Scan pairing code** to connect to Home. Use the drawer to switch devices and workspaces, answer decisions under **Question**, and see running agents in **Agents**. The conversation menu opens its agents and available previews. In **Settings**, use **Re-pair** or **Remove pairing** to manage the connection. For a local browser preview with sample data, run `pnpm run mobile:web` in the checkout.
 
 ## Notch island
 

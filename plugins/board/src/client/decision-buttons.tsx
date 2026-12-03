@@ -33,14 +33,14 @@ export function DecisionButtons({ card, session, pending, stopped }: {
   }
   const answer = (label: string, custom?: string) => send({ kind: 'answer', key: pending?.key, selected: [label], custom })
   return <div className="symphonai-decisions">
-    {card.lane === 'Needs you' && pending?.options.map(option => <div key={option.label}>
+    {card.lane === 'Question' && pending?.options.map(option => <div key={option.label}>
       <button title={option.description} disabled={busy || stopped} onClick={() => pending.custom && option.label === 'Keep planning' ? setEditing(true) : void answer(option.label)}>{option.label}</button>
     </div>)}
     {pending?.custom && editing && <form onSubmit={event => { event.preventDefault(); void answer('Keep planning', note) }}>
       <input aria-label="What should change?" placeholder="What should change?" value={note} onChange={event => setNote(event.target.value)} disabled={busy || stopped}/>
       <button disabled={busy || stopped}>Send</button>
     </form>}
-    {card.lane === 'Needs you' && !pending && card.entry?.plan && <p>Answer this plan in the chat.</p>}
+    {card.lane === 'Question' && !pending && card.entry?.plan && <p>Answer this plan in the chat.</p>}
     {card.loop?.state === 'kept' && !card.loop.merged && !card.loop.left && <>
       <button disabled={busy || stopped} onClick={() => void send({ kind: 'merge', loop: card.id })} title="Merge into your current branch">Merge</button>
       <button disabled={busy || stopped} onClick={() => void send({ kind: 'leave', loop: card.id })}>Leave on branch</button>

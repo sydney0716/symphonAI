@@ -255,7 +255,7 @@ export function Phones() {
         <label>{addressKind === 'duckdns' ? 'DuckDNS name' : 'Domain or subdomain'}
           <Input key={addressKind} data-modal-autofocus="" required placeholder={addressKind === 'duckdns' ? 'name.duckdns.org' : 'phone.example.com'}
             value={domain} onChange={event => { setDomain(event.target.value); if (dialog === 'confirm-address') setDialog('change') }}/></label>
-        <label>{addressKind === 'duckdns' ? 'DuckDNS token' : 'API token (Zone · DNS · Edit)'}
+        <label>{addressKind === 'duckdns' ? 'DuckDNS token' : 'API token with Zone DNS Edit permission'}
           <Input key={addressKind} ref={token} type="password" required={!status.enabled || !!status.addressKind && status.addressKind !== addressKind} autoComplete="off"/></label>
         {relay && <>
           <label>Server address<Input required value={relayHost} onChange={event => { setRelayHost(event.target.value); resetRelayCheck() }}/></label>
@@ -282,7 +282,10 @@ export function Phones() {
     </Modal>}
     {dialog === 'pair' && <Modal open title="Add phone" onClose={close} closeLabel="Cancel" className="symphonai-settings-modal">
       {showQr ? <>
-        <div>Scan with the SymphonAI Android app or your phone’s camera · {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}</div>
+        <div className="symphonai-split-line">
+          <span>Scan with the SymphonAI Android app or your phone’s camera</span>
+          <span>{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}</span>
+        </div>
         <img className="symphonai-phones-qr" alt="Phone pairing QR code" src={'data:image/png;base64,' + pairing.png}/>
         <div className="symphonai-settings-form-actions"><Button size="sm" onClick={close}>Cancel</Button></div>
       </> : status.pairingId ? <Button size="sm" onClick={close}>Cancel active pairing</Button> : <form className="symphonai-settings-form"

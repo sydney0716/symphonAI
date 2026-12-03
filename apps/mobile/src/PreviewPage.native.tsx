@@ -27,8 +27,8 @@ export default function PreviewPage({ target, offline, back, close }: { target: 
   const stopped = target.state === 'stopped'
   return <>
     <Bar leading={<Action label="Back" onPress={goBack} />}
-      title={stopped ? `${target.name} · Stopped` : target.name}
-      trailing={<><Action label="Reload" disabled={!target.address || offline || stopped} onPress={() => void view.current?.reload()} />
+      title={target.name}
+      trailing={<>{stopped ? <Body small>Stopped</Body> : <Action label="Reload" disabled={!target.address || offline} onPress={() => void view.current?.reload()} />}
         <Action label="Close" onPress={close} /></>} />
     {offline ? <Body padded>This device is offline.</Body> : error ? <Body padded>{error}</Body> : null}
     {active && target.address ? <Browser ref={view} style={{ flex: 1 }} address={target.address} onStatus={({ nativeEvent }) => {

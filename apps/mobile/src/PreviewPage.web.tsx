@@ -8,8 +8,8 @@ export default function PreviewPage({ target, offline, back, close }: { target: 
   const [reload, setReload] = useState(0)
   const stopped = target.state === 'stopped'
   return <>
-    <Bar leading={<Action label="Back" onPress={back} />} title={stopped ? `${target.name} · Stopped` : target.name}
-      trailing={<><Action label="Reload" disabled={stopped || offline} onPress={() => setReload(value => value + 1)} />
+    <Bar leading={<Action label="Back" onPress={back} />} title={target.name}
+      trailing={<>{stopped ? <Body small>Stopped</Body> : <Action label="Reload" disabled={offline} onPress={() => setReload(value => value + 1)} />}
         <Action label="Close" onPress={close} /></>} />
     <View key={reload} style={{ flex: 1, backgroundColor: theme.sidebar, padding: theme.spacing.xl, gap: theme.spacing.md }}>
       <Body weight="bold">Workspace preview</Body>

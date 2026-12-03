@@ -19,12 +19,12 @@ function apiKeys(row: TableRow): KeyProvider[] {
 }
 
 const addableRoute = (row: TableRow) => row.routes.find(route => route.ref && route.credential?.writable)
-const labels: Record<Change, string> = { balance: 'Edit balance', 'set-key': 'Edit billing key', 'api-key': 'Edit API key' }
+const labels: Record<Change, string> = { balance: 'balance', 'set-key': 'billing key', 'api-key': 'API key' }
 const url = '/symphonai/providers'
 const money = (value: Money) => new Intl.NumberFormat(undefined, {
   style: 'currency', currency: value.currency, maximumFractionDigits: 4,
 }).format(value.amount)
-const time = (value: string) => new Date(value).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
+const time = (value: string) => new Date(value).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
 const date = (value: number) => new Date(value).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
 
 function Amount({ text, detail }: { text: string; detail?: string }) {
@@ -145,7 +145,7 @@ export function ProvidersSettings({ keys }: { keys: ProviderKeys }) {
   const keyed = (row: TableRow) => row.billingKey || apiKeys(row).length > 0 || !!(row.balance || row.spent)
   const query = search.trim().toLocaleLowerCase()
   const choices = table.filter(row => !keyed(row) && row.name.toLocaleLowerCase().includes(query))
-  const warning = [keyError && 'Provider directory unavailable.', error].filter(Boolean).join(' · ')
+  const warning = [keyError && 'Provider directory unavailable.', error].filter(Boolean).join('\n')
 
   return <section aria-labelledby="symphonai-providers">
     <header className="symphonai-settings-heading"><h2 id="symphonai-providers">Providers<InlineWarning message={warning}/></h2>
@@ -171,21 +171,21 @@ export function ProvidersSettings({ keys }: { keys: ProviderKeys }) {
           const editable = configured.find(route => route.credential?.writable) ?? addable
           const actions = !hub.unavailable && (editable || row.billingId)
           const balanceSource = row.balance?.source === 'provider' ? `From ${row.name}`
-            : row.balance ? `Your entry · ${date(row.balance.at)}` : ''
+            : row.balance ? `Entered by you on ${date(row.balance.at)}` : ''
           const spendSource = row.spent?.source === 'billed'
-            ? row.refreshedAt ? `Billed · ${time(row.refreshedAt)}` : 'Billed'
-            : row.spent ? `From balance · ${date(row.spent.since ?? 0)} · Whole account. Use a separate account to see only SymphonAI.` : ''
+            ? row.refreshedAt ? `Billed at ${time(row.refreshedAt)}` : 'Billed'
+            : row.spent ? `From your balance since ${date(row.spent.since ?? 0)}. Covers the whole account; use a separate account to see only SymphonAI.` : ''
           const feedback = rowMessage?.id === row.id ? rowMessage : undefined
           const warning = [row.error, feedback?.text,
             key && !row.billingKey ? 'Add a billing key to see spend.' : undefined,
             !configured.length && (row.billingId === 'deepseek' || row.billingId === 'moonshot') ? 'Add an API key to see balance.' : undefined,
-          ].filter(Boolean).join(' · ')
+          ].filter(Boolean).join('\n')
           return <tr key={row.id}>
             <th scope="row"><span className="symphonai-provider-name-row"><span title={name}>{name}</span>
               <InlineWarning message={warning}/>
             </span></th>
             <td>{row.balance
-              ? <Amount text={money(row.balance)} detail={[balanceSource, row.note].filter(Boolean).join(' · ')}/>
+              ? <Amount text={money(row.balance)} detail={[balanceSource, row.note].filter(Boolean).join('\n')}/>
               : row.id === 'google' ? <a href="https://aistudio.google.com/" target="_blank" rel="noreferrer">AI Studio ↗</a> : '—'}</td>
             <td><Amount text={row.spent ? money(row.spent) : '—'} detail={spendSource}/></td>
             <td className="symphonai-settings-action-cell">{actions && <SettingsActions label={`Actions for ${name}`}>
@@ -213,7 +213,7 @@ export function ProvidersSettings({ keys }: { keys: ProviderKeys }) {
         })}</ul> : <p role="status">No matching providers.</p>}
       </div>
     </Modal>}
-    {editor && !confirmation && <Modal open title={`${labels[editor.action]} · ${editor.row.name}`} closeLabel="Cancel"
+    {editor && !confirmation && <Modal open title={`Edit ${editor.row.name} ${labels[editor.action]}`} closeLabel="Cancel"
       onClose={() => { if (!busy) setEditor(undefined) }} className="symphonai-settings-modal">
       <form className="symphonai-settings-form" onSubmit={event => {
         event.preventDefault()

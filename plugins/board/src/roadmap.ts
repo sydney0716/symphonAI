@@ -59,7 +59,7 @@ const actionSchema = z.discriminatedUnion('action', [
 type Action = z.infer<typeof actionSchema>
 type Roadmap = z.infer<typeof roadmapSchema>
 type Phase = z.infer<typeof phaseSchema>
-type State = 'Planned' | 'Blocked' | 'Done' | 'Planning' | 'Needs you' | 'Running' | 'Ready to merge'
+type State = 'Planned' | 'Blocked' | 'Done' | 'Planning' | 'Question' | 'Problem' | 'Running' | 'Ready to merge'
 type Progress = { state: State; note?: string; loop?: { id: string; branch: string } }
 export type RoadmapView = { project: string; phases: (Phase & Progress & { position: number })[] }
 export type RoadmapWorkView = RoadmapView & { work: Record<number, RoadmapWork[]>; other: RoadmapWork[]; skipped: number }
@@ -95,12 +95,12 @@ export function phaseProgress(phase: Phase, snapshot?: BoardSnapshot): Progress 
     }
     if (loop.merged || loop.left) return { state: 'Done', note: loop.merged ? 'Merged into ' + loop.merged.into : 'On branch ' + loop.branch, loop: location }
     if (loop.state === 'kept') return { state: 'Ready to merge', loop: location }
-    const needs = loop.question_id || ['awaiting_decision', 'needs_attention'].includes(loop.state)
-    return { state: needs ? 'Needs you' : 'Running', loop: location }
+    if (loop.state === 'needs_attention') return { state: 'Problem', loop: location }
+    return { state: loop.question_id || loop.state === 'awaiting_decision' ? 'Question' : 'Running', loop: location }
   }
   if (!phase.runs?.length) return { state: 'Planned' }
   if (phase.runs.at(-1)?.abandoned) return { state: 'Planned', note: 'Planning was not finished' }
-  return { state: !plan || plan.decision?.state === 'revise' ? 'Planning' : !plan.decision ? 'Needs you' : plan.decision.state === 'approved' ? 'Running' : 'Planned' }
+  return { state: !plan || plan.decision?.state === 'revise' ? 'Planning' : !plan.decision ? 'Question' : plan.decision.state === 'approved' ? 'Running' : 'Planned' }
 }
 
 const projectId = (path: string) => createHash('sha256').update(path).digest('hex').slice(0,32)

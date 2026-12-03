@@ -7,7 +7,8 @@ const number = new Intl.NumberFormat('en-US')
 const compact = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 })
 const dollars = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' })
 const tokens = (total: UsageTotal) => tokenFields.reduce((sum, field) => sum + total[field], 0)
-const unknown = (total: UsageTotal) => total.unknownSteps ? ` · ${total.unknownSteps} unknown` : ''
+const priceDate = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })
+const unknown = (total: UsageTotal) => total.unknownSteps ? ` (${total.unknownSteps} unknown)` : ''
 
 export const costLabel = (total: UsageTotal) => total.estimated === null
   ? `≈ ${compact.format(tokens(total))} tokens${unknown(total)}`
@@ -16,7 +17,9 @@ export const costLabel = (total: UsageTotal) => total.estimated === null
 export function UsageHeader({ total }: { total: UsageTotal }) {
   return <p className="symphonai-usage-total" title={total.estimated === null && total.unknownSteps === 0
     ? 'Model price overrides are configured in cordis.patch.yml.' : undefined}>
-    Conversation total · {number.format(tokens(total))} tokens{unknown(total)} · {total.estimated === null ? 'Estimated cost unavailable' : costLabel(total)}
+    <span>Conversation total</span>
+    <span>{number.format(tokens(total))} tokens{unknown(total)}</span>
+    <span>{total.estimated === null ? 'Estimated cost unavailable' : costLabel(total)}</span>
   </p>
 }
 
@@ -26,7 +29,7 @@ export function LoopCost({ loop }: { loop: LoopUsage }) {
     <td>{number.format(total.steps)}{unknown(total)}</td>
     <td>{total.estimated === null ? 'Price unknown' : `${dollars.format(total.estimated)} estimated`}</td>
     <td>{total.estimated === null ? '—' : total.priceSources.map(source => source.kind === 'built-in'
-      ? `Built-in · ${source.as_of}` : source.kind === 'override' ? 'Override' : 'Catalog').join(', ') || '—'}</td>
+      ? `Built-in, as of ${priceDate.format(new Date(source.as_of))}` : source.kind === 'override' ? 'Override' : 'Catalog').join(', ') || '—'}</td>
   </>
   return <section aria-label="Cost">
     <h4>Cost</h4>

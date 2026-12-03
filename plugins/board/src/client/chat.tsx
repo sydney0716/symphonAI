@@ -1,3 +1,4 @@
+import { workStateColor } from './presentation.js'
 import { useLayoutEffect } from 'react'
 import { hideChatActivity } from './styles.js'
 import type { ComponentType } from 'react'
@@ -41,17 +42,21 @@ function StatusStrip(props: ScopeStandardProps<'session'> & Actions) {
   return <div className="symphonai-status-strip" aria-label="Agents">
     {members.map(member => {
       const leader = member.id === props.sessionId
-      const state = member.state === 'waiting' ? 'Waiting for you' : member.state === 'completed' ? 'Finished'
-        : member.state === 'failed' ? 'Failed' : member.state === 'running' ? 'Running' : 'Idle'
+      const state = member.state === 'waiting' ? 'Question' : member.state === 'completed' ? 'Finished'
+        : member.state === 'failed' ? 'Problem' : member.state === 'running' ? 'Running' : 'Idle'
       const work = member.entry ? entryTitle(member.entry) : leader ? decision?.question : undefined
-      const label = [...new Set([state, member.label, work].filter(Boolean))].join(' · ')
+      const details = [...new Set([member.name, work, state, state !== member.label && member.label, member.queued && `${member.queued} queued`].filter(Boolean))]
+      const label = details.join('\n')
       const open = () => {
         if (!leader) props.openAgent({ parentSessionId: props.sessionId, childSessionId: member.id, mode: 'continuable' })
         else props.openAgents()
       }
       return <Tooltip key={member.id} label={label} side="top" portal>
-        <button type="button" data-state={leader ? member.state : undefined} aria-label={`${member.name}: ${label}`} onClick={open}>
-          {member.name}<TeamIcon state={member.state} result/>
+        <button type="button" data-state={leader ? member.state : undefined} aria-label={`${member.name}: ${details.slice(1).join(", ")}`}
+          style={{ color: workStateColor(state) }} onClick={open}>
+          <span>{member.name}</span>
+          {work && <span className="symphonai-chat-agent-work">{work}</span>}
+          <span>{state}</span><TeamIcon state={member.state} result/>
         </button>
       </Tooltip>
     })}
