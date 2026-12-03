@@ -53,7 +53,7 @@ export function RoadmapTab({ sessionId, open, snapshot, running, usage, conversa
     return <Tooltip key={row.session + '/' + row.id} label={`${row.title} (${state})`}>
       <button type="button" className="symphonai-roadmap-row" data-kind={row.kind} aria-label={`${row.title} (${state})`}
         onClick={() => row.session === sessionId ? details.open(row.id) : open(row.session as SessionId)}>
-        <span className="symphonai-roadmap-icon" aria-hidden="true"><TeamIcon state={row.state} result/></span>
+        <span className="symphonai-roadmap-icon" aria-hidden="true"><TeamIcon state={row.state} showFinished/></span>
         <span className="symphonai-roadmap-title">{row.title}</span>
         {(row.state === 'waiting' || row.state === 'failed') && <span className="symphonai-team-status"
           style={{ color: workStateColor(state) }}>{state}</span>}

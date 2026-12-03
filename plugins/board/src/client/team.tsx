@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import {
-  IconCheckCircleFillRegular, IconCloseCircleFillRegular, IconLoadingOutlineRegular, Tooltip,
+  IconCheckCircleFillRegular, IconLoadingOutlineRegular, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ScopeStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
@@ -63,10 +63,9 @@ export function useTeam(props: ScopeStandardProps<'session'>, root: SessionId, s
   return { members: [leader, ...agents], running, decision, childRunning: catalog.some(agent => statuses.get(agent.id)?.running === true) }
 }
 
-export function TeamIcon({ state, result = false }: { state: State; result?: boolean }) {
+export function TeamIcon({ state, showFinished = false }: { state: State; showFinished?: boolean }) {
   const Icon = state === 'running' ? IconLoadingOutlineRegular
-    : result && state === 'completed' ? IconCheckCircleFillRegular
-    : result && state === 'failed' ? IconCloseCircleFillRegular : undefined
+    : showFinished && state === 'completed' ? IconCheckCircleFillRegular : undefined
   if (!Icon) return null
   return <span className={state === 'running' ? 'symphonai-team-icon symphonai-status-spinner' : 'symphonai-team-icon'} data-state={state} aria-hidden="true">
     <Icon size={16}/>
@@ -102,7 +101,7 @@ export function Team({ members, decision, root, openAgent, openWork }: {
             <strong>{entryId(work)}</strong><span className="symphonai-team-label">{entryTitle(work)}</span>
           </button> : <span/>}
           <Tooltip label={tooltip}><span className="symphonai-team-result" style={{ color: workStateColor(state) }}
-            title={member.label}>{state}<TeamIcon state={member.state} result/>
+            title={member.label}>{state}<TeamIcon state={member.state}/>
             {elapsed !== undefined && <span>{Math.floor(elapsed / 60)}:{String(elapsed % 60).padStart(2,'0')}</span>}
           </span></Tooltip>
           {!!member.queued && <span>{member.queued} queued</span>}

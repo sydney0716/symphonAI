@@ -88,18 +88,20 @@ Use **Pick** to select an element and write a note. Select **Include screenshot*
 
 The Mac app installs the server over SSH on Ubuntu 22.04 or newer, on arm64 or x64. Ubuntu needs access to the npm registry during installation. In **Settings → SymphonAI**, use **Devices → +** and enter an OpenSSH alias or `user@host`. The same section lets you rename a device or **Make default**. The default device is Home for shared model settings, keys, and memory. Configure keys under **Settings → Providers**. When Ubuntu is Home, the Mac pulls the settings and inference keys it needs.
 
-The installer uses your SSH configuration and installs under `~/.symphonai-app/server/`. If setup asks for linger, run the displayed `sudo loginctl enable-linger <user>` command on Ubuntu. Work on Ubuntu can continue after closing the Mac app.
+The installer uses your SSH configuration and installs under `~/.symphonai-app/server/`. When linger is needed to keep the server running after logout, the installer writes the `sudo loginctl enable-linger <user>` command to the computer's remote log. Work on Ubuntu can continue after closing the Mac app.
 
 ### SSH help
 
-If SymphonAI reports a passphrase-protected key, run the displayed `ssh-add --apple-use-keychain` command on the Mac and choose **Reconnect**. To reuse the passphrase after a restart, add these options under the matching `Host` in `~/.ssh/config`.
+When Home can't connect, check `~/Library/Logs/SymphonAI/remote-<computer>.log` on the Mac for the cause. After you fix the SSH key or agent in Terminal, SymphonAI reconnects the next time its window becomes active.
+
+For a passphrase-protected key, use `ssh-add --apple-use-keychain <key-path>` in Terminal on the Mac to load it into the SSH agent. To reuse the passphrase after a restart, add these options under the matching `Host` in `~/.ssh/config`.
 
 ```sshconfig
   UseKeychain yes
   AddKeysToAgent yes
 ```
 
-If Ubuntu has yet to authorize the Mac key, run the displayed `ssh-copy-id` command and choose **Reconnect**.
+If Ubuntu has yet to authorize the Mac key, use `ssh-copy-id -i <public-key-path> <host>` in Terminal on the Mac.
 
 ### Where projects live
 
@@ -160,7 +162,9 @@ Choose **Scan pairing code** to connect to Home. Use the drawer to switch device
 
 ## Notch island
 
-On the Mac, the notch island shows active Leader conversations and alerts for work that needs attention. It appears at the top center on displays without a notch. Hover to see conversations and click one to open it. In **Settings → SymphonAI**, use **Notch island** to turn it on or off and **Sounds** to enable alerts.
+The notch island shows while SymphonAI is in the background and hides when a SymphonAI window is focused. On the left, ♫ is followed by Q for questions, P for problems, and D for finished loops when those states are present. On the right, a spinner appears while conversations run, with a count when two or more are running.
+
+Hover to see questions, problems, finished loops, running conversations, and up to five conversations touched in the last two hours. Click a row to open its conversation. Native full screen hides the island. The island moves to an external display when one is connected. On a display without a notch, it appears at the top center. In **Settings → SymphonAI**, use **Notch island** to turn it on or off and **Sounds** to enable alerts.
 
 ## Harness upgrades
 

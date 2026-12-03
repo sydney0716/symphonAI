@@ -56,7 +56,7 @@ function StatusStrip(props: ScopeStandardProps<'session'> & Actions) {
           style={{ color: workStateColor(state) }} onClick={open}>
           <span>{member.name}</span>
           {work && <span className="symphonai-chat-agent-work">{work}</span>}
-          <span>{state}</span><TeamIcon state={member.state} result/>
+          <span>{state}</span><TeamIcon state={member.state}/>
         </button>
       </Tooltip>
     })}
