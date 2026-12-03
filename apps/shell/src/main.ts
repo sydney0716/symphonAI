@@ -169,9 +169,14 @@ async function run() {
     window.focus()
     app.focus({ steal: true })
   })
+  const symphonaiFocused = () => BrowserWindow.getFocusedWindow() !== null
+  const updateNotchFocus = () => notch.setFocused(symphonaiFocused())
+  app.on('browser-window-focus', updateNotchFocus)
+  app.on('browser-window-blur', () => { setImmediate(updateNotchFocus) })
+  updateNotchFocus()
   const notchAlerts = new NotchAlerts(alert => notch.alert(alert),
     (device, conversation, key) => notch.clear(device, conversation, key),
-    () => BrowserWindow.getFocusedWindow() !== null)
+    symphonaiFocused)
   function disconnectNotch(machine: Machine) {
     notchAlerts.disconnected(machine.computer.id)
     notch.disconnected(machine.computer.id)

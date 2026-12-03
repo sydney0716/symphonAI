@@ -73,6 +73,7 @@ struct Envelope: Decodable {
     let sessions: [Conversation]?
     let recent: [RecentConversation]?
     let sounds: Bool?
+    let focused: Bool?
     let kind: AlertKind?
     let device: String?
     let deviceName: String?
@@ -153,43 +154,41 @@ struct IslandView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if model.active || model.hovered {
-                if model.active {
-                    Button { model.openResting() } label: { header }.buttonStyle(.plain)
-                } else {
-                    header
-                }
-                if let notice = model.popout {
-                    row(Text(notice.heading).foregroundColor(notice.kind.color) + Text(" · " + notice.title)) { model.open(notice) }
-                        .frame(width: model.expandedWidth)
-                        .transition(.opacity)
-                }
-                if model.hovered {
-                    let recent = model.recentRows
-                    ScrollView {
-                        VStack(spacing: 0) {
-                            ForEach(model.waiting) { notice in
-                                row(Text("\(notice.deviceName ?? notice.device) · \(notice.title) · ")
-                                    + Text("Needs you").foregroundColor(NotchColors.warning)) { model.open(notice) }
-                            }
-                            ForEach(model.finished) { notice in
-                                row(Text("\(notice.deviceName ?? notice.device) · \(notice.title) · ")
-                                    + Text("Finished").foregroundColor(NotchColors.done)) { model.open(notice) }
-                            }
-                            ForEach(model.sessions) { entry in
-                                row(Text("\(entry.deviceName ?? entry.device) · \(entry.title) · \(entry.status)")) { model.open(entry) }
-                            }
-                            ForEach(recent) { entry in
-                                row(Text("\(entry.deviceName) · \(entry.title)")) { model.open(entry) }
-                            }
-                            if model.waiting.isEmpty && model.finished.isEmpty && model.sessions.isEmpty && recent.isEmpty {
-                                Text("No conversations").padding(.horizontal, 14)
-                                    .frame(maxWidth: .infinity, minHeight: 27, alignment: .leading)
-                            }
-                        }.padding(.vertical, 4)
-                    }.frame(width: model.expandedWidth, height: CGFloat(model.visibleRows * 27 + 8))
+            if model.active {
+                Button { model.openResting() } label: { header }.buttonStyle(.plain)
+            } else {
+                header
+            }
+            if let notice = model.popout {
+                row(Text(notice.heading).foregroundColor(notice.kind.color) + Text(" · " + notice.title)) { model.open(notice) }
+                    .frame(width: model.expandedWidth)
                     .transition(.opacity)
-                }
+            }
+            if model.hovered {
+                let recent = model.recentRows
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(model.waiting) { notice in
+                            row(Text("\(notice.deviceName ?? notice.device) · \(notice.title) · ")
+                                + Text("Needs you").foregroundColor(NotchColors.warning)) { model.open(notice) }
+                        }
+                        ForEach(model.finished) { notice in
+                            row(Text("\(notice.deviceName ?? notice.device) · \(notice.title) · ")
+                                + Text("Finished").foregroundColor(NotchColors.done)) { model.open(notice) }
+                        }
+                        ForEach(model.sessions) { entry in
+                            row(Text("\(entry.deviceName ?? entry.device) · \(entry.title) · \(entry.status)")) { model.open(entry) }
+                        }
+                        ForEach(recent) { entry in
+                            row(Text("\(entry.deviceName) · \(entry.title)")) { model.open(entry) }
+                        }
+                        if model.waiting.isEmpty && model.finished.isEmpty && model.sessions.isEmpty && recent.isEmpty {
+                            Text("No conversations").padding(.horizontal, 14)
+                                .frame(maxWidth: .infinity, minHeight: 27, alignment: .leading)
+                        }
+                    }.padding(.vertical, 4)
+                }.frame(width: model.expandedWidth, height: CGFloat(model.visibleRows * 27 + 8))
+                .transition(.opacity)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -271,6 +270,7 @@ private extension NSScreen {
     private var queued: [Notice] = []
     private var expires = Date.distantPast
     private var sounds = false
+    private var focused = true
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         panel.title = "SymphonAI Notch"
@@ -309,6 +309,8 @@ private extension NSScreen {
             model.recent = recent.sorted { $0.updatedAt > $1.updatedAt }
         case "preferences":
             if let value = envelope.sounds { sounds = value }
+        case "focus":
+            if let value = envelope.focused { focused = value }
         case "alert":
             guard let notice = envelope.notice else { return }
             if notice.kind == .needsYou {
@@ -388,7 +390,10 @@ private extension NSScreen {
         CATransaction.setDisableActions(true)
         mask.path = to
         CATransaction.commit()
-        guard !reduceMotion, let from else { return }
+        guard panel.isVisible, !reduceMotion, let from else {
+            mask.removeAnimation(forKey: "path")
+            return
+        }
 
         let animation: CABasicAnimation
         if growing {
@@ -424,7 +429,7 @@ private extension NSScreen {
             lastCheck = now
             fullscreen = display.map { isFullscreenSpace(on: $0) } ?? false
         }
-        guard !fullscreen, let screen else {
+        guard !focused, !fullscreen, let screen else {
             if model.popout != nil { model.popout = nil }
             if panel.isVisible { panel.orderOut(nil) }
             if model.hovered { model.hovered = false }
@@ -460,7 +465,7 @@ private extension NSScreen {
         let local = CGPoint(x: mouse.x - origin.x, y: mouse.y - origin.y)
         let currentPath = mask.presentation()?.path ?? mask.path
         let restingPath = islandPath(size: CGSize(width: width, height: cap), radius: 12)
-        let hoverPath = currentPath.flatMap { $0.boundingBoxOfPath.height > 0 ? $0 : nil } ?? restingPath
+        let hoverPath = panel.isVisible ? currentPath ?? restingPath : restingPath
         let insideHoverArea = hoverPath.boundingBoxOfPath.insetBy(dx: -6, dy: -6).contains(local)
             && (hoverPath.contains(local)
                 || hoverPath.copy(strokingWithWidth: 12, lineCap: .round, lineJoin: .round, miterLimit: 0).contains(local))
@@ -478,8 +483,7 @@ private extension NSScreen {
         let expanded = model.hovered || model.popout != nil
         let bodyHeight = (model.hovered ? CGFloat(model.visibleRows * 27 + 8) : 0)
             + (model.popout == nil ? 0 : 27)
-        let height = model.active || expanded ? cap + bodyHeight : 0
-        resizeIsland(to: CGSize(width: expanded ? expandedWidth : width, height: height), radius: expanded ? 22 : 12)
+        resizeIsland(to: CGSize(width: expanded ? expandedWidth : width, height: cap + bodyHeight), radius: expanded ? 22 : 12)
         let hitPath = mask.presentation()?.path ?? mask.path
         panel.ignoresMouseEvents = hitPath?.contains(local) != true
         if !panel.isVisible { panel.orderFrontRegardless() }

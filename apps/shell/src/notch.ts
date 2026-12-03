@@ -83,6 +83,7 @@ export class NotchHelper {
   private alerts = new Map<string, IslandAlert>()
   private emitted = new Set<string>()
   private sounds = false
+  private focused = false
   private state = JSON.stringify({ type: 'state', sessions: [] })
 
   constructor(private readonly packagedResources: string | undefined, private readonly open: (device: string, conversation: string, reveal?: string) => void) {}
@@ -96,6 +97,12 @@ export class NotchHelper {
     this.wanted = enabled
     if (enabled) void this.start()
     else { this.alerts.clear(); this.emitted.clear(); void this.stop() }
+  }
+
+  setFocused(focused: boolean) {
+    if (this.focused === focused) return
+    this.focused = focused
+    this.write(JSON.stringify({ type: 'focus', focused }))
   }
 
   update(sessions: IslandSession[], recent: IslandRecent[] = []) {
@@ -198,6 +205,7 @@ export class NotchHelper {
           else dropping = true
         }
       })
+      this.write(JSON.stringify({ type: 'focus', focused: this.focused }))
       this.write(JSON.stringify({ type: 'preferences', sounds: this.sounds }))
       this.write(this.state)
       for (const [id, alert] of this.alerts) {
