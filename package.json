@@ -12,6 +12,8 @@
     "pack:bundle": "pnpm run build && pnpm --dir bundle pack --pack-destination ../dist",
     "app": "(if node apps/shell/build/servers-fresh.mjs; then pnpm run pack:bundle && pnpm --filter @symphonai/shell run build; else pnpm run app:install --servers-only; fi) && pnpm --filter @symphonai/shell run start",
     "app:install": "node apps/shell/build/install.mjs",
+    "push-key": "node apps/shell/build/home-phone.mjs push-key",
+    "phone-access": "node apps/shell/build/home-phone.mjs phone-access",
     "harness:check": "node tools/harness-check.mjs",
     "android:setup": "sh apps/mobile/setup-tools.sh",
     "android:build": "sh apps/mobile/build-release.sh",

@@ -18,6 +18,7 @@ type Journal = { active: string[]; events: EventRecord[] }
 const day = 24 * 60 * 60_000
 const oauth = 'https://oauth2.googleapis.com/token'
 const scope = 'https://www.googleapis.com/auth/firebase.messaging'
+export const invalidPushKey = 'Not a Firebase service-account key.'
 const optional = (file: string) => readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => {
   if (error.code !== 'ENOENT') throw error
 })
@@ -31,7 +32,7 @@ function serviceAccount(text: unknown): ServiceAccount {
         typeof client_email !== 'string' || !/^[^\s@]+@[^\s@]+\.gserviceaccount\.com$/u.test(client_email) ||
         createPrivateKey(private_key).asymmetricKeyType !== 'rsa') throw new Error()
     return { project_id, client_email, private_key }
-  } catch { throw new Error('Enter a Firebase service-account JSON key.') }
+  } catch { throw new Error(invalidPushKey) }
 }
 
 export function createHomePush(directory: string, publish: (file: string, text: string) => Promise<void>, send = fetch) {
@@ -56,7 +57,6 @@ export function createHomePush(directory: string, publish: (file: string, text: 
     if (json === null) await rm(keyFile, { force: true })
     else await publish(keyFile, JSON.stringify(serviceAccount(json)))
     access = undefined
-    return { pushKeySet: json !== null }
   })
   async function bearer(account: ServiceAccount, accountText: string) {
     if (access?.account === accountText && access.expires > Date.now()) return access.token

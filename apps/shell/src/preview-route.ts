@@ -283,6 +283,25 @@ export function apply(ctx: Context, config?: { launchEnvironment?: NodeJS.Proces
     },
   }))
 
+  if (ubuntu) ctx.effect(() => ctx.webServer.register({
+    kind: 'exact', path: '/symphonai/phone-command',
+    async handler(request, response) {
+      if (request.method !== 'POST') return jsonResponse(response, 405)
+      if (request.headers['content-type'] !== 'application/json') return jsonResponse(response, 415)
+      if (request.socket.remoteAddress !== '127.0.0.1' || !/^127\.0\.0\.1:\d+$/.test(request.headers.host ?? '')) {
+        return jsonResponse(response, 403)
+      }
+      try {
+        const { authorizedPhoneCommand, phoneCommandRequest } = await import('./server.js')
+        if (!await authorizedPhoneCommand(request.headers['x-symphonai-phone-command'])) return jsonResponse(response, 403)
+        const input = await readJson(request, 8192) as Record<string, unknown>
+        jsonResponse(response, 200, await phoneCommandRequest(input))
+      } catch (error) {
+        jsonResponse(response, 400, { error: failure(error) })
+      }
+    },
+  }))
+
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact', path: '/symphonai/preview-target',
     async handler(request, response) {

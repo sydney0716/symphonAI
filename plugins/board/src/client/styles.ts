@@ -585,12 +585,6 @@ button.symphonai-team-member,
   margin-block-start: 8px;
 }
 
-.symphonai-settings-modal .symphonai-settings-form-status {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
 .symphonai-price-popup {
   width: min(800px,calc(100vw - 32px));
 }

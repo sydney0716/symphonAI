@@ -5,13 +5,13 @@ import { access, chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile
 import { connect, createServer, isIPv4 } from 'node:net'
 import { request as httpRequest } from 'node:http'
 import { createRequire } from 'node:module'
-import { homedir, networkInterfaces } from 'node:os'
+import { homedir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createInterface } from 'node:readline'
 import { connect as connectTLS } from 'node:tls'
 import { defaultHomeName } from './home-data.js'
-import { createHomePush } from './home-push.js'
+import { createHomePush, invalidPushKey } from './home-push.js'
 import { HostRunner } from './host-runner.js'
 
 const resources = fileURLToPath(new URL('../', import.meta.url))
@@ -523,22 +523,21 @@ async function checkPhone(phone: Phone) {
   if (ipv6.length) {
     return { reachable: false, problem: 'DNS returned an IPv6 address. Remove the AAAA record so phones use the configured IPv4 route.' }
   }
-  const router = `Forward router port ${phone.externalPort} to Ubuntu on the same port.`
   if (phone.route === 'relay') {
     const ip = await relayIPv4(phone.relayHost).catch(() => undefined)
     if (addresses[0] !== ip) {
       return { reachable: false, problem: 'DNS does not point to the relay. Verify the address and token, then wait for DNS to update.' }
     }
     if ((await systemctl('is-active', relayService).catch(() => '')).trim() !== 'active') {
-      return { reachable: false, problem: 'The relay tunnel is down. Open Change address and check the SSH key and server settings.' }
+      return { reachable: false, problem: 'The relay tunnel is down. Check the SSH key and server settings with pnpm run phone-access.' }
     }
   }
   if (!await hasCertificate(phone.domain, phone.externalPort)) {
-    return { reachable: false, problem: 'The certificate is unavailable. Verify the address and token in Change address.' }
+    return { reachable: false, problem: 'The certificate is unavailable. Verify the address and token with pnpm run phone-access.' }
   }
   if (await publicCertificate(phone.domain, addresses[0], phone.externalPort)) return { reachable: true }
-  return { reachable: false, publicTLSFailed: true, problem: phone.route === 'relay' ?
-    'The public TLS check failed. Allow the phone port in the relay server and cloud firewall, then check the tunnel.' : 'Public check failed. ' + router }
+  return { reachable: false, problem: phone.route === 'relay' ?
+    'The public TLS check failed. Allow the phone port in the relay server and cloud firewall, then check the tunnel.' : 'Public check failed.' }
 }
 
 async function reconcilePhone(phone: Phone) {
@@ -632,25 +631,7 @@ async function runCaddy(reload: boolean) {
 
 async function phoneStatus() {
   const phone = await configured()
-  const addresses = Object.values(networkInterfaces()).flatMap(rows => rows ?? [])
-  const lan = addresses.find(row => row.family === 'IPv4' && !row.internal)?.address
-  let certificate: string | undefined
-  if (phone) {
-    if (await hasCertificate(phone.domain, phone.externalPort)) certificate = 'Issued'
-    else {
-      const lines = await tool('/usr/bin/journalctl', ['--user', '-u', 'symphonai-caddy.service', '-n', '40', '--no-pager', '-o', 'cat']).catch(() => '')
-      const problem = lines.split('\n').reverse().find(line => /could not get certificate|"level":"error"|Caddy exited/.test(line))
-      if (problem) {
-        try {
-          const { msg, error } = JSON.parse(problem) as { msg?: string; error?: string }
-          certificate = [msg, error].filter(Boolean).join(' · ').slice(0, 700)
-        } catch { certificate = problem.slice(0, 700) }
-      }
-      certificate ||= 'Waiting for Caddy to obtain a certificate.'
-    }
-  }
-  const remembered = phone ?? (await optional(lastPhoneFile).then(value => value && phoneConfig(JSON.parse(value))))
-  return { ...remembered || {}, addressChoices: true, lan, enabled: !!phone, certificate, pairingId: pairing?.id, devices: await devices(), pushKeySet: await homePush.keySet() }
+  return { enabled: !!phone, pairingId: pairing?.id, devices: await devices() }
 }
 
 type Pairing = { id: string; name: string; phone: Phone; digest: Buffer; expires: number; wrong: number; timer: NodeJS.Timeout }
@@ -729,23 +710,48 @@ function finishPairing({ code, csr }: PairInput) {
 }
 
 export function phoneRequest(method: string, value?: Record<string, unknown>) {
+  if (method !== 'GET' && !['add', 'cancel', 'remove'].includes(String(value?.action))) {
+    throw new Error('Invalid phone action.')
+  }
+  return phoneOperation(method, value)
+}
+
+export async function authorizedPhoneCommand(header: unknown) {
+  if (typeof header !== 'string' || !/^[a-f0-9]{64}$/.test(header)) return false
+  const secret = await proxySecret()
+  return /^[a-f0-9]{64}$/.test(secret) && timingSafeEqual(Buffer.from(header), Buffer.from(secret))
+}
+
+export async function phoneCommandRequest(value: Record<string, unknown>) {
+  if (!['settings', 'relay-key', 'check', 'setup', 'disable'].includes(String(value?.action))) {
+    throw new Error('Invalid phone access command.')
+  }
+  try { return await phoneOperation('POST', value) }
+  catch (error) {
+    if (!(error instanceof Error) || 'code' in error) throw new Error('Could not update phone access on Home.')
+    const token = typeof value.token === 'string' ? value.token.trim() : ''
+    const message = token ? error.message.replaceAll(token, '[redacted]') : error.message
+    throw new Error(message.replace(/\s+/g, ' ').trim())
+  }
+}
+
+function phoneOperation(method: string, value?: Record<string, unknown>) {
   return serializePhone(async () => {
     if (method === 'GET') return phoneStatus()
-    if (value?.action === 'push-key') return homePush.changeKey(value.key)
-    const port = Number(await readFile(join(state, 'server-port'), 'utf8'))
-    if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('Invalid Harness port.')
     const previous = await configured()
-    if (value?.action === 'relay-key') return { publicKey: await relayPublicKey() }
-    if (value?.action === 'relay-check') {
-      const relay = relayConfig(value)
-      if (relay.externalPort === port || relay.externalPort === await mobilePort()) throw new Error('Choose a port different from the Harness and mobile API ports.')
-      return checkRelay(relay, previous)
+    if (value?.action === 'settings') {
+      const saved = await optional(lastPhoneFile)
+      return previous ?? (saved ? phoneConfig(JSON.parse(saved)) : {})
     }
+    if (value?.action === 'relay-key') return { publicKey: await relayPublicKey() }
     if (value?.action === 'check') {
       if (!previous) throw new Error('Enable phone access first.')
-      return checkPhone(previous)
+      const result = await checkPhone(previous)
+      return { ...result, routerPort: previous.route === 'direct' ? previous.externalPort : undefined }
     }
     if (value?.action === 'setup') {
+      const port = Number(await readFile(join(state, 'server-port'), 'utf8'))
+      if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('Invalid Harness port.')
       const phone = phoneConfig(value)
       const secretPath = tokenFile(phone.addressKind)
       const previousToken = await optional(secretPath)
@@ -776,6 +782,18 @@ export function phoneRequest(method: string, value?: Record<string, unknown>) {
           await rm(phoneFile, { force: true })
         }
         throw error
+      }
+      return { address: `https://${phone.domain}:${phone.externalPort}` }
+    }
+    if (value?.action === 'remove' && typeof value.id === 'string' && /^[a-f0-9-]{36}$/.test(value.id)) {
+      await forgetDevice(value.id)
+      if (previous) {
+        if (pairing) {
+          await writePairingMode(previous, false)
+          clearPairing()
+        }
+        // Restart drops existing connections and session tickets as well as the removed leaf.
+        await systemctl('restart', 'symphonai-caddy.service')
       }
       return {}
     }
@@ -809,16 +827,6 @@ export function phoneRequest(method: string, value?: Record<string, unknown>) {
     }
     if (value?.action === 'cancel') {
       if (pairing?.id === value.id) await closePairing(previous)
-      return {}
-    }
-    if (value?.action === 'remove' && typeof value.id === 'string' && /^[a-f0-9-]{36}$/.test(value.id)) {
-      await forgetDevice(value.id)
-      if (pairing) {
-        await writePairingMode(previous, false)
-        clearPairing()
-      }
-      // Restart drops existing connections and session tickets as well as the removed leaf.
-      await systemctl('restart', 'symphonai-caddy.service')
       return {}
     }
     throw new Error('Invalid phone access action.')
@@ -934,15 +942,60 @@ async function mergeCredentials(incoming: CredentialRefs, allowed: string[], syn
   }, { waitMs: 10_000 })
 }
 
-async function readCredentialInput() {
+async function readInput(limit: number, tooLarge: string, input: AsyncIterable<Buffer> = process.stdin) {
   const chunks: Buffer[] = []
   let bytes = 0
-  for await (const chunk of process.stdin) {
+  for await (const chunk of input) {
     bytes += chunk.length
-    if (bytes > 4 * 1024 * 1024) throw new Error('Credential transfer is too large.')
+    if (bytes > limit) throw new Error(tooLarge)
     chunks.push(chunk)
   }
-  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')) as { rows?: unknown; refs?: unknown; replace?: unknown; names?: unknown } }
+  return Buffer.concat(chunks).toString('utf8')
+}
+
+async function pushKeyCommand(remove: boolean) {
+  try {
+    const key = remove ? null : await readInput(8192, invalidPushKey)
+    if (!remove) await mkdir(state, { recursive: true, mode: 0o700 })
+    await homePush.changeKey(key)
+    console.log(remove ? 'Push key removed.' : 'Push key set.')
+  } catch (error) {
+    console.log(error instanceof Error && error.message === invalidPushKey ? invalidPushKey :
+      remove ? 'Could not remove the push key on Home.' : 'Could not set the push key on Home.')
+    process.exitCode = 1
+  }
+}
+
+async function phoneAccessCommand() {
+  try {
+    const input = await readInput(8192, 'Phone access input is too large.')
+    const port = Number(await readFile(join(state, 'server-port'), 'utf8'))
+    if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error()
+    const secret = await proxySecret()
+    if (!/^[a-f0-9]{64}$/.test(secret)) throw new Error()
+    await new Promise<void>((resolve, reject) => {
+      const request = httpRequest({
+        hostname: '127.0.0.1', port, path: '/symphonai/phone-command', method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-SymphonAI-Phone-Command': secret },
+        signal: AbortSignal.timeout(590_000),
+      }, response => {
+        void readInput(8192, 'Phone access result is too large.', response).then(output => {
+          if (response.statusCode !== 200 && response.statusCode !== 400) throw new Error()
+          console.log(output)
+        }).then(resolve, reject)
+      })
+      request.once('error', reject)
+      request.end(input)
+    })
+  } catch {
+    console.log(JSON.stringify({ error: 'Could not reach Home’s phone service. Start Home and try again.' }))
+    process.exitCode = 1
+  }
+}
+
+async function readCredentialInput() {
+  const text = await readInput(4 * 1024 * 1024, 'Credential transfer is too large.')
+  try { return JSON.parse(text) as { rows?: unknown; refs?: unknown; replace?: unknown; names?: unknown } }
   catch { throw new Error('Invalid credential transfer.') }
 }
 
@@ -1129,6 +1182,8 @@ if (entry === 'server.mjs' || entry === 'server.js') {
   const command = process.argv[2] ?? ''
   const credentialCommands = ['--merge-credentials', '--sync-credentials', '--import-install-state', '--export-inference', '--strip-local-billing']
   const task = command === '--mobile-relay' ? relayMac()
+    : command === '--phone-access' ? phoneAccessCommand()
+    : command === '--set-push-key' || command === '--remove-push-key' ? pushKeyCommand(command === '--remove-push-key')
     : credentialCommands.includes(command) ? credentialCommand(command)
     : process.argv.includes('--run-caddy') ? runCaddy(false)
     : process.argv.includes('--reload-caddy') ? runCaddy(true)

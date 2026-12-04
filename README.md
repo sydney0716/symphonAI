@@ -140,17 +140,19 @@ To undo the grant, remove the rule file you created.
 
 ### Phone access
 
-Make Ubuntu Home, connect to it in the Mac app, and open **Settings → SymphonAI → Phones**. Choose **+** to set up an address and route.
+Make Ubuntu Home and connect to it in the Mac app. In the Mac Terminal, run `pnpm run phone-access` and follow the prompts to set up an address and route.
 
 - **DuckDNS** uses a DuckDNS name and token. **Cloudflare** uses a dedicated hostname in your zone and an API token with Zone Read and DNS Edit for that zone. SymphonAI manages the DNS-only A records for the hostname and its wildcard.
 - **Direct** uses a router forward to the same TCP port on Ubuntu. The default port is 8443.
-- **Relay server** uses an SSH reverse tunnel to a server with a fixed public IPv4 address. Add the displayed public key to the relay user's `~/.ssh/authorized_keys`, set `GatewayPorts clientspecified` in its SSH server configuration, reload SSH, and open the chosen TCP port on the relay and its cloud firewall. Run **Check relay** to verify forwarding and save the relay host key. Ubuntu handles TLS and verifies phone certificates.
+- **Relay server** uses an SSH reverse tunnel to a server with a fixed public IPv4 address. Add the public key printed in Terminal to the relay user's `~/.ssh/authorized_keys`, set `GatewayPorts clientspecified` in its SSH server configuration, reload SSH, and open the chosen TCP port on the relay and its cloud firewall. Press Return when prompted so Home can check forwarding before saving the setup. Ubuntu handles TLS and verifies phone certificates.
 
-Choose **+** again when phone access is enabled, enter a phone name, and select **Show QR code**. Scan it in the Android app. Confirm the address on the phone. The code expires after five minutes, five wrong attempts, or a successful pairing. Use **Cancel** to close it early. **Check now** tests the public address. **Remove** revokes a phone, and **Turn off phone access** stops the public connection while retaining the phone list. Changing the hostname requires pairing again.
+Run `pnpm run phone-access --check` to test the public address or `pnpm run phone-access --off` to stop public access and keep the phone list. To change the address or route, run `pnpm run phone-access` again. Changing the hostname requires pairing again.
+
+When phone access is on, open **Settings → SymphonAI → Phones**, choose **+**, enter a phone name, and select **Show QR code**. Scan it in the Android app and confirm the address on the phone. The code expires after five minutes, five wrong attempts, or a successful pairing. Use **Cancel** to close it early. Use **Remove** to revoke a phone.
 
 The phone can also reach **This Mac** through Ubuntu while the Mac app is connected. Managed previews use numeric subdomains such as `5173.home.duckdns.org`. If your dev server checks the request host, allow the exact preview hostname in its configuration.
 
-For Android push notifications, create a project in the [Firebase console](https://console.firebase.google.com/) and add an Android app with package name `app.symphonai.android`. Download `google-services.json` to `~/.symphonai-app/android-firebase/` before building the APK. In the same Firebase project, create a service-account key and add its JSON in **Settings → Phones → Push key**. Install the rebuilt APK, pair the phone, and allow notifications when prompted.
+For Android push notifications, create a project in the [Firebase console](https://console.firebase.google.com/) and add an Android app with package name `app.symphonai.android`. Download `google-services.json` to `~/.symphonai-app/android-firebase/` before building the APK. In the same Firebase project, download a service-account key and run `pnpm run push-key <file>` from the Mac Terminal. Delete the downloaded key file after the command succeeds. To remove the key from Home, run `pnpm run push-key --remove`. Install the rebuilt APK, pair the phone, and allow notifications when prompted.
 
 ## Android app
 
