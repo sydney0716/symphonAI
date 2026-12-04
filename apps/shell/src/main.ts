@@ -3,9 +3,10 @@ import { createHash, randomBytes } from 'node:crypto'
 import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { connect as connectTLS } from 'node:tls'
-import { app, BrowserWindow, ipcMain, Menu, powerMonitor, shell, WebContentsView, type IpcMainInvokeEvent, type WebContents } from 'electron'
+import { app, BrowserWindow, ipcMain, Menu, nativeImage, powerMonitor, shell, WebContentsView, type IpcMainInvokeEvent, type WebContents } from 'electron'
 import { isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 import type { ComputerAction, ComputerCatalog, ComputerRow, ComputerSnapshot, NotchActivity, NotchPreferences } from './computer-contract.js'
 import { installPreview, registerPreviewIpc } from './preview.js'
 import { Harness } from './harness.js'
@@ -115,6 +116,20 @@ type Machine = {
 }
 
 async function run() {
+  if (!app.isPackaged && app.dock) {
+    const dock = app.dock
+    void (async () => {
+      const directory = await mkdtemp(join(tmpdir(), 'symphonai-dock-'))
+      try {
+        const png = join(directory, 'icon.png')
+        const icns = fileURLToPath(new URL('../build/icon.icns', import.meta.url))
+        await promisify(execFile)('/usr/bin/sips', ['-s', 'format', 'png', icns, '--out', png])
+        dock.setIcon(nativeImage.createFromPath(png))
+      } finally {
+        await rm(directory, { recursive: true, force: true })
+      }
+    })().catch(() => {})
+  }
   const computerFile = join(app.getPath('userData'), 'computers.json')
   let computers = await readComputers(computerFile)
   const catalogFile = join(app.getPath('userData'), 'session-catalog.json')
