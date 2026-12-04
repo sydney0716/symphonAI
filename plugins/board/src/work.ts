@@ -28,7 +28,7 @@ export function parseSpec(raw: unknown, parent?: Spec): z.infer<typeof specSchem
   return result.data
 }
 export const draftSchema = specSchema.and(z.object({ after: z.array(z.number().int().min(1).max(256)).max(256).transform(values => [...new Set(values)]).optional(), agent_id: z.string().min(1).max(200).optional() }))
-export const planInputSchema = z.object({ summary: text, outcome: text, verification: text, shared: optionalText, assumptions: list.optional(), drafts: z.array(draftSchema).min(1).max(256) }).superRefine((plan, ctx) => {
+export const planInputSchema = z.object({ summary: text, outcome: text, verification: text, assumptions: list.optional(), drafts: z.array(draftSchema).min(1).max(256) }).superRefine((plan, ctx) => {
   for (const [index, draft] of plan.drafts.entries()) {
     const after = draft.after ?? []
     if (after.some(number => number > plan.drafts.length || number === index + 1)) ctx.addIssue({ code: 'custom', message: `Draft ${index + 1} has invalid dependencies.` })
@@ -296,7 +296,6 @@ export const fileSchema = z.preprocess(
           z.object({
             id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/),
             label: z.string().max(200),
-            shared_plans: z.array(z.string()).optional(),
             role: z.enum(['leader', 'implementer', 'explorer', 'reviewer', 'planner']).optional(),
             model: z.object({ provider: z.string(), model: z.string(), name: z.string(), providerName: z.string() }).optional(),
             number: z.number().int().min(1).max(256).optional(),
@@ -350,11 +349,16 @@ export function completeReport(raw: unknown, spec: Spec): z.infer<typeof reportS
   const parsed = reportSchema.parse(raw)
   return { ...parsed, criteria: [...parsed.criteria].sort((a, b) => a.number - b.number) }
 }
-const numbered = (items: readonly string[]) => items.map((item, index) => `${index + 1}. ${item}`).join('\n')
-export function prompt(spec: Spec, specId: string, reused = false, follows?: string): string {
+export const numbered = (items: readonly string[]) => items.map((item, index) => `${index + 1}. ${item}`).join('\n')
+export function specSections(spec: Spec) {
   const scope = 'edit' in spec ? `Edit only: ${spec.edit}${spec.do_not_touch ? `\nDo not touch: ${spec.do_not_touch}` : ''}` : spec.scope
-  const sections = [['Goal', spec.goal], ['Scope', scope], ['Context', spec.context], ['Contract', spec.contract],
-    ['Acceptance criteria', numbered(criteriaFor(spec))], ['Check notes', checksFor(spec).length && 'no_checks' in spec ? spec.no_checks : undefined], ['Checks', numbered(checksFor(spec)) || ('no_checks' in spec && spec.no_checks ? `No checks: ${spec.no_checks}` : '')]]
+  const fields = [['Goal', spec.goal], ['Scope', scope], ['Context', spec.context], ['Contract', spec.contract]]
+  return { fields, criteria: criteriaFor(spec), checks: numbered(checksFor(spec)), notes: 'edit' in spec ? spec.no_checks : undefined }
+}
+export function prompt(spec: Spec, specId: string, reused = false, follows?: string): string {
+  const { fields, criteria, checks, notes } = specSections(spec)
+  const sections = [...fields, ['Acceptance criteria', numbered(criteria)], ['Check notes', checks && notes],
+    ['Checks', checks || (notes ? `No checks: ${notes}` : '')]]
   const header = follows && follows !== 'new' ? `Follow-up to ${follows} (${specId}). Continue from your earlier work on ${follows}.` : reused ? `New spec ${specId}. Your earlier work is not part of it.` : `Spec ${specId}`
   return header + '\n\n' + sections.filter(([, body]) => body).map(([title, body]) => `## ${title}\n${body}`).join('\n\n')
 }

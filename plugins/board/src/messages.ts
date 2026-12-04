@@ -1,37 +1,32 @@
-import { resolvePhase } from './roadmap.js'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { WorkStore } from './store.js'
-import { prompt, reportText, questionPrompt, sortFindings, firstLine, type Entry, type WorkAgent, type Spec, type PhaseLink } from './work.js'
+import { prompt, specSections, numbered, reportText, questionPrompt, sortFindings, firstLine, type Entry, type WorkAgent, type Spec } from './work.js'
 
 export function requestFor(agent: Agent, batch: string): string | undefined {
   const event = agent.session.snapshotEvents().findLast(event => event.type === 'user/message' && event.data.id === batch && event.data.source.kind === 'user')
   return event?.type === 'user/message' ? event.data.content.filter(block => block.type === 'text').map(block => block.text).join('').slice(0, 500) : undefined
 }
 export const quoteRequest = (request: string) => `## Request\n> ${request.replace(/\n/g, '\n> ')}`
-export async function specMessage(entry: Entry, reused: boolean, parent?: Entry, shared?: { id: string; text?: string; received: boolean }, phase?: PhaseLink): Promise<string> {
-  const spec = entry.spec!
-  let message: string
-  if (parent) {
-    const own = entry.own_fields ?? Object.keys(spec)
-    message = `Follow-up to ${parent.spec_id} (${entry.spec_id}). Continue from your earlier work on ${parent.spec_id}.`
-    if (entry.request !== undefined && entry.request_changed === true) message += `\n\n${quoteRequest(entry.request)}`
-    const numbered = (items: readonly string[]) => items.map((item, index) => `${index + 1}. ${item}`).join('\n')
-    const scope = 'edit' in spec ? [own.includes('edit') ? `Edit only: ${spec.edit}` : '', own.includes('do_not_touch') ? `Do not touch: ${spec.do_not_touch ?? 'None.'}` : ''].filter(Boolean).join('\n') : ''
-    const sections: [string, string | undefined, boolean][] = [
-      ['Description', spec.description, own.includes('description')], ['Goal', spec.goal, own.includes('goal')], ['Directory', spec.cwd, own.includes('cwd')], ['Scope', scope, Boolean(scope)], ['Context', spec.context, own.includes('context')], ['Contract', spec.contract, own.includes('contract')],
-      ['Acceptance criteria', numbered(typeof spec.acceptance_criteria === 'string' ? [spec.acceptance_criteria] : spec.acceptance_criteria), own.includes('acceptance_criteria')],
-      ['Checks', 'edit' in spec ? spec.checks?.length ? numbered(spec.checks) : spec.no_checks ? `No checks: ${spec.no_checks}` : '' : '', own.includes('checks') || own.includes('no_checks')],
-    ]
-    for (const [title, value, included] of sections) if (included) message += `\n\n## ${title}\n${value || 'None.'}`
-  } else {
-    message = `${entry.request === undefined ? '' : quoteRequest(entry.request) + '\n\n'}${prompt(spec, entry.spec_id!, reused)}`
-  }
-  if (shared?.text) message += shared.received ? `\nShared section ${shared.id} as before.` : `\n\n## Shared (${shared.id})\n${shared.text}`
-  if (!phase) return message
-  const current = await resolvePhase(phase).catch(() => undefined)
-  if (!current) return message
-  const gives = current.gives.replace(/\s+/gu, ' ').trim()
-  return `Phase ${current.position} · ${current.title}${gives ? ': ' + gives : ''}\n\n${message}`
+export function specMessage(entry: Entry, entries: readonly Entry[]) {
+  const spec = effectiveSpec(entry, entries)
+  const id = entry.spec_id ?? entry.id
+  const header = entry.follows && entry.follows !== 'new' ? `Follow-up to ${entry.follows} (${id})` : `Spec ${id}`
+  const rebase = entry.resolving
+    ? 'The host started the rebase. Edit the conflicted files and report; the host stages and continues the rebase before integrating your report.'
+    : undefined
+  const { fields, criteria, checks, notes } = specSections(spec)
+  const sections = [
+    ...fields.map(([title, body]) => ({
+      title, body: title === 'Contract' ? [body, rebase].filter(Boolean).join('\n\n') : body,
+    })),
+    { title: 'Acceptance criteria', body: criteria },
+    { title: 'Checks', body: [checks, notes && (checks ? notes : `No checks: ${notes}`)].filter(Boolean).join('\n\n') },
+  ].filter(({ body }) => Boolean(body))
+  return { header, sections }
+}
+export function specMessageText(entry: Entry, entries: readonly Entry[]) {
+  const { header, sections } = specMessage(entry, entries)
+  return [header, ...sections.map(({ title, body }) => `## ${title}\n${Array.isArray(body) ? numbered(body) : body}`)].join('\n\n')
 }
 export function leanReport(id: string, report: NonNullable<Entry['report']>): string {
   let text = `${id} · ${report.outcome}\n${firstLine(report.summary, 600)}\nFiles: ${report.changed_files.join(', ') || 'none'}`
@@ -54,7 +49,7 @@ export function leanReview(entry: Entry): string {
     + `\n${suggestions} suggestions: read_report ${entry.review_id}`
     + (fixes.length ? entry.review!.round === 2 ? '\nReview cap reached. Stop and tell the person about remaining must_fix findings.' : '\nSend must_fix follow-ups with follows set to their spec id.' : '')
 }
-export async function recordDelivery(store: WorkStore, root: string, child: string, id: string, kind: string, text: string, sharedPlan?: string): Promise<void> {
+export async function recordDelivery(store: WorkStore, root: string, child: string, id: string, kind: string, text: string): Promise<void> {
   await store.transact(root, current => ({
     data: {
       ...current,
@@ -67,7 +62,6 @@ export async function recordDelivery(store: WorkStore, root: string, child: stri
         agent.id === child
           ? {
               ...agent,
-              ...(sharedPlan ? { shared_plans: [...new Set([...(agent.shared_plans ?? []), sharedPlan])] } : {}),
               entries: agent.entries.map(entry =>
                 entry.id === id ? { ...entry, deliveries: [...(entry.deliveries ?? []), { kind, characters: text.length }] } : entry,
               ),
@@ -101,19 +95,19 @@ export function fullPlan(entry: Entry): string {
   )
 }
 /** Resolve inherited text without storing another copy in each follow-up. */
-export function effectiveSpec(entry: Entry, agents: readonly WorkAgent[], seen = new Set<string>()): Spec {
+export function effectiveSpec(entry: Entry, entries: readonly Entry[], seen = new Set<string>()): Spec {
   if (!entry.spec) throw new Error('No saved spec.')
   if (!entry.follows || !entry.own_fields || seen.has(entry.id)) return entry.spec
   seen.add(entry.id)
-  const parent = agents.flatMap(agent => agent.entries).find(parent => parent.spec_id === entry.follows)
+  const parent = entries.find(parent => parent.spec_id === entry.follows)
   if (!parent?.spec) return entry.spec
-  const inherited = effectiveSpec(parent, agents, seen)
+  const inherited = effectiveSpec(parent, entries, seen)
   return { ...entry.spec, ...(!entry.own_fields.includes('context') ? { context: inherited.context } : {}), ...(!entry.own_fields.includes('do_not_touch') && 'edit' in inherited ? { do_not_touch: inherited.do_not_touch } : {}) }
 }
 export function fullSpec(entry: Entry, agents: readonly WorkAgent[]): string {
   if (entry.spec) {
     const plan = entry.draft_id ? agents.flatMap(agent => agent.entries).find(plan => plan.plan_id === entry.draft_id!.split('.')[0]) : undefined
-    const spec = effectiveSpec(entry, agents)
+    const spec = effectiveSpec(entry, agents.flatMap(agent => agent.entries))
     return `${entry.request === undefined ? '' : quoteRequest(entry.request) + '\n\n'}${prompt(spec, entry.spec_id ?? 'legacy', false, entry.follows)}\nDescription: ${entry.spec.description}${
       entry.spec.cwd ? `\nDirectory: ${entry.spec.cwd}` : ''
     }${entry.follows ? `\nParent: ${entry.follows}` : ''}${plan?.plan?.shared ? `\n\n## Shared (${plan.plan_id})\n${plan.plan.shared}` : ''}`

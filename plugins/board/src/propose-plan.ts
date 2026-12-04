@@ -36,7 +36,6 @@ export function registerProposals(ctx: Context): void {
       outcome: { ...field(true), description: 'One or two sentences on what the person will have when this is done, in their terms.' },
       verification: { ...field(true), description: 'One or two sentences on how the finished work is checked end to end, such as starting the app and logging in.' },
       assumptions: { ...strings(), items: { type: 'string', description: 'One short phrase, such as "Plain Node.js, no dependencies".' } },
-      shared: { ...field(), description: 'Shared layout/interfaces used by every draft, stored once.' },
       drafts: { type: 'array', required: true, items: { type: 'object', additionalProperties: false, properties: {
         description: { ...field(true), description: 'A few words naming what it builds; the person sees it as a step title.' }, goal: field(true), edit: field(true), acceptance_criteria: strings(true), checks: strings(), no_checks: field(), context: field(), contract: field(), do_not_touch: field(), cwd: field(), agent_id: field(),
         after: { type: 'array', items: { type: 'integer' }, description: 'Optional draft numbers this depends on. No self-dependency or cycles.' },

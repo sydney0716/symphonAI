@@ -1,8 +1,9 @@
 import { InlineWarning } from './inline-warning.js'
 import { PhaseRunCost } from './usage.js'
 import type { PhaseRunUsage } from '../usage.js'
-import type { ReactNode } from 'react'
-import { criteriaFor, type Spec } from '../work.js'
+import { Fragment, type ReactNode } from 'react'
+import { specMessage } from '../messages.js'
+import type { Spec } from '../work.js'
 import { FindingRows, WorkEntry } from './entry.js'
 import { cardWarning, workStateColor } from './presentation.js'
 import type { Card } from './lanes.js'
@@ -37,16 +38,19 @@ export function CardDetail({ card, cards, open, back, conversation, actions, pha
     const report = queue ? undefined : entry.report
     const results = report && 'criteria' in report ? new Map(report.criteria.map(item => [item.number, item.met])) : undefined
     const state = overviewFor(card.id) ?? 'Planned'
-    const label = `${card.id} ${card.title} (${state})`
+    const { header, sections } = specMessage(entry, cards.flatMap(item => item.entry ? [item.entry] : []))
+    const label = `${header} (${state})`
     return <article className="symphonai-work-entry" id={`symphonai-${card.id}`}>
       <button onClick={back}>← Back</button>
-      <h3 title={label} aria-label={label} style={{ color: workStateColor(state) }}><strong>{card.id}</strong> {card.title}</h3>
-      <h4>Goal</h4><p>{entry.spec.goal}</p>
-      <h4>Acceptance criteria</h4>
-      <ol>{criteriaFor(entry.spec).map((criterion, index) => {
-        const met = results ? results.get(index + 1) : report && index === 0 ? report.outcome === 'completed' : undefined
-        return <li key={index}>{met !== undefined && <><span role="img" aria-label={met ? 'Met' : 'Unmet'}>{met ? '✓' : '✗'}</span>{' '}</>}{criterion}</li>
-      })}</ol>
+      <h3 title={label} aria-label={label} style={{ color: workStateColor(state) }}>{header}</h3>
+      {sections.map(({ title, body }) => <Fragment key={title}>
+        <h4>{title}</h4>
+        {Array.isArray(body) ? <ol>{body.map((criterion, index) => {
+          const met = results ? results.get(index + 1) : report && index === 0 ? report.outcome === 'completed' : undefined
+          return <li key={index} style={{ whiteSpace: 'pre-wrap' }}>{criterion}{met !== undefined &&
+            <>{'\u00a0'}<span role="img" aria-label={met ? 'Met' : 'Unmet'}>{met ? '✓' : '✗'}</span></>}</li>
+        })}</ol> : <p>{body}</p>}
+      </Fragment>)}
       {report && <><h4>Summary</h4><p>{report.summary}</p></>}
     </article>
   }
