@@ -4,7 +4,14 @@ const { join } = require('node:path')
 
 module.exports = function androidConfig(config) {
   config = withAndroidManifest(config, mod => {
-    const app = mod.modResults.manifest.application[0].$
+    const application = mod.modResults.manifest.application[0]
+    const app = application.$
+    const service = 'app.symphonai.secure.PushMessaging'
+    application.service = (application.service ?? []).filter(item => item.$['android:name'] !== service)
+    if (config.android.googleServicesFile) application.service.push({
+      $: { 'android:name': service, 'android:exported': 'false' },
+      'intent-filter': [{ action: [{ $: { 'android:name': 'com.google.firebase.MESSAGING_EVENT' } }] }],
+    })
     app['android:networkSecurityConfig'] = '@xml/network_security_config'
     app['android:usesCleartextTraffic'] = 'false'
     return mod
@@ -16,6 +23,9 @@ module.exports = function androidConfig(config) {
     return mod
   })
   config = withAppBuildGradle(config, mod => {
+    if (!config.android.googleServicesFile) {
+      mod.modResults.contents = mod.modResults.contents.replace(/^apply plugin: ['"]com\.google\.gms\.google-services['"]\s*$/gm, '')
+    }
     const debugMarker = '// SymphonAI fixture build'
     if (!mod.modResults.contents.includes(debugMarker)) mod.modResults.contents += `
 ${debugMarker}
@@ -63,6 +73,7 @@ android {
   return withDangerousMod(config, ['android', async mod => {
     const wrapper = join(mod.modRequest.platformProjectRoot, 'gradle/wrapper/gradle-wrapper.properties')
     const { readFile, copyFile, rm } = require('node:fs/promises')
+    if (!config.android.googleServicesFile) await rm(join(mod.modRequest.platformProjectRoot, 'app/google-services.json'), { force: true })
     const properties = await readFile(wrapper, 'utf8')
     if (!properties.includes('gradle-9.4.1-bin.zip')) throw new Error('Update the Gradle wrapper checksum for this Expo SDK.')
     await writeFile(wrapper, properties.replace(/^distributionSha256Sum=.*\n/m, '') +

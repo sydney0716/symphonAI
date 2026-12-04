@@ -12,6 +12,8 @@ export type Transport = {
   pair(link: string): Promise<string>
   scan(): Promise<string | null>
   removePairing(): Promise<unknown>
+  preparePush?(): Promise<void>
+  clearPush?(computer: string, session: string): void
   request(method: 'GET' | 'POST', path: string, body?: unknown): Promise<unknown>
   events(listener: (event: Stream) => void): () => void
 }

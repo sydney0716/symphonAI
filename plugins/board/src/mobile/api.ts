@@ -21,6 +21,18 @@ export type MobileData = {
   request(request: MobileRequest): Promise<unknown>
   subscribe(listener: (event: MobileChange) => void): () => void
 }
+export type PushEvent = {
+  key: string; title: string; state: 'Question' | 'Problem' | 'Done'; question?: string
+  computer: Computer; session: string; reveal?: string
+}
+export type PushPresence = { active: boolean; view?: { computer: Computer; session: string } }
+export type MacPushSnapshot = { presence: PushPresence; events: PushEvent[] }
+export type HomePush = {
+  keySet(): Promise<boolean>
+  publishEvents(events: PushEvent[], devices: string[], mac?: MacPushSnapshot): Promise<void>
+  request(device: string, method: string, path: string, body?: Record<string, unknown>,
+    enrolled?: () => Promise<boolean>): Promise<{ status: number; body: unknown }>
+}
 export type MobileConfig = {
   computer: Computer
   port: number
@@ -30,6 +42,8 @@ export type MobileConfig = {
   mac?(): Relay | undefined
   enrolled?(): Promise<boolean>
   registryFile?: string
+  push?(): HomePush | undefined
+  pushEvents?(signal: AbortSignal): Promise<PushEvent[]>
 }
 
 type Relay = { port: number; secret: string }
@@ -132,6 +146,7 @@ export function startMobile(config: MobileConfig, data: MobileData) {
   let relaySequence: number | undefined
   let refreshing = false
   const currentRelay = () => [...registrations.values()].at(-1) ?? config.mac?.()
+  let macPresence: PushPresence = { active: false }
   let sequence = Date.now() * 1000
   const history: EventFrame[] = []
   const peers = new Map<Peer, string | undefined>()
@@ -313,6 +328,27 @@ export function startMobile(config: MobileConfig, data: MobileData) {
       }
       const name = await device(request)
       if (!name) return json(response, 401, { error: 'Unauthorized.' })
+      if (config.computer === 'mac' && url.pathname === '/v1/push/presence' && request.method === 'POST') {
+        const body = await readBody(request, 8192)
+        if (typeof body.active !== 'boolean') throw new MobileError(400, 'Invalid presence.')
+        const view = body.view as PushPresence['view']
+        if (view !== undefined && (!view || !['ubuntu', 'mac'].includes(view.computer) ||
+          typeof view.session !== 'string' || !validId.test(view.session))) throw new MobileError(400, 'Invalid presence.')
+        macPresence = { active: body.active, view: body.active ? view : undefined }
+        return json(response, 200, {})
+      }
+      if (config.computer === 'mac' && url.pathname === '/v1/push/snapshot' && request.method === 'GET' && config.pushEvents) {
+        const events = await config.pushEvents(abort.signal)
+        return json(response, 200, { presence: macPresence, events } satisfies MacPushSnapshot)
+      }
+      if (url.pathname.startsWith('/v1/push/') && config.computer === 'ubuntu') {
+        const push = config.push?.()
+        const fingerprint = String(request.headers['x-symphonai-device']).toLowerCase()
+        if (!push) return json(response, 404, { error: 'Route not found.' })
+        const result = await push.request(fingerprint, request.method ?? '', url.pathname.slice('/v1/push/'.length),
+          request.method === 'POST' ? await readBody(request, 8192) : undefined, async () => Boolean(await device(request)))
+        return json(response, result.status, result.body)
+      }
       if (request.method === 'GET' && url.pathname === '/v1/info') {
         if (config.computer === 'ubuntu') await checkMac()
         return json(response, 200, { apiVersion: 1, serverVersion: config.version, computers: computers() } satisfies Info)
@@ -388,7 +424,15 @@ export function startMobile(config: MobileConfig, data: MobileData) {
       else reject(new Error('Mobile listener failed.'))
     })
   })
-  return { ready, phoneAvailable: () => phonePeers.size > 0, close() {
+  return { ready, phoneAvailable: () => phonePeers.size > 0, async macPushSnapshot(signal: AbortSignal) {
+    const relay = currentRelay()
+    if (!relay) return undefined
+    return forward(new URL('http://localhost/v1/push/snapshot'), 'GET', undefined, signal).then(async result => {
+      if (!result.ok) return undefined
+      const snapshot = await result.json() as MacPushSnapshot
+      if (relay === currentRelay()) return snapshot
+    }).catch(() => undefined)
+  }, close() {
     unsubscribe()
     clearInterval(poll)
     for (const peer of peers.keys()) peer.terminate()

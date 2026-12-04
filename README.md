@@ -150,6 +150,8 @@ Choose **+** again when phone access is enabled, enter a phone name, and select 
 
 The phone can also reach **This Mac** through Ubuntu while the Mac app is connected. Managed previews use numeric subdomains such as `5173.home.duckdns.org`. If your dev server checks the request host, allow the exact preview hostname in its configuration.
 
+For Android push notifications, create a project in the [Firebase console](https://console.firebase.google.com/) and add an Android app with package name `app.symphonai.android`. Download `google-services.json` to `~/.symphonai-app/android-firebase/` before building the APK. In the same Firebase project, create a service-account key and add its JSON in **Settings → Phones → Push key**. Install the rebuilt APK, pair the phone, and allow notifications when prompted.
+
 ## Android app
 
 Run `pnpm run android:setup` on an Apple Silicon or Intel Mac, or on x86-64 Ubuntu. It installs Temurin 17 and the Android tools under `~/.symphonai-app/android-tools/`, including platform-tools, platform 37.0, build-tools 37.0.0, NDK 28.2.13676358, and CMake 3.22.1.

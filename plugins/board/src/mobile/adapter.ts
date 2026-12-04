@@ -10,7 +10,7 @@ import { decisionHandler, pendingFor } from '../decide.js'
 import type { PendingDecision } from '../work.js'
 import type { BoardService } from '../index.js'
 import type { handleDecisions } from './decisions.js'
-import { MobileError, type MobileData, type MobileChange, type MobileRequest } from './api.js'
+import { MobileError, type MobileData, type MobileChange, type MobileRequest, type PushEvent } from './api.js'
 
 type Registry = { archivedSessionIds: readonly SessionId[]; list(): { id: string; title: string; sessionIds: readonly SessionId[] }[] }
 import type { Agents, Conversation, PhoneDecision, Preview, Transcript, TranscriptItem, Workspace } from './protocol.js'
@@ -92,7 +92,9 @@ async function applyBoardAnswer(ctx: Context, item: PendingDecision, body: Recor
   } finally { request.destroy(); socket.destroy() }
 }
 
-export function mobileData(ctx: Context, previews: () => Promise<Preview[]>, decisions: ReturnType<typeof handleDecisions>): MobileData {
+export function mobileData(ctx: Context, previews: () => Promise<Preview[]>, decisions: ReturnType<typeof handleDecisions>,
+  computer: PushEvent['computer']):
+  MobileData & { pushEvents(signal: AbortSignal): Promise<PushEvent[]> } {
   const registry = ctx.get('workspaceRegistry') as Registry
   const board: BoardService = ctx.symphonaiBoard
   const streaming = new Map<SessionId, TranscriptItem>()
@@ -272,7 +274,27 @@ export function mobileData(ctx: Context, previews: () => Promise<Preview[]>, dec
     }
     throw new MobileError(404, 'Route not found.')
   }
-  return { request, subscribe(listener) {
+  async function pushEvents(signal: AbortSignal): Promise<PushEvent[]> {
+    const archived = new Set(registry.archivedSessionIds)
+    const rows = (await summaries(signal)).filter(row => !archived.has(row.sessionId))
+    const live = decisions.list()
+    return (await Promise.all(rows.map(async row => {
+      const session = row.sessionId
+      const title = row.projections?.values.title ?? 'Conversation'
+      const event = (key: string, state: PushEvent['state'], reveal?: string, question?: string): PushEvent =>
+        ({ key: `${computer}:${session}:${key}`, title, state, question, computer, session, reveal })
+      const events = pendingFor(session).map(item => event(item.key, 'Question', item.item, item.question))
+      events.push(...live.filter(item => item.session === session).map(item => event(item.id, 'Question', undefined, item.title)))
+      const snapshot = await board.store.read(session)
+      for (const phase of snapshot.phaseRuns ?? []) {
+        if (phase.state === 'needs_attention') events.push(event(`problem:${phase.id}`, 'Problem', phase.id))
+        if (phase.state === 'kept' && (phase.finished_at ?? 0) >= Date.now() - 86_400_000)
+          events.push(event(`done:${phase.id}`, 'Done', phase.id))
+      }
+      return events
+    }))).flat()
+  }
+  return { request, pushEvents, subscribe(listener) {
     listeners.add(listener)
     const dispose = [decisions.subscribe(() => { emit({ type: 'decision.changed' }) }),
       ctx.on('symphonai/board-changed', session => { emit({ type: 'decision.changed', session }); emit({ type: 'agents.changed', session }) }), ctx.on('agent/assistant-stream', ({ agent, frame }) => {

@@ -10,7 +10,7 @@ import type { ComputerAction, ComputerCatalog, ComputerRow, ComputerSnapshot, No
 import { installPreview, registerPreviewIpc } from './preview.js'
 import { Harness } from './harness.js'
 import { NotchHelper, islandSessions, parseNotchActivity } from './notch.js'
-import { NotchAlerts } from './notch-alerts.js'
+import { atSymphonAI, NotchAlerts } from './notch-alerts.js'
 import { memoryChannel } from './memory-channel.js'
 import { HomeOwnershipError } from './home-data.js'
 import { localComputer, readComputers, saveComputers, sshAliases, type Computers } from './computers.js'
@@ -110,6 +110,7 @@ type Machine = {
   startupUnavailable?: boolean
   pending?: ComputerAction
   sessionTitle?: string
+  viewedSession?: string
   expectedOpen?: string
 }
 
@@ -392,6 +393,7 @@ async function run() {
     if (command) {
       machine.pending = command
       machine.expectedOpen = command.type === 'open' ? command.sessionId : undefined
+      machine.viewedSession = undefined
       machine.sessionTitle = command.type === 'open' ? (machine.catalog?.ungrouped.find(row => row.id === command.sessionId) ??
         machine.catalog?.workspaces.flatMap(workspace => workspace.conversations).find(row => row.id === command.sessionId))?.title : undefined
     }
@@ -835,6 +837,7 @@ async function run() {
       if (source.computer.id !== selected && source !== switchTarget || typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,200}$/.test(id) ||
           typeof value !== 'string' || value.length > 4096 || source.expectedOpen && source.expectedOpen !== id) return
       source.expectedOpen = undefined
+      source.viewedSession = id
       notchAlerts.opened(source.computer.id, id)
       notch.opened(source.computer.id, id)
       source.sessionTitle = value || 'SymphonAI'
@@ -980,6 +983,39 @@ async function run() {
   const notchTimer = setInterval(() => {
     if (notchPreferences.enabled) for (const machine of machines.values()) void fetchCatalog(machine)
   }, 2200)
+  let screenLocked = powerMonitor.getSystemIdleState(120) === 'locked'
+  let asleep = false
+  let presenceSent: string | undefined
+  let reportingPresence = false
+  async function reportPresence() {
+    if (reportingPresence || quitting || localMachine.state !== 'connected') return
+    const generation = localMachine.generation
+    const active = atSymphonAI(symphonaiFocused(), powerMonitor.getSystemIdleTime(), screenLocked, asleep)
+    const source = machines.get(selected)
+    const computer = source === localMachine ? 'mac' : source === hub() ? 'ubuntu' : undefined
+    const session = source?.viewedSession
+    const view = active && window.isFocused() && !offlineTarget && !missingSession && source?.state === 'connected' && computer && session
+      ? { computer, session } : undefined
+    const body = JSON.stringify({ active, view })
+    const next = generation + ':' + body
+    if (next === presenceSent) return
+    reportingPresence = true
+    try {
+      const response = await fetch(`http://127.0.0.1:${mobile.port}/v1/push/presence`, {
+        method: 'POST', headers: { 'X-SymphonAI-Proxy': mobile.secret, 'Content-Type': 'application/json' },
+        body, redirect: 'error', signal: AbortSignal.timeout(2000),
+      })
+      if (response.ok) presenceSent = next
+      await response.body?.cancel()
+    } catch { /* The next tick can reach a restarting local listener. */ }
+    finally { reportingPresence = false }
+  }
+  const presenceTimer = setInterval(() => { void reportPresence() }, 1000)
+  app.on('browser-window-focus', () => { void reportPresence() })
+  app.on('browser-window-blur', () => { void reportPresence() })
+  powerMonitor.on('lock-screen', () => { screenLocked = true; void reportPresence() })
+  powerMonitor.on('unlock-screen', () => { screenLocked = false; void reportPresence() })
+  powerMonitor.on('suspend', () => { asleep = true; void reportPresence() })
   const sharedSettingsTimer = setInterval(() => { void syncSettings() }, 2000)
   window.on('focus', () => {
     for (const machine of machines.values()) {
@@ -991,6 +1027,8 @@ async function run() {
   window.on('blur', () => { clearTimeout(pollTimer) })
   void poll()
   powerMonitor.on('resume', () => {
+    asleep = false
+    void reportPresence()
     for (const machine of machines.values()) {
       if (!machine.remote || machine.state === 'offline') continue
       if (machine.state === 'connected') machine.remote.disconnect()
@@ -1006,6 +1044,7 @@ async function run() {
     quitting = true
     clearInterval(sharedSettingsTimer)
     clearInterval(notchTimer)
+    clearInterval(presenceTimer)
     const stopNotch = notch.stop()
     memory.close()
     clearTimeout(pollTimer)

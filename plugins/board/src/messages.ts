@@ -10,7 +10,8 @@ export const quoteRequest = (request: string) => `## Request\n> ${request.replac
 export function specMessage(entry: Entry, entries: readonly Entry[]) {
   const spec = effectiveSpec(entry, entries)
   const id = entry.spec_id ?? entry.id
-  const header = entry.follows && entry.follows !== 'new' ? `Follow-up to ${entry.follows} (${id})` : `Spec ${id}`
+  const name = spec.description
+  const followUp = entry.follows && entry.follows !== 'new' ? `Follow-up to ${entry.follows}` : undefined
   const rebase = entry.resolving
     ? 'The host started the rebase. Edit the conflicted files and report; the host stages and continues the rebase before integrating your report.'
     : undefined
@@ -22,10 +23,11 @@ export function specMessage(entry: Entry, entries: readonly Entry[]) {
     { title: 'Acceptance criteria', body: criteria },
     { title: 'Checks', body: [checks, notes && (checks ? notes : `No checks: ${notes}`)].filter(Boolean).join('\n\n') },
   ].filter(({ body }) => Boolean(body))
-  return { header, sections }
+  return { id, name, followUp, sections }
 }
 export function specMessageText(entry: Entry, entries: readonly Entry[]) {
-  const { header, sections } = specMessage(entry, entries)
+  const { id, name, followUp, sections } = specMessage(entry, entries)
+  const header = [`${id} ${name}`, followUp].filter(Boolean).join('\n')
   return [header, ...sections.map(({ title, body }) => `## ${title}\n${Array.isArray(body) ? numbered(body) : body}`)].join('\n\n')
 }
 export function leanReport(id: string, report: NonNullable<Entry['report']>): string {

@@ -1,4 +1,5 @@
 import { requireNativeModule } from 'expo'
+import { PermissionsAndroid } from 'react-native'
 import type { EventFrame } from '../../../plugins/board/src/mobile/protocol'
 import { RequestError, type Stream, type Transport } from './transport'
 
@@ -11,6 +12,9 @@ const native = requireNativeModule<Pick<Transport, 'settings' | 'rememberConvers
   startEvents(after: number | null): Promise<Result<boolean>>
   stopEvents(): void
   saveSequence(seq: number): void
+  shouldRequestPushPermission(): boolean
+  refreshPush(): void
+  clearPush(computer: string, session: string): void
   addListener(name: 'onMobileStream', listener: (event: NativeEvent) => void): { remove(): void }
 }>('SymphonAISecure')
 
@@ -30,6 +34,11 @@ export const transport: Transport = {
   pair: async link => unwrap(await native.pair(link)),
   scan: () => native.scan(),
   removePairing: async () => unwrap(await native.removePairing()),
+  async preparePush() {
+    if (native.shouldRequestPushPermission()) await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS)
+    native.refreshPush()
+  },
+  clearPush: (computer, session) => native.clearPush(computer, session),
   request: async (method, path, body) => JSON.parse(unwrap(await native.request(method, path, body === undefined ? null : JSON.stringify(body)))),
   events(listener: (event: Stream) => void) {
     let sequence: number | null = null

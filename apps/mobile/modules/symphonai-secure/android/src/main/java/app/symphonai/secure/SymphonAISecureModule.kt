@@ -122,6 +122,18 @@ class SymphonAISecureModule : Module() {
             mapOf("address" to prefs.getString("server", "").takeIf { prefs.contains("key") },
                 "lastConversation" to prefs.getString("last-conversation", null))
         }
+        Function("shouldRequestPushPermission") {
+            PushRegistration.enabled(context) && prefs.contains("key") &&
+                android.os.Build.VERSION.SDK_INT >= 33 && !PushNotifications.allowed(context) &&
+                !prefs.getBoolean("asked-push-permission", false) &&
+                prefs.edit().putBoolean("asked-push-permission", true).commit()
+        }
+        Function("refreshPush") {
+            if (prefs.contains("key")) PushRegistration.refresh(context.applicationContext)
+        }
+        Function("clearPush") { computer: String, session: String ->
+            PushNotifications.clear(context, computer, session)
+        }
         Function("rememberConversation") { route: String? -> prefs.edit().putString("last-conversation", route).apply() }
         Function("loadDraft") { route: String -> prefs.getString("draft:$route", "").orEmpty() }
         Function("saveDraft") { route: String, text: String -> prefs.edit().putString("draft:$route", text).apply() }

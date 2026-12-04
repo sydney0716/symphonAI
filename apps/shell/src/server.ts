@@ -11,11 +11,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createInterface } from 'node:readline'
 import { connect as connectTLS } from 'node:tls'
 import { defaultHomeName } from './home-data.js'
+import { createHomePush } from './home-push.js'
 import { HostRunner } from './host-runner.js'
 
 const resources = fileURLToPath(new URL('../', import.meta.url))
 const home = resolve(process.env.DSH_HOME || join(homedir(), defaultHomeName))
 const state = join(home, 'symphonai')
+export const homePush = createHomePush(state, publish)
 const runtime = join(resources, 'runtime')
 const bin = join(runtime, 'bin')
 const metadata = join(state, 'server.json')
@@ -215,8 +217,10 @@ extendedKeyUsage = clientAuth
 }
 
 async function forgetDevice(id: string) {
+  const certificate = await optional(join(trustedLeaves, id + '.pem'))
   await rm(join(trustedLeaves, id + '.pem'), { force: true })
   await rm(join(leaves, id + '.json'), { force: true })
+  if (certificate) await homePush.removeDevice(new X509Certificate(certificate).fingerprint256.replaceAll(':', '').toLowerCase())
 }
 
 function caddySite(authority: string, targetPort: number, phone: Phone, preview = false, pairing = false) {
@@ -646,7 +650,7 @@ async function phoneStatus() {
     }
   }
   const remembered = phone ?? (await optional(lastPhoneFile).then(value => value && phoneConfig(JSON.parse(value))))
-  return { ...remembered || {}, addressChoices: true, lan, enabled: !!phone, certificate, pairingId: pairing?.id, devices: await devices() }
+  return { ...remembered || {}, addressChoices: true, lan, enabled: !!phone, certificate, pairingId: pairing?.id, devices: await devices(), pushKeySet: await homePush.keySet() }
 }
 
 type Pairing = { id: string; name: string; phone: Phone; digest: Buffer; expires: number; wrong: number; timer: NodeJS.Timeout }
@@ -727,6 +731,7 @@ function finishPairing({ code, csr }: PairInput) {
 export function phoneRequest(method: string, value?: Record<string, unknown>) {
   return serializePhone(async () => {
     if (method === 'GET') return phoneStatus()
+    if (value?.action === 'push-key') return homePush.changeKey(value.key)
     const port = Number(await readFile(join(state, 'server-port'), 'utf8'))
     if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('Invalid Harness port.')
     const previous = await configured()

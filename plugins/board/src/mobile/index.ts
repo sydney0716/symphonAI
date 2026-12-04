@@ -3,7 +3,7 @@ import { access, readFile, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
-import { startMobile } from './api.js'
+import { startMobile, type HomePush } from './api.js'
 import { mobileData, type Preview } from './adapter.js'
 import { handleDecisions } from './decisions.js'
 
@@ -42,10 +42,27 @@ export function registerMobile(ctx: Context) {
         close = decisions.close
         const previews = async () => raw.computer === 'ubuntu'
           ? (scope.get('symphonaiMobilePreviews') as (() => Preview[]) | undefined)?.() ?? [] : []
-        const listener = startMobile({ computer: raw.computer, port: raw.port, version: raw.version, secret, enrolled, device,
+        const push = () => (scope.get('symphonaiHomePush') as (() => HomePush | undefined) | undefined)?.()
+        const data = mobileData(scope, previews, decisions, raw.computer)
+        const listener = startMobile({ computer: raw.computer, port: raw.port, version: raw.version, secret, enrolled, device, push,
+          pushEvents: data.pushEvents,
           registryFile: raw.computer === 'ubuntu' ? dshHomePath('symphonai', 'mac-session-registry.json') : undefined },
-          mobileData(scope, previews, decisions))
-        close = () => { listener.close(); decisions.close() }
+          data)
+        let checking = false
+        const timer = raw.computer === 'ubuntu' ? setInterval(() => {
+          if (checking) return
+          checking = true
+          void (async () => {
+            const sender = push()
+            if (!sender || !await sender.keySet() || lifetime.signal.aborted) return
+            const devices = await certificates()
+            if (!devices.length) return
+            const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(5000)])
+            const [events, mac] = await Promise.all([data.pushEvents(signal), listener.macPushSnapshot(signal)])
+            if (!lifetime.signal.aborted) await sender.publishEvents(events, devices.map(device => device.fingerprint), mac)
+          })().catch(() => scope.logger('symphonai-mobile').warn('Could not update phone push events.')).finally(() => { checking = false })
+        }, 3000).unref() : undefined
+        close = () => { clearInterval(timer); listener.close(); decisions.close() }
         await listener.ready
       }
       void start().catch(() => {

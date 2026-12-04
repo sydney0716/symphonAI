@@ -38,11 +38,11 @@ export function CardDetail({ card, cards, open, back, conversation, actions, pha
     const report = queue ? undefined : entry.report
     const results = report && 'criteria' in report ? new Map(report.criteria.map(item => [item.number, item.met])) : undefined
     const state = overviewFor(card.id) ?? 'Planned'
-    const { header, sections } = specMessage(entry, cards.flatMap(item => item.entry ? [item.entry] : []))
-    const label = `${header} (${state})`
+    const { id, name, followUp, sections } = specMessage(entry, cards.flatMap(item => item.entry ? [item.entry] : []))
+    const label = `${id} ${name} (${state})`
     return <article className="symphonai-work-entry" id={`symphonai-${card.id}`}>
       <button onClick={back}>← Back</button>
-      <h3 title={label} aria-label={label} style={{ color: workStateColor(state) }}>{header}</h3>
+      <h3 title={label} style={{ color: workStateColor(state) }}><strong>{id}</strong> {name}{followUp && <><br/>{followUp}</>}</h3>
       {sections.map(({ title, body }) => <Fragment key={title}>
         <h4>{title}</h4>
         {Array.isArray(body) ? <ol>{body.map((criterion, index) => {

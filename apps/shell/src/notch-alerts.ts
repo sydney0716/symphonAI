@@ -10,6 +10,10 @@ const oneLine = (value: string, max: number) => Array.from(value.replace(/[\p{Cc
 const rows = (catalog: ComputerCatalog) => [...catalog.workspaces.flatMap(workspace => workspace.conversations), ...catalog.ungrouped]
 const activePhaseRun = (state: string) => ['running', 'checking', 'paused', 'awaiting_decision', 'needs_attention'].includes(state)
 
+export function atSymphonAI(focused: boolean, idleSeconds: number, locked: boolean, asleep: boolean) {
+  return focused && idleSeconds < 120 && !locked && !asleep
+}
+
 export class NotchAlerts {
   private devices = new Map<string, Device>()
 

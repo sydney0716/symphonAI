@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { BackHandler, KeyboardAvoidingView, Linking, Modal, PanResponder, Platform, Pressable, ScrollView, StatusBar, useColorScheme, useWindowDimensions, View } from 'react-native'
+import { AppState, BackHandler, KeyboardAvoidingView, Linking, Modal, PanResponder, Platform, Pressable, ScrollView, StatusBar, useColorScheme, useWindowDimensions, View } from 'react-native'
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context'
 import { version } from '../package.json'
 import type { Agents, Computer, Preview } from '../../../plugins/board/src/mobile/protocol'
@@ -172,6 +172,15 @@ function PairedApp({ address, onAddress, background }: { address?: string; onAdd
   const deepLink = useRef<(link: string) => void>(() => {})
   deepLink.current = raw => {
     if (pairing) return
+    if (address && raw.startsWith('symphonai://notification?')) {
+      const url = new URL(raw)
+      const computer = url.searchParams.get('computer')
+      const id = url.searchParams.get('session') ?? ''
+      if ((computer === 'mac' || computer === 'ubuntu') && /^[a-zA-Z0-9_-]{1,200}$/u.test(id)) {
+        open({ computer, id, title: url.searchParams.get('title') || 'Conversation' })
+      }
+      return
+    }
     const host = transport.pairingAddress(raw)
     setPairError(host ? '' : 'Scan a SymphonAI pairing code from your Mac.')
     if (host) setConfirmation({ link: raw, host })
@@ -236,6 +245,43 @@ function PairedApp({ address, onAddress, background }: { address?: string; onAdd
     onPanResponderRelease: (_, gesture) => { if (gesture.dx > 38) setDrawer(true) },
   }), [])
   const route = model.route
+  const visibleConversation = useRef<{ computer: Computer; session: string } | undefined>(undefined)
+  visibleConversation.current = route && screen.kind === 'chat' && !drawer && !route.workspace
+    ? { computer: route.computer, session: route.id } : undefined
+  const reportPresence = useRef<() => void>(() => {})
+  useEffect(() => {
+    if (!address || Platform.OS !== 'android') return
+    let pending = Promise.resolve<unknown>(undefined)
+    let latest = 0
+    const report = (active: boolean) => {
+      const view = active ? visibleConversation.current : undefined
+      const revision = ++latest
+      pending = pending.then(() => {
+        if (latest === revision) return transport.request('POST', '/v1/push/presence', { active, view })
+      }).catch(() => {})
+    }
+    reportPresence.current = () => report(AppState.currentState === 'active')
+    const subscription = AppState.addEventListener('change', state => report(state === 'active'))
+    const heartbeat = setInterval(() => { if (AppState.currentState === 'active') report(true) }, 25_000)
+    return () => {
+      latest++
+      reportPresence.current = () => {}
+      subscription.remove()
+      clearInterval(heartbeat)
+    }
+  }, [address])
+  const visible = visibleConversation.current
+  useEffect(() => { reportPresence.current() }, [address, visible?.computer, visible?.session])
+  useEffect(() => {
+    if (!address || !transport.preparePush) return
+    const prepare = () => { void transport.preparePush?.().catch(() => {}) }
+    if (AppState.currentState === 'active') prepare()
+    const foreground = AppState.addEventListener('change', state => { if (state === 'active') prepare() })
+    return () => foreground.remove()
+  }, [address])
+  useEffect(() => {
+    if (route && screen.kind === 'chat' && !drawer) transport.clearPush?.(route.computer, route.id)
+  }, [route, screen.kind, drawer])
   const selected = route && model.trees[route.computer]?.flatMap(tree => tree.conversations).find(row => row.id === route.id)
   const running = model.transcript?.running ?? selected?.running ?? false
   const waiting = waitingRoutes(model).length

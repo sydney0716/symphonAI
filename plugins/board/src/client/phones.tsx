@@ -15,10 +15,11 @@ type PhoneStatus = {
   lan?: string
   certificate?: string
   pairingId?: string
+  pushKeySet?: boolean
   devices: { id: string; name: string; expires: string; addedAt?: string }[]
 }
 type PhoneBridge = { phone?(action: 'pairing-qr' | 'check' | 'reconnect', data?: string): Promise<unknown> }
-type Dialog = 'setup-first' | 'change' | 'confirm-address' | 'pair' | 'disable'
+type Dialog = 'setup-first' | 'change' | 'confirm-address' | 'pair' | 'disable' | 'push-key'
 type Pairing = { id: string; expires: number; openedAt: number; png: string }
 type PublicCheck = { reachable: boolean; problem?: string; publicTLSFailed?: boolean }
 const addressOptions = [{ id: 'duckdns', label: 'DuckDNS' }, { id: 'cloudflare', label: 'Cloudflare' }]
@@ -61,6 +62,7 @@ export function Phones() {
   const [seconds, setSeconds] = useState(0)
   const attempt = useRef<{ id?: string }>()
   const token = useRef<HTMLInputElement>(null)
+  const pushKey = useRef<HTMLInputElement>(null)
   const address = status?.enabled && status.domain && status.externalPort ? `https://${status.domain}:${status.externalPort}/` : undefined
   const editing = dialog === 'setup-first' || dialog === 'change' || dialog === 'confirm-address'
   const relay = editing && route === 'relay'
@@ -233,6 +235,35 @@ export function Phones() {
         </SettingsActions>}</td>
       </tr>)}</tbody>
     </table></div>
+    {status.pushKeySet !== undefined && <div className="symphonai-settings-table-frame"><table className="symphonai-settings-table">
+      <tbody><tr><th scope="row">Push key</th><td>{status.pushKeySet ? 'Set' : 'Not set'}</td>
+        <td className="symphonai-settings-action-cell"><SettingsActions label="Push key actions">
+          <SettingsMenuItem disabled={saving || hub.unavailable || readOnly} onClick={() => { setMessage(''); setDialog('push-key') }}>
+            {status.pushKeySet ? 'Replace' : 'Add'}
+          </SettingsMenuItem>
+          {status.pushKeySet && <SettingsMenuItem disabled={saving || hub.unavailable || readOnly} onClick={() => void run(async () => {
+            await phoneFetch({ action: 'push-key', key: null })
+            setStatus(await phoneFetch<PhoneStatus>())
+          })}>Remove</SettingsMenuItem>}
+        </SettingsActions></td>
+      </tr></tbody>
+    </table></div>}
+    {dialog === 'push-key' && <Modal open title="Push key" onClose={close} closeLabel="Cancel" className="symphonai-settings-modal">
+      <form className="symphonai-settings-form" onSubmit={event => {
+        event.preventDefault()
+        void run(async () => {
+          await phoneFetch({ action: 'push-key', key: pushKey.current?.value ?? '' })
+          setStatus(await phoneFetch<PhoneStatus>())
+          setDialog(undefined)
+        })
+      }}>
+        <label>Firebase service-account JSON<Input data-modal-autofocus="" ref={pushKey} type="password" required autoComplete="off"/></label>
+        <div className="symphonai-settings-form-actions"><SettingsWarning message={message}/>
+          <Button size="sm" onClick={close} disabled={saving}>Cancel</Button>
+          <Button size="sm" variant="primary" type="submit" disabled={saving || hub.unavailable}>Save</Button>
+        </div>
+      </form>
+    </Modal>}
     {editing && <Modal open title="Phone access" onClose={close} closeLabel="Cancel" className="symphonai-settings-modal">
       <form className="symphonai-settings-form" onSubmit={event => {
         event.preventDefault()

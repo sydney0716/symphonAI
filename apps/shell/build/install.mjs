@@ -144,7 +144,7 @@ async function downloadNode(platform, arch, expected, work, node, license) {
   await cp(join(work, name, 'LICENSE'), license)
 }
 
-const serverFiles = ['server', 'host-runner', 'home-data', 'model-settings', 'launch-environment',
+const serverFiles = ['server', 'home-push', 'host-runner', 'home-data', 'model-settings', 'launch-environment',
   'preview-route', 'preview-launches', 'preview-launch-runner', 'preview-static'].map(file => 'lib/' + file + '.js')
 
 async function fileDigest(file) {

@@ -97,6 +97,7 @@ export function apply(ctx: Context, config?: { launchEnvironment?: NodeJS.Proces
   const ubuntu = process.env.SYMPHONAI_UBUNTU_SERVER === '1'
   const started = new Map<string, { project: string; name: string; target: URL }>()
   const previewId = (...parts: string[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 24)
+  if (ubuntu) ctx.provide('symphonaiHomePush', () => phoneManager?.homePush)
   if (ubuntu) ctx.provide('symphonaiMobilePreviews', () => {
     const phone = phoneManager?.publicPreviewInfo()
     const address = (port: number, target: Pick<URL, 'pathname' | 'search' | 'hash'>) => {
