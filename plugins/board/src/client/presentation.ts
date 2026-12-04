@@ -1,5 +1,6 @@
 import type { Entry, WorkAgent } from '../work.js'
 import type { Card } from './lanes.js'
+import type { RoadmapWork } from '../read-work.js'
 
 export function cardWarning({ entry, queue, loop }: Card): string {
   return [entry?.error, queue?.state === 'blocked' ? queue.reason : undefined, loop?.reason, ...loop?.warnings ?? []]
@@ -17,4 +18,14 @@ export function entryStatus(entry: Entry | undefined, running: boolean): 'stoppe
 export function workStateColor(state: string) {
   if (state === 'Problem') return 'var(--dsw-alias-state-error-primary)'
   if (state === 'Question') return 'var(--dsw-alias-state-warn-label)'
+  if (state === 'Planned') return 'var(--dsw-alias-label-secondary)'
+  if (state === 'Done') return 'var(--dsw-alias-state-success-primary)'
 }
+
+export const roadmapWorkState: Record<RoadmapWork['state'], 'Planned' | 'Running' | 'Done'> = {
+  idle: 'Planned', running: 'Running', waiting: 'Running', failed: 'Running', completed: 'Done',
+}
+
+export const agentStateLabel = {
+  idle: 'Idle', running: 'Running', waiting: 'Question', completed: 'Done', failed: 'Problem',
+} as const

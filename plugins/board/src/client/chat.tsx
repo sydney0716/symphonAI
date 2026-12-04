@@ -1,11 +1,11 @@
-import { workStateColor } from './presentation.js'
+import { agentStateLabel, workStateColor } from './presentation.js'
 import { useLayoutEffect } from 'react'
 import { hideChatActivity } from './styles.js'
 import type { ComponentType } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-chat/client'
 import type { ScopeStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
-import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconStopFillRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import { TeamIcon, useTeam } from './team.js'
 import { entryTitle } from './lanes.js'
 import { useActivity, resetActivity, readActivity, hiddenTurns, toolName } from './activity.js'
@@ -19,14 +19,16 @@ export function useRole(props: ScopeStandardProps<'session'>) {
   const preset = (current?.projectionValues as { agentPreset?: string } | undefined)?.agentPreset
   const parent = current?.origin === 'subagent' ? current.parentId : undefined
   const parentPreset = parent === undefined ? undefined : (byId[parent]?.projectionValues as { agentPreset?: string } | undefined)?.agentPreset
-  return { leader: preset === 'leader', implementer: (preset === 'implementer' || preset === 'explorer' || preset === 'reviewer') && parentPreset === 'leader', parent }
+  return { leader: preset === 'leader', implementer: (preset === 'implementer' || preset === 'explorer' || preset === 'reviewer') && parentPreset === 'leader',
+    parent, onTeam: parentPreset === 'leader' }
 
 }
 
 function StatusStrip(props: ScopeStandardProps<'session'> & Actions) {
   const role = useRole(props)
-  const { snapshot } = useWork(props.sessionId, role.leader)
-  const { members, decision, childRunning: anyRunning } = useTeam(props, props.sessionId, snapshot)
+  const root = role.onTeam ? role.parent! : props.sessionId
+  const { snapshot } = useWork(root, role.leader || role.onTeam)
+  const { members, decision, childRunning: anyRunning } = useTeam(props, root, snapshot)
   const chat = props.useChat(value => value)
   const [show, toggle] = useActivity(props.sessionId)
   useLayoutEffect(() => {
@@ -38,30 +40,27 @@ function StatusStrip(props: ScopeStandardProps<'session'> & Actions) {
     })
     return hideChatActivity(props.sessionId, hidden, calls, chat.timeline.turnOrder.at(-1))
   }, [role.leader, props.sessionId, chat, anyRunning, show])
-  if (!role.leader) return null
+  if (!role.leader && !role.onTeam) return null
   return <div className="symphonai-status-strip" aria-label="Agents">
     {members.map(member => {
-      const leader = member.id === props.sessionId
-      const state = member.state === 'waiting' ? 'Question' : member.state === 'completed' ? 'Finished'
-        : member.state === 'failed' ? 'Problem' : member.state === 'running' ? 'Running' : 'Idle'
+      const leader = member.id === root
+      const state = agentStateLabel[member.state]
       const work = member.entry ? entryTitle(member.entry) : leader ? decision?.question : undefined
       const details = [...new Set([member.name, work, state, state !== member.label && member.label, member.queued && `${member.queued} queued`].filter(Boolean))]
       const label = details.join('\n')
-      const open = () => {
-        if (!leader) props.openAgent({ parentSessionId: props.sessionId, childSessionId: member.id, mode: 'continuable' })
-        else props.openAgents()
-      }
       return <Tooltip key={member.id} label={label} side="top" portal>
-        <button type="button" data-state={leader ? member.state : undefined} aria-label={`${member.name}: ${details.slice(1).join(", ")}`}
-          style={{ color: workStateColor(state) }} onClick={open}>
+        <button type="button" aria-label={`${member.name}: ${details.slice(1).join(', ')}`}
+          style={{ color: workStateColor(state) }} onClick={() => props.openAgent(root, member.id)}>
           <span>{member.name}</span>
           {work && <span className="symphonai-chat-agent-work">{work}</span>}
-          <span>{state}</span><TeamIcon state={member.state}/>
+          <TeamIcon state={member.state}/>
         </button>
       </Tooltip>
     })}
-    {snapshot?.stop?.active ? <button type="button" onClick={props.openAgents}>Stopped</button> : null}
-    <button type="button" className="symphonai-show-activity" aria-pressed={show} onClick={toggle}>{show ? 'Hide activity' : 'Show activity'}</button>
+    {role.leader && snapshot?.stop?.active && <Tooltip label="Work stopped" side="top" portal>
+      <button type="button" aria-label="Work stopped, open Agents" onClick={props.openAgents}><IconStopFillRegular size={16}/></button>
+    </Tooltip>}
+    {role.leader && <button type="button" className="symphonai-show-activity" aria-pressed={show} onClick={toggle}>{show ? 'Hide activity' : 'Show activity'}</button>}
   </div>
 }
 

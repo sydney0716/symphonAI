@@ -20,7 +20,6 @@ import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ScopeStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import type { SubagentAddress } from '@deepseek-ai/dsh-subagent/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
@@ -40,7 +39,8 @@ type SessionProps = ScopeStandardProps<'session'>
 export interface Actions {
   openAgents(): void
   openWork(id: string): void
-  openAgent(address: SubagentAddress): void
+  openAgent(root: SessionId, id: SessionId): void
+  restoreAgentSidebar(id: SessionId): void
   retainLeader(id: SessionId): () => void
 }
 
@@ -56,6 +56,7 @@ function useAgents({ sessionId, useSession, useSessions }: SessionProps) {
 function AgentsAction(props: SessionProps & Actions) {
   const { root } = useAgents(props)
   useEffect(() => props.retainLeader(root), [root, props.retainLeader])
+  useEffect(() => props.restoreAgentSidebar(props.sessionId), [props.sessionId, props.restoreAgentSidebar])
   return null
 }
 
@@ -67,7 +68,7 @@ function AgentsPanel(props: ScopeStandardProps<'session'> & Actions) {
   const { members, decision } = useTeam(props, root, snapshot)
   return <section className="symphonai-agents-panel" aria-label="Agents">
     <h2>Agents<InlineWarning message={snapshot?.error ?? (unavailable ? 'Work history is unavailable.' : undefined)}/></h2>
-    <Team key={root} members={members} decision={decision} root={root} stopped={snapshot?.stop?.active}
+    <Team key={root} members={members} decision={decision} root={root}
       openAgent={props.openAgent} openWork={props.openWork}/>
     <MemoryPanel key={root} session={root}/>
     {usage && <UsageHeader total={usage.total}/>}
@@ -85,6 +86,8 @@ export function apply(ctx: Context): void {
   registerComputerTree(ctx)
   registerPreviewChips(ctx)
   registerPreview(ctx)
+  const sidebar = ctx.sidebarRight
+  let agentSidebar: { id: SessionId; kind: string; contentId: string } | undefined
   const actions: Actions = {
     openAgents: () => ctx.sidebarRight.openTab(KIND),
     openWork: id => {
@@ -92,7 +95,22 @@ export function apply(ctx: Context): void {
       ctx.sidebarRight.openTab(roadmapId)
       window.dispatchEvent(new HashChangeEvent('hashchange'))
     },
-    openAgent: address => ctx.uiWorkspace.openSession(address),
+    openAgent: (root, id) => {
+      if (sidebar.mounted.getSnapshot() === id) return
+      const tab = sidebar.isExpanded() ? sidebar.active() : undefined
+      agentSidebar = tab && { id, kind: tab.kind, contentId: tab.contentId }
+      ctx.uiWorkspace.openSession(id === root ? root : { parentSessionId: root, childSessionId: id, mode: 'continuable' })
+    },
+    restoreAgentSidebar: id => {
+      if (sidebar.mounted.getSnapshot() !== id) return
+      const tab = agentSidebar
+      agentSidebar = undefined
+      if (tab?.id !== id) return
+      const active = sidebar.active()
+      if (sidebar.isExpanded() && active?.kind === tab.kind && active.contentId === tab.contentId) return
+      if (tab.contentId.startsWith('dsh-resource://')) sidebar.openResource(tab.contentId, { kind: tab.kind })
+      else sidebar.openTab(tab.kind)
+    },
     retainLeader: id => {
       const reference = (ctx.sessions as unknown as ISessions).retain(id, { source: 'symphonaiAgents' })
       return () => reference.release()
@@ -121,7 +139,7 @@ export function apply(ctx: Context): void {
     const usage = useUsage(root, snapshot)
     const { running } = useTeam(props, root, snapshot)
     return <RoadmapTab key={root} sessionId={root} open={props.open} snapshot={snapshot} running={running} usage={usage}
-      conversation={id => id !== root && actions.openAgent({ parentSessionId: root, childSessionId: id as SessionId, mode: 'continuable' })}/>
+      conversation={id => id !== root && ctx.uiWorkspace.openSession({ parentSessionId: root, childSessionId: id as SessionId, mode: 'continuable' })}/>
   }))
   ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
     name: 'conversation.session.header.actions', id: 'subagent-catalog', priority: -10, order: 10,

@@ -7,39 +7,34 @@ const number = new Intl.NumberFormat('en-US')
 const compact = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 })
 const dollars = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' })
 const tokens = (total: UsageTotal) => tokenFields.reduce((sum, field) => sum + total[field], 0)
-const priceDate = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })
 const unknown = (total: UsageTotal) => total.unknownSteps ? ` (${total.unknownSteps} unknown)` : ''
+const cost = (total: UsageTotal) => total.estimated === null ? 'Price unknown' : dollars.format(total.estimated)
+const costLine = (total: UsageTotal) => `Cost: ${number.format(tokens(total))} tks, ${cost(total)}`
 
 export const costLabel = (total: UsageTotal) => total.estimated === null
   ? `≈ ${compact.format(tokens(total))} tokens${unknown(total)}`
   : `≈ ${dollars.format(total.estimated)} estimated`
 
 export function UsageHeader({ total }: { total: UsageTotal }) {
-  return <p className="symphonai-usage-total" title={total.estimated === null && total.unknownSteps === 0
-    ? 'Model price overrides are configured in cordis.patch.yml.' : undefined}>
-    <span>Conversation total</span>
-    <span>{number.format(tokens(total))} tokens{unknown(total)}</span>
-    <span>{total.estimated === null ? 'Estimated cost unavailable' : costLabel(total)}</span>
-  </p>
+  return <p className="symphonai-usage-total">{costLine(total)}</p>
 }
 
 export function LoopCost({ loop }: { loop: LoopUsage }) {
   const cells = (total: UsageTotal) => <>
     {tokenFields.map(field => <td key={field}>{number.format(total[field])}</td>)}
-    <td>{number.format(total.steps)}{unknown(total)}</td>
-    <td>{total.estimated === null ? 'Price unknown' : `${dollars.format(total.estimated)} estimated`}</td>
-    <td>{total.estimated === null ? '—' : total.priceSources.map(source => source.kind === 'built-in'
-      ? `Built-in, as of ${priceDate.format(new Date(source.as_of))}` : source.kind === 'override' ? 'Override' : 'Catalog').join(', ') || '—'}</td>
+    <td>{cost(total)}</td>
   </>
-  return <section aria-label="Cost">
-    <h4>Cost</h4>
-    <table><thead><tr>{['Role', 'Model', 'Input', 'Output', 'Cache read', 'Cache write', 'Steps', 'Estimated USD', 'Price source'].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
+  return <details className="symphonai-loop-cost">
+    <summary>{costLine(loop)}</summary>
+    <div className="symphonai-cost-scroll" role="region" aria-label="Cost by role and model" tabIndex={0}>
+      <table><thead><tr>{['Role', 'Model', 'Input', 'Output', 'Cache read', 'Cache write', 'Cost'].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
         <tbody>{loop.byRoleModel.map(row => <tr key={JSON.stringify([row.role, row.provider, row.model])}>
-          <th scope="row">{row.role[0]?.toUpperCase()}{row.role.slice(1)}</th><td>{row.provider} / {row.model}</td>{cells(row)}
+          <th scope="row">{row.role[0]?.toUpperCase()}{row.role.slice(1)}</th><td>{row.model}</td>{cells(row)}
         </tr>)}</tbody>
         <tfoot><tr><th scope="row" colSpan={2}>Total</th>{cells(loop)}</tr></tfoot>
-    </table>
-  </section>
+      </table>
+    </div>
+  </details>
 }
 
 export function useUsage(session: string, snapshot?: WorkResponse): UsageResponse | undefined {

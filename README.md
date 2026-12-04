@@ -28,17 +28,17 @@ pnpm run pack:bundle
 
 ### Agents
 
-Open **Agents** from the conversation header. The Team list shows each agent’s state. In **Roadmap**, **Question** marks work that needs an answer or approval, and **Problem** marks work that needs attention. Open a work row to see its spec, saved report, check output, and available Git changes. The **Team** list opens agent conversations. Use **Settings → SymphonAI** to set each role's model and limit. A follow-up to an existing spec goes to its original agent.
+Open **Agents** from the conversation header. The Team list shows each agent’s state and opens agent conversations. Open a work row to see its spec, saved report, check output, and available Git changes. Use **Settings → SymphonAI** to set each role's model and limit. A follow-up to an existing spec goes to its original agent.
 
 ### Plans and loops
 
-Type `/plan` and describe the outcome. Review the proposed plan from chat or the Agents panel, then approve it, ask for a revision, or cancel. In a Git project with a commit, approval starts a loop on a new branch from the committed state and runs each spec in a worktree. In a project without a commit, the Leader sends the approved drafts in that project folder.
+Type `/plan` and describe the outcome. Review the proposed plan in chat, then approve it, ask for a revision, or cancel. In a Git project with a commit, approval starts a loop on a new branch from the committed state and runs each spec in a worktree. In a project without a commit, the Leader sends the approved drafts in that project folder.
 
-After the loop runs its final checks, a passing loop finishes on its branch. Ask the Leader to merge it, or use the **Merge** or **Leave on branch** actions on its card. Failed checks, conflicts, and cancellations can require a decision in chat or on the panel. Stopping the Leader also stops its agents and holds queued work. Ask the Leader to resume when ready.
+After the loop runs its final checks, a passing loop finishes on its branch. Ask the Leader to merge it, or open the loop detail and choose **Merge** or **Leave on branch**. Failed checks, conflicts, and cancellations can require a decision in chat. Stopping the Leader also stops its agents and holds queued work. Ask the Leader to resume when ready.
 
 ### Roadmap
 
-Open **Roadmap** to see a project's agreed phases, progress, and verification steps. Ask the Leader to start a phase. It proposes work for approval and waits for you before starting the next phase.
+Open **Roadmap** to see each phase’s description and specs. Muted text marks planned work, normal text marks running work, and green marks finished work. Open a phase heading to see its loop, specs and cost. Ask the Leader to start a phase. It proposes work for approval and waits for you before starting the next phase.
 
 ### Memory
 
@@ -46,7 +46,7 @@ Ask the Leader to remember or forget a preference or project fact. Open **Agents
 
 ### Usage and prices
 
-The Agents panel shows recorded token usage and estimated cost for work and loops. Open **Statistics** for per-turn usage and timing. Use **Settings → Providers** to manage inference and billing keys, see available provider balances and spending, and open the **Prices** catalog.
+The Agents panel shows the conversation’s token and estimated cost totals on one line. Expand a loop’s cost to see usage by role and model. Open **Statistics** for per-turn usage and timing. Use **Settings → Providers** to manage inference and billing keys, see available provider balances and spending, and open the **Prices** catalog.
 
 To override a rate, edit the `symphonai-board` row in the active profile's `cordis.patch.yml`. **Open configuration file** on the Mac opens its local profile. When Ubuntu is Home, set shared overrides in the profile on Ubuntu. Rates are in USD per million tokens. You can supply any of `inputTokens`, `outputTokens`, `cacheReadTokens`, and `cacheWriteTokens`.
 

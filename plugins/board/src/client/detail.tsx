@@ -40,17 +40,37 @@ function Report({ report }: { report: NonNullable<Entry['report']> }) {
   </section>
 }
 
-export function CardDetail({ card, cards, session, open, back, conversation, actions, loopUsage }: {
+export function CardDetail({ card, cards, session, open, back, conversation, actions, loopUsage, overviewFor }: {
   card: Card; loopUsage?: LoopUsage; cards: Card[]; session: string; open(id: string): void; back(): void; conversation?(id: string): void; actions?: ReactNode
+  overviewFor(id: string): Card['overview']
 }) {
   const { entry, loop, queue } = card
-  const link = (id: string, title: ReactNode = id, className?: string) => cards.some(card => card.id === id)
-    ? <a className={className} href={`#symphonai-${id}`} onClick={event => { event.preventDefault(); open(id) }}>{title}</a>
+  const link = (id: string, title: ReactNode = id) => cards.some(card => card.id === id)
+    ? <a href={`#symphonai-${id}`} onClick={event => { event.preventDefault(); open(id) }}>{title}</a>
     : <span>{title}</span>
   const plan = entry?.plan
-  const loopSpecs = cards.filter(item => !item.queue && item.entry?.spec && item.entry.loop_id === loop?.id)
-  const loopFindings = loop ? cards.flatMap(item => item.entry?.loop_id === loop.id ? item.entry.findings ?? [] : []) : []
-  loopSpecs.sort((a,b) => Number(a.entry?.draft_id?.split('.')[1] ?? Infinity) - Number(b.entry?.draft_id?.split('.')[1] ?? Infinity))
+  if (loop) {
+    const title = `${card.id} ${card.title}`
+    const label = `${title} (${card.state})`
+    const specs = cards.filter(item => item.entry?.spec && item.entry.loop_id === loop.id)
+    specs.sort((a,b) => Number(a.entry?.draft_id?.split('.')[1] ?? Infinity) - Number(b.entry?.draft_id?.split('.')[1] ?? Infinity))
+    return <article className="symphonai-work-entry" id={`symphonai-${card.id}`}>
+      <button onClick={back}>← Back</button>
+      <h3 title={label} aria-label={label} style={{ color: workStateColor(card.state) }}>{title}</h3>
+      {!!specs.length && <><h4>Specs</h4><ul>{specs.map(item => {
+        const state = overviewFor(item.id) ?? 'Planned'
+        const label = `${item.id} ${item.title} (${state})`
+        return <li key={item.id}><a href={`#symphonai-${item.id}`} title={label} aria-label={label}
+          style={{ color: workStateColor(state) }} onClick={event => { event.preventDefault(); open(item.id) }}>
+          <strong>{item.id}</strong> {item.title}
+        </a></li>
+      })}</ul></>}
+      {!loop.merged && (loop.state === 'kept' && !loop.left ? actions : <div className="symphonai-decisions">
+        <button type="button" disabled>Merge</button><button type="button" disabled>Leave on branch</button>
+      </div>)}
+      {loopUsage && <LoopCost loop={loopUsage}/>}
+    </article>
+  }
   return <article className="symphonai-work-entry" id={`symphonai-${card.id}`}>
     <button onClick={back}>← Back</button>
     <h3 className="symphonai-split-line"><span><strong>{card.id}</strong> {card.title}<InlineWarning message={cardWarning(card)}/></span>
@@ -92,18 +112,6 @@ export function CardDetail({ card, cards, session, open, back, conversation, act
         {draft.sent_as && <p>{link(draft.sent_as, 'Open ' + draft.sent_as)}</p>}
         <details><summary>{draft.description}</summary><SpecFields spec={draft}/><p>{draft.context}</p><p>{draft.contract}</p>{draft.cwd && <p>{draft.cwd}</p>}</details>
       </section>)}
-    </>}
-    {loopUsage && <LoopCost loop={loopUsage}/>}
-    {loop && <>
-      <p>Base commit {loop.base}</p>
-      {!!loopSpecs.length && <><h4>Specs</h4><ul>{loopSpecs.map(item => <li key={item.id} className="symphonai-work-columns">
-        {link(item.id, <><strong>{item.id}</strong><span>{item.title}<InlineWarning message={item.entry?.error}/></span></>, 'symphonai-loop-spec-link')}
-        <span title={item.status} style={{ color: workStateColor(item.state) }}>{item.state}</span>
-      </li>)}</ul></>}
-      {loop.final_checks && <CheckRows checks={loop.final_checks}/>}
-      {!!loopFindings.length && <><h4>Findings</h4><FindingRows findings={loopFindings} spec={link}/></>}
-      {loop.merged && <p>Merged into {loop.merged.into} at {loop.merged.commit}.{loop.merged.branch_deleted && ' Branch removed.'}</p>}
-      <Changes key={loop.id} session={session} item={loop.id}/>
     </>}
     {entry && !entry.spec && !entry.question && !entry.review && !entry.plan && <WorkEntry entry={entry} waiting={card.lane === 'Running'}/>}
   </article>

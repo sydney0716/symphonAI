@@ -1,15 +1,13 @@
 import { useEffect, useState } from 'react'
-import {
-  IconCheckCircleFillRegular, IconLoadingOutlineRegular, Tooltip,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconLoadingOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ScopeStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { Entry, PendingDecision, WorkResponse } from '../work.js'
 import { entryId, entryTitle } from './lanes.js'
-import { agentName, entryStatus, workStateColor } from './presentation.js'
+import { agentName, agentStateLabel, entryStatus, workStateColor } from './presentation.js'
 import type { Actions } from './index.js'
 
-type State = 'idle' | 'running' | 'waiting' | 'completed' | 'failed'
+type State = keyof typeof agentStateLabel
 type Member = {
   id: SessionId
   name: string
@@ -24,7 +22,7 @@ function resultLabel(entry: Entry, status: 'completed' | 'failed') {
   const checks = entry.check_results ?? (entry.report && 'checks' in entry.report ? entry.report.checks : undefined)
   const failed = checks?.filter(check => !check.passed).length
   if (failed) return `${failed} of ${checks!.length} checks failed`
-  return status === 'failed' ? 'Problem' : 'Finished'
+  return agentStateLabel[status]
 }
 
 export function useTeam(props: ScopeStandardProps<'session'>, root: SessionId, snapshot?: WorkResponse) {
@@ -40,6 +38,7 @@ export function useTeam(props: ScopeStandardProps<'session'>, root: SessionId, s
     const entry = agent?.entries.at(-1)
     const status = statuses.get(id)
     const name = agent ? agentName(agent, index) : child?.label.split(/\s+\u00b7\s+/u)[0] ?? `Agent ${index + 1}`
+    if (status?.pendingInteraction) return { id, name, entry, state: 'waiting', label: 'Question' }
     if (status?.running) {
       const values = projections[id]?.values as { subagentTiming?: { active?: { since: number } } } | undefined
       return { id, name, entry, state: 'running', label: 'Running', since: values?.subagentTiming?.active?.since ?? entry?.created_at }
@@ -48,7 +47,7 @@ export function useTeam(props: ScopeStandardProps<'session'>, root: SessionId, s
     if (entry && (result === 'completed' || result === 'failed')) return { id, name, entry, state: result, label: resultLabel(entry, result) }
     return { id, name, entry, state: 'idle', label: 'Idle' }
   })
-  const running = new Set(agents.filter(agent => agent.state === 'running').map(agent => String(agent.id)))
+  const running = new Set(agents.filter(agent => statuses.get(agent.id)?.running).map(agent => String(agent.id)))
   const leaderRunning = statuses.get(root)?.running
   if (leaderRunning) running.add(root)
   const decision = snapshot?.pending?.[0]
@@ -63,23 +62,22 @@ export function useTeam(props: ScopeStandardProps<'session'>, root: SessionId, s
   return { members: [leader, ...agents], running, decision, childRunning: catalog.some(agent => statuses.get(agent.id)?.running === true) }
 }
 
-export function TeamIcon({ state, showFinished = false }: { state: State; showFinished?: boolean }) {
-  const Icon = state === 'running' ? IconLoadingOutlineRegular
-    : showFinished && state === 'completed' ? IconCheckCircleFillRegular : undefined
-  if (!Icon) return null
-  return <span className={state === 'running' ? 'symphonai-team-icon symphonai-status-spinner' : 'symphonai-team-icon'} data-state={state} aria-hidden="true">
-    <Icon size={16}/>
+export function TeamIcon({ state }: { state: State }) {
+  if (state !== 'running') return null
+  return <span className="symphonai-team-icon symphonai-status-spinner" aria-hidden="true">
+    <IconLoadingOutlineRegular size={16}/>
   </span>
 }
 
 export function Team({ members, decision, root, openAgent, openWork }: {
-  members: Member[]; decision?: PendingDecision; root: SessionId; stopped?: boolean
+  members: Member[]; decision?: PendingDecision; root: SessionId
   openAgent: Actions['openAgent']; openWork(id: string): void
 }) {
   const [now, setNow] = useState(Date.now)
   const ticking = members.some(member => member.state === 'running' && member.since !== undefined)
   useEffect(() => {
     if (!ticking) return
+    setNow(Date.now())
     const timer = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(timer)
   }, [ticking])
@@ -88,23 +86,22 @@ export function Team({ members, decision, root, openAgent, openWork }: {
     <div className="symphonai-team">
       {members.map(member => {
         const leader = member.id === root
-        const work = member.state !== 'waiting' && member.state !== 'idle' && member.entry
-        const title = work ? `${entryId(work)} ${entryTitle(work)}` : member.name
-        const tooltip = [title, leader && decision?.question].filter(Boolean).join('\n')
-        const state = member.state === 'failed' ? 'Problem' : member.label
+        const work = member.state !== 'idle' && member.entry
+        const state = agentStateLabel[member.state]
+        const tooltip = [member.name, state, member.label !== state && member.label, leader && decision?.question].filter(Boolean).join('\n')
         const elapsed = member.since === undefined ? undefined : Math.max(0, Math.floor((now - member.since) / 1000))
-        return <div key={member.id} className="symphonai-team-card">
-          {leader ? <span className="symphonai-team-member" title={tooltip}>{member.name}</span>
-            : <button type="button" className="symphonai-team-member" title={member.name}
-              onClick={() => openAgent({ parentSessionId: root, childSessionId: member.id, mode: 'continuable' })}>{member.name}</button>}
-          {work ? <button type="button" className="symphonai-team-work" title={tooltip} onClick={() => openWork(entryId(work))}>
-            <strong>{entryId(work)}</strong><span className="symphonai-team-label">{entryTitle(work)}</span>
-          </button> : <span/>}
-          <Tooltip label={tooltip}><span className="symphonai-team-result" style={{ color: workStateColor(state) }}
-            title={member.label}>{state}<TeamIcon state={member.state}/>
+        const workLabel = work && `${entryId(work)} ${entryTitle(work)} (${state})`
+        return <div key={member.id} className="symphonai-team-card" style={{ color: workStateColor(state) }}>
+          <div className="symphonai-team-line">
+            <button type="button" className="symphonai-team-member" title={tooltip} aria-label={`${member.name} (${state})`}
+              onClick={() => openAgent(root, member.id)}>{member.name}</button>
+            <TeamIcon state={member.state}/>
             {elapsed !== undefined && <span>{Math.floor(elapsed / 60)}:{String(elapsed % 60).padStart(2,'0')}</span>}
-          </span></Tooltip>
-          {!!member.queued && <span>{member.queued} queued</span>}
+            {!!member.queued && <span>{member.queued} queued</span>}
+          </div>
+          {work && workLabel ? <button type="button" className="symphonai-team-work" title={workLabel} aria-label={workLabel} onClick={() => openWork(entryId(work))}>
+            <strong>{entryId(work)}</strong><span className="symphonai-team-label">{entryTitle(work)}</span>
+          </button> : null}
         </div>
       })}
     </div>

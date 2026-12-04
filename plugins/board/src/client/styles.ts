@@ -65,22 +65,25 @@ const styles = `
 
 .symphonai-team {
   display: grid;
-  grid-template-columns: minmax(0, max-content) minmax(0, 1fr) auto auto;
   gap: 8px;
   margin-block-end: 24px;
 }
 
 .symphonai-team-card {
   display: grid;
-  grid-column: 1 / -1;
-  grid-template-columns: subgrid;
-  align-items: center;
-  gap: 8px;
-  padding-inline-end: 8px;
-  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  padding-inline: 8px;
   min-height: 32px;
+  font: var(--dsw-font-xs-13);
   background: var(--dsw-alias-card-fill);
   border-radius: var(--dsw-radius-md);
+}
+
+.symphonai-team-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
 }
 
 .symphonai-team-card:hover {
@@ -94,10 +97,10 @@ const styles = `
   gap: 8px;
   min-width: 0;
   border: 0;
-  padding: 4px 8px;
+  padding: 4px 0;
   border-radius: var(--dsw-radius-md);
   background: none;
-  color: var(--dsw-alias-label-primary);
+  color: inherit;
   font: var(--dsw-font-xs-13);
   text-align: start;
   white-space: nowrap;
@@ -116,24 +119,12 @@ button.symphonai-team-member,
 
 .symphonai-team-work {
   min-height: 28px;
-  padding-inline: 0;
 }
 
-.symphonai-team-result {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.symphonai-team-label,
-.symphonai-team-status {
+.symphonai-team-label {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.symphonai-team-status {
-  margin-inline-start: auto;
 }
 
 .symphonai-team-icon {
@@ -141,18 +132,9 @@ button.symphonai-team-member,
   flex: none;
 }
 
-.symphonai-team-label[data-state="waiting"],
-.symphonai-status-strip button[data-state="waiting"],
-.symphonai-team-status[data-state="waiting"] {
-  color: var(--dsw-alias-state-warn-label);
-}
-
-.symphonai-team-icon[data-state="completed"] {
-  color: var(--dsw-alias-state-success-primary);
-}
-
 .symphonai-roadmap-work {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px;
   margin-block: 8px;
 }
@@ -178,9 +160,14 @@ button.symphonai-team-member,
   background: var(--dsw-alias-card-fill-hover);
 }
 
-.symphonai-roadmap-icon {
-  display: inline-flex;
-  flex: 0 0 16px;
+.symphonai-roadmap-heading {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
 }
 
 .symphonai-roadmap-title {
@@ -191,8 +178,8 @@ button.symphonai-team-member,
   flex: 1;
 }
 
-.symphonai-work-entry .symphonai-roadmap-row:not([data-kind="plan"]) {
-  padding-inline-start: 24px;
+.symphonai-roadmap .symphonai-work-entry {
+  overflow-wrap: normal;
 }
 
 .symphonai-decisions {
@@ -202,8 +189,7 @@ button.symphonai-team-member,
   gap: 8px;
 }
 
-.symphonai-split-line,
-.symphonai-usage-total {
+.symphonai-split-line {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: baseline;
@@ -211,8 +197,7 @@ button.symphonai-team-member,
 }
 
 .symphonai-split-line > :nth-child(2),
-.symphonai-work-columns > :last-child,
-.symphonai-usage-total > :not(:first-child) {
+.symphonai-work-columns > :last-child {
   text-align: end;
 }
 
@@ -223,15 +208,36 @@ button.symphonai-team-member,
   gap: 8px;
 }
 
-.symphonai-loop-spec-link {
-  display: grid;
-  grid-column: span 2;
-  grid-template-columns: subgrid;
+.symphonai-usage-total {
+  overflow-wrap: normal;
 }
 
-.symphonai-usage-total {
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  overflow-wrap: anywhere;
+.symphonai-loop-cost {
+  margin-block-start: 8px;
+}
+
+.symphonai-cost-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.symphonai-cost-scroll table {
+  border-collapse: collapse;
+  font: var(--dsw-font-xs-13);
+}
+
+.symphonai-cost-scroll th,
+.symphonai-cost-scroll td {
+  padding: 4px;
+  border-bottom: 1px solid var(--dsw-alias-border-l2);
+  text-align: end;
+  white-space: nowrap;
+}
+
+.symphonai-cost-scroll tr > :first-child,
+.symphonai-cost-scroll tbody td:nth-child(2),
+.symphonai-cost-scroll thead th:nth-child(2) {
+  text-align: start;
 }
 
 .symphonai-work-entry {

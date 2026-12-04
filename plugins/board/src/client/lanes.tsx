@@ -1,11 +1,13 @@
-import { costLabel } from './usage.js'
+import { costLabel, useUsage } from './usage.js'
 import type { UsageResponse } from '../usage.js'
-import type { RoadmapView } from '../roadmap.js'
+import type { RoadmapView, RoadmapWorkView } from '../roadmap.js'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import type { WorkResponse, Entry, Loop, QueueItem } from '../work.js'
-import { agentName } from './presentation.js'
+import { agentName, roadmapWorkState } from './presentation.js'
 import { DecisionButtons } from './decision-buttons.js'
 import { CardDetail } from './detail.js'
+import { useWork } from './use-work.js'
 
 export type Card = {
   id: string
@@ -17,6 +19,7 @@ export type Card = {
   entry?: Entry
   loop?: Loop
   queue?: QueueItem
+  overview?: 'Planned' | 'Running' | 'Done'
 }
 
 export const entryId = (entry: Entry) => entry.spec_id ?? entry.question_id ?? entry.review_id ?? entry.plan_id ?? entry.id
@@ -65,6 +68,7 @@ export function cardsFor(snapshot: WorkResponse | undefined, running: Set<string
       cards.push({
         id: entryId(entry), title: entryTitle(entry), entry, owner: agent.id,
         lane: pending ? 'Question' : active ? 'Running' : 'Done',
+        overview: pending || active || entry.stopped || entry.error || entry.report?.outcome !== 'completed' ? 'Running' : 'Done',
         state: status,
         status: [status, agent.role === 'leader' ? 'Leader' : agentName(agent, index), agent.model?.name, entry.loop_id, phaseLabel(roadmap, entry.phase), usage?.items[entryId(entry)] && costLabel(usage.items[entryId(entry)])].filter(Boolean).join('\n'),
       })
@@ -72,29 +76,10 @@ export function cardsFor(snapshot: WorkResponse | undefined, running: Set<string
   }
   for (const loop of snapshot.loops ?? []) {
     const plan = entries.find(entry => entry.plan_id === loop.plan_id)
-    const specs = entries.filter(entry => entry.loop_id === loop.id && entry.spec)
-    const done = new Set(specs.filter(entry => entry.report?.outcome === 'completed' && entry.integration === 'done').map(entry => entry.draft_id ?? entry.spec_id?.split('F')[0]))
-    const question = questions.has(loop.id) || loop.question_id || loop.state === 'awaiting_decision' || (loop.state === 'kept' && !loop.merged && !loop.left)
-    const states = {
-      running: 'Running',
-      checking: 'Final checks',
-      paused: 'Stopped',
-      needs_attention: 'Problem',
-      awaiting_decision: 'Question',
-      kept: loop.merged
-        ? `Merged into ${loop.merged.into} at ${loop.merged.commit}.${loop.merged.branch_deleted ? ' Branch removed.' : ''}`
-        : loop.left
-          ? 'Finished on ' + loop.branch
-          : 'Finished, not merged',
-      discarded: 'Discarded',
-      cancelled: 'Cancelled',
-    }
-    const state = question && loop.state !== 'needs_attention' ? 'Question' : states[loop.state]
-    const total = usage?.loops[loop.id]
+    const state = loop.state === 'kept' ? 'Done'
+      : loop.state === 'discarded' || loop.state === 'cancelled' ? 'Planned' : 'Running'
     cards.push({ id: loop.id, title: plan?.plan?.summary ?? loop.branch, loop,
-      state,
-      status: [loop.branch, `${done.size} of ${plan?.plan?.drafts.length ?? specs.length} specs done`, state, phaseLabel(roadmap, loop.phase), total && costLabel(total)].filter(Boolean).join('\n'),
-      lane: loop.state === 'needs_attention' ? 'Problem' : question ? 'Question' : ['running', 'checking', 'paused'].includes(loop.state) ? 'Running' : 'Done' })
+      state, status: state, overview: state, lane: state === 'Planned' ? 'Queued' : state })
   }
   const waiting = (snapshot.queue ?? []).filter(item => item.state === 'queued').sort((a,b) => a.queued_at - b.queued_at)
   for (const queue of snapshot.queue ?? []) {
@@ -108,18 +93,25 @@ export function cardsFor(snapshot: WorkResponse | undefined, running: Set<string
   return cards
 }
 
-export function useWorkDetails({ snapshot, running, session, conversation, usage, view, panel }: {
-  snapshot?: WorkResponse; usage?: UsageResponse; running: Set<string>; session: string; conversation?(id: string): void
-  view?: RoadmapView; panel: RefObject<HTMLElement | null>
+export function useWorkDetails({ snapshot, running, session, conversation, openConversation, usage, view, panel }: {
+  snapshot?: WorkResponse; usage?: UsageResponse; running: Set<string>; session: SessionId; conversation(id: string): void
+  openConversation(id: string): void; view?: RoadmapWorkView; panel: RefObject<HTMLElement | null>
 }) {
-  const [stack, setStack] = useState<{ id: string; scroll: number }[]>([])
+  const [stack, setStack] = useState<{ id: string; session: SessionId; scroll: number }[]>([])
   const restore = useRef(0)
-  const cards = cardsFor(snapshot, running, view, usage)
-  const selected = cards.find(card => card.id === stack.at(-1)?.id)
-  const open = (id: string) => {
+  const selection = stack.at(-1)
+  const owner = selection?.session ?? session
+  const remote = owner !== session
+  const { snapshot: remoteSnapshot } = useWork(owner, remote)
+  const remoteUsage = useUsage(owner, remoteSnapshot)
+  const activeSnapshot = remote ? remoteSnapshot : snapshot
+  const activeUsage = remote ? remoteUsage : usage
+  const cards = cardsFor(activeSnapshot, remote ? new Set() : running, view, activeUsage)
+  const selected = cards.find(card => card.id === selection?.id)
+  const open = (id: string, sessionId = session) => {
     const scroll = panel.current?.scrollTop ?? 0
     restore.current = 0
-    setStack(previous => [...previous, { id, scroll }])
+    setStack(previous => [...previous, { id, session: sessionId, scroll }])
   }
   const back = () => {
     restore.current = stack.at(-1)?.scroll ?? 0
@@ -141,11 +133,17 @@ export function useWorkDetails({ snapshot, running, session, conversation, usage
     const element = panel.current
     if (element) element.scrollTop = restore.current
   }, [stack])
-  const phase = selected?.loop?.phase ?? selected?.entry?.phase
-  const detail = selected && <CardDetail card={selected} loopUsage={selected.loop && usage?.loops[selected.id]}
-    cards={cards} session={session} open={open} back={back} conversation={conversation} actions={<>
+  const phase = selected?.entry?.phase
+  const loopRows = selected?.loop?.phase && view?.work[selected.loop.phase.key]
+  const detail = selected && <CardDetail card={selected} loopUsage={selected.loop && activeUsage?.loops[selected.id]}
+    overviewFor={id => {
+      const row = loopRows?.find(row => row.id === id && row.session === owner)
+      return row ? roadmapWorkState[row.state] : cards.find(card => card.id === id)?.overview
+    }} cards={cards} session={owner} open={id => open(id, owner)} back={back}
+    conversation={remote ? openConversation : conversation} actions={<>
       {phase && <p>From {phaseLabel(view, phase)}{view?.phases.some(item => item.key === phase.key) && phase.title && ': ' + phase.title}</p>}
-      <DecisionButtons key={selected.id} card={selected} session={session} pending={snapshot?.pending?.find(item => item.item === selected.id)} stopped={snapshot?.stop?.active}/>
+      <DecisionButtons key={selected.id} card={selected} session={owner}
+        pending={selected.loop ? undefined : activeSnapshot?.pending?.find(item => item.item === selected.id)} stopped={activeSnapshot?.stop?.active}/>
     </>}/>
   return { open, detail }
 }
