@@ -16,7 +16,7 @@ import type {} from '@deepseek-ai/dsh-subagent'
 import { directChildren } from './children.js'
 import { WorkStore, validateSessionId } from './store.js'
 import { createStops } from './stops.js'
-import { createLoops } from './loops.js'
+import { createPhaseRuns } from './phase-work.js'
 import { createQueue } from './queue.js'
 import { createPlanService } from './plans.js'
 import { createReviewCoordinator } from './reviews.js'
@@ -32,7 +32,7 @@ export const inject = ['agents', 'agentPresets', 'subagents', 'llm', 'tools', 's
 export interface BoardService {
   busy: ReturnType<typeof createBusy>
   stops: ReturnType<typeof createStops>
-  loops: ReturnType<typeof createLoops>
+  phaseRuns: ReturnType<typeof createPhaseRuns>
   queue: ReturnType<typeof createQueue>
   plans: ReturnType<typeof createPlanService>
   reviews: ReturnType<typeof createReviewCoordinator>
@@ -73,26 +73,26 @@ const unavailableDiff = () => Response.json({ message: 'The saved Git changes ar
 
 export function apply(ctx: Context, config: Config): void {
   registerComputerSessions(ctx)
-  let loops: ReturnType<typeof createLoops> | undefined
+  let phaseRuns: ReturnType<typeof createPhaseRuns> | undefined
   let queue: ReturnType<typeof createQueue> | undefined
   let reviews: ReturnType<typeof createReviewCoordinator> | undefined
   const store = new WorkStore(root => {
     ctx.emit('symphonai/board-changed', root)
     reviews?.schedule(root)
     queue?.schedule(root)
-    loops?.schedule(root)
-    void busy.changed(root).catch(() => ctx.logger('symphonai-board').warn('Could not update loop activity.'))
+    phaseRuns?.schedule(root)
+    void busy.changed(root).catch(() => ctx.logger('symphonai-board').warn('Could not update phase activity.'))
   })
   const busy = createBusy(ctx, store)
   const stops = createStops(ctx, store)
-  loops = createLoops(ctx, store)
+  phaseRuns = createPhaseRuns(ctx, store)
   queue = createQueue(ctx, store)
   reviews = createReviewCoordinator(ctx, store)
   const roleSettings = roleService(ctx, config)
   ctx.provide('symphonaiBoard', {
     busy,
     stops,
-    loops,
+    phaseRuns,
     queue,
     plans: createPlanService(ctx, store),
     reviews,
@@ -180,7 +180,7 @@ export function apply(ctx: Context, config: Config): void {
       resource: boardResource(reject, status => status === 401 ? 'unauthorized' : 'forbidden', async (_request, id) => {
         try {
           const leader = ctx.agents.get(id)
-          if (leader && ctx.agentPresets.composedPreset(leader.ctx) === 'leader') loops?.recovery.schedule(leader)
+          if (leader && ctx.agentPresets.composedPreset(leader.ctx) === 'leader') phaseRuns?.recovery.schedule(leader)
           return json({ ...await store.read(id), pending: pendingFor(id) })
         } catch {
           return json({ version: 1, agents: [], error: 'Specs and reports could not be loaded.' }, 503)

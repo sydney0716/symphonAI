@@ -3,7 +3,7 @@ import type { UsageResponse } from '../usage.js'
 import type { RoadmapView, RoadmapWorkView } from '../roadmap.js'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
-import type { WorkResponse, Entry, Loop, QueueItem } from '../work.js'
+import type { WorkResponse, Entry, PhaseRun, QueueItem } from '../work.js'
 import { agentName, roadmapWorkState } from './presentation.js'
 import { DecisionButtons } from './decision-buttons.js'
 import { CardDetail } from './detail.js'
@@ -17,7 +17,7 @@ export type Card = {
   lane: 'Question' | 'Problem' | 'Running' | 'Queued' | 'Done'
   owner?: string
   entry?: Entry
-  loop?: Loop
+  phaseRun?: PhaseRun
   queue?: QueueItem
   overview?: 'Planned' | 'Running' | 'Done'
 }
@@ -31,7 +31,7 @@ function phaseLabel(roadmap: RoadmapView | undefined, link: Entry['phase']) {
   return phase ? `Phase ${phase.position}` : link.title
 }
 
-export function cardsFor(snapshot: WorkResponse | undefined, running: Set<string>, roadmap?: RoadmapView, usage?: UsageResponse): Card[] {
+function cardsFor(snapshot: WorkResponse | undefined, session: SessionId, running: Set<string>, roadmap?: RoadmapView, usage?: UsageResponse): Card[] {
   if (!snapshot) return []
   const cards: Card[] = []
   const questions = new Set(snapshot.pending?.map(item => item.item))
@@ -41,7 +41,7 @@ export function cardsFor(snapshot: WorkResponse | undefined, running: Set<string
       const live = running.has(agent.id) && agent.entries.at(-1) === entry && !entry.error && !entry.stopped && !entry.stop_reason
       const pending = questions.has(entryId(entry)) || (entry.plan && !entry.plan.decision)
       const active = live && !entry.plan && !entry.report && !entry.answer && !entry.findings && !entry.unformatted
-      const loop = snapshot.loops?.find(loop => loop.plan_id === entry.plan_id)
+      const phaseRun = snapshot.phaseRuns?.find(phaseRun => phaseRun.plan_id === entry.plan_id)
       const checks = entry.report && 'checks' in entry.report ? entry.report.checks ?? [] : entry.check_results ?? []
       const passed = checks.filter(check => 'passed' in check && check.passed).length
       let status = 'Running'
@@ -49,8 +49,8 @@ export function cardsFor(snapshot: WorkResponse | undefined, running: Set<string
       else if (entry.error) status = 'Problem'
       else if (pending) status = 'Question'
       else if (entry.planning)
-        status = loop
-          ? 'Started as ' + loop.id
+        status = phaseRun
+          ? 'Started'
           : entry.plan?.decision?.state === 'revise'
             ? 'Keep planning'
             : entry.plan?.decision?.state === 'approved'
@@ -70,15 +70,18 @@ export function cardsFor(snapshot: WorkResponse | undefined, running: Set<string
         lane: pending ? 'Question' : active ? 'Running' : 'Done',
         overview: pending || active || entry.stopped || entry.error || entry.report?.outcome !== 'completed' ? 'Running' : 'Done',
         state: status,
-        status: [status, agent.role === 'leader' ? 'Leader' : agentName(agent, index), agent.model?.name, entry.loop_id, phaseLabel(roadmap, entry.phase), usage?.items[entryId(entry)] && costLabel(usage.items[entryId(entry)])].filter(Boolean).join('\n'),
+        status: [status, agent.role === 'leader' ? 'Leader' : agentName(agent, index), agent.model?.name, phaseLabel(roadmap, entry.phase), usage?.items[entryId(entry)] && costLabel(usage.items[entryId(entry)])].filter(Boolean).join('\n'),
       })
     }
   }
-  for (const loop of snapshot.loops ?? []) {
-    const plan = entries.find(entry => entry.plan_id === loop.plan_id)
-    const state = loop.state === 'kept' ? 'Done'
-      : loop.state === 'discarded' || loop.state === 'cancelled' ? 'Planned' : 'Running'
-    cards.push({ id: loop.id, title: plan?.plan?.summary ?? loop.branch, loop,
+  for (const phaseRun of snapshot.phaseRuns ?? []) {
+    const plan = entries.find(entry => entry.plan_id === phaseRun.plan_id)
+    const state = phaseRun.state === 'kept' ? 'Done'
+      : phaseRun.state === 'discarded' || phaseRun.state === 'cancelled' ? 'Planned' : 'Running'
+    const phase = roadmap?.phases.find(phase => phase.key === phaseRun.phase?.key && phase.phaseRun?.id === phaseRun.id &&
+      phase.runs?.at(-1)?.session === session)
+    const title = phase ? `Phase ${phase.position} ${phase.title}` : plan?.plan?.summary ?? phaseRun.branch
+    cards.push({ id: phaseRun.id, title, phaseRun,
       state, status: state, overview: state, lane: state === 'Planned' ? 'Queued' : state })
   }
   const waiting = (snapshot.queue ?? []).filter(item => item.state === 'queued').sort((a,b) => a.queued_at - b.queued_at)
@@ -88,7 +91,7 @@ export function cardsFor(snapshot: WorkResponse | undefined, running: Set<string
     const state = queue.state === 'blocked' ? 'Blocked: ' + queue.reason : queue.state === 'held' ? 'Held' : `${waiting.indexOf(queue)+1} in queue`
     cards.push({ id: queue.work_id, title: entryTitle(queue.entry), queue, entry: queue.entry, owner: queue.target_agent, lane: 'Queued',
       state: queue.state === 'blocked' ? 'Blocked' : state,
-      status: [state, owner && agentName(owner, snapshot.agents.indexOf(owner)), owner?.model?.name, queue.entry.loop_id].filter(Boolean).join('\n') })
+      status: [state, owner && agentName(owner, snapshot.agents.indexOf(owner)), owner?.model?.name, phaseLabel(roadmap, queue.entry.phase)].filter(Boolean).join('\n') })
   }
   return cards
 }
@@ -106,7 +109,7 @@ export function useWorkDetails({ snapshot, running, session, conversation, openC
   const remoteUsage = useUsage(owner, remoteSnapshot)
   const activeSnapshot = remote ? remoteSnapshot : snapshot
   const activeUsage = remote ? remoteUsage : usage
-  const cards = cardsFor(activeSnapshot, remote ? new Set() : running, view, activeUsage)
+  const cards = cardsFor(activeSnapshot, owner, remote ? new Set() : running, view, activeUsage)
   const selected = cards.find(card => card.id === selection?.id)
   const open = (id: string, sessionId = session) => {
     const scroll = panel.current?.scrollTop ?? 0
@@ -134,16 +137,16 @@ export function useWorkDetails({ snapshot, running, session, conversation, openC
     if (element) element.scrollTop = restore.current
   }, [stack])
   const phase = selected?.entry?.phase
-  const loopRows = selected?.loop?.phase && view?.work[selected.loop.phase.key]
-  const detail = selected && <CardDetail card={selected} loopUsage={selected.loop && activeUsage?.loops[selected.id]}
+  const phaseRunRows = selected?.phaseRun?.phase && view?.work[selected.phaseRun.phase.key]
+  const detail = selected && <CardDetail card={selected} phaseRunUsage={selected.phaseRun && activeUsage?.phaseRuns[selected.id]}
     overviewFor={id => {
-      const row = loopRows?.find(row => row.id === id && row.session === owner)
+      const row = phaseRunRows?.find(row => row.id === id && row.session === owner)
       return row ? roadmapWorkState[row.state] : cards.find(card => card.id === id)?.overview
     }} cards={cards} session={owner} open={id => open(id, owner)} back={back}
     conversation={remote ? openConversation : conversation} actions={<>
       {phase && <p>From {phaseLabel(view, phase)}{view?.phases.some(item => item.key === phase.key) && phase.title && ': ' + phase.title}</p>}
       <DecisionButtons key={selected.id} card={selected} session={owner}
-        pending={selected.loop ? undefined : activeSnapshot?.pending?.find(item => item.item === selected.id)} stopped={activeSnapshot?.stop?.active}/>
+        pending={selected.phaseRun ? undefined : activeSnapshot?.pending?.find(item => item.item === selected.id)} stopped={activeSnapshot?.stop?.active}/>
     </>}/>
   return { open, detail }
 }

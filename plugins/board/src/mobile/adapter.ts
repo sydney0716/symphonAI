@@ -5,6 +5,7 @@ import { basename } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { SessionCreateRequest, SessionPromptRequest, SessionSummary, SessionWireEvent } from '@deepseek-ai/dsh-api-session-controller'
+import { phaseName } from '../roadmap.js'
 import { decisionHandler, pendingFor } from '../decide.js'
 import type { PendingDecision } from '../work.js'
 import type { BoardService } from '../index.js'
@@ -112,13 +113,13 @@ export function mobileData(ctx: Context, previews: () => Promise<Preview[]>, dec
       if (!firstSeen.has(item.key)) firstSeen.set(item.key, Date.now())
       const snapshot = await board.store.read(item.session)
       const entry = snapshot.agents.flatMap(agent => agent.entries).find(value => value.id === item.item || value.plan_id === item.item)
-      const loop = snapshot.loops?.find(value => value.id === item.item)
+      const phaseRun = snapshot.phaseRuns?.find(value => value.id === item.item)
       const plan = entry?.plan
       return { item, data: {
         id: item.key, session: item.session,
         conversation: row.projections?.values.title ?? 'Conversation', time: firstSeen.get(item.key)!,
-        kind: plan ? 'plan' : loop ? 'merge' : 'question', title: plan?.summary ?? item.question,
-        detail: plan?.outcome ?? entry?.question?.context ?? loop?.reason,
+        kind: plan ? 'plan' : phaseRun ? 'merge' : 'question', title: plan?.summary ?? item.question,
+        detail: plan?.outcome ?? entry?.question?.context ?? phaseRun?.reason,
         specs: plan?.drafts.map(draft => draft.description) ?? [], options: item.options,
         custom: item.custom, multi: false, customOption: item.custom ? 'Keep planning' : undefined,
       } satisfies PhoneDecision }
@@ -155,10 +156,15 @@ export function mobileData(ctx: Context, previews: () => Promise<Preview[]>, dec
       const entry = agent.entries.at(-1)
       return { id: agent.id, title: agent.label, role: agent.role, model: agent.model?.name,
         state: entry ? state(agent, entry) : 'idle', spec: specTitle(entry) }
-    }), loops: (snapshot.loops ?? []).map(loop => ({ id: loop.id, title: loop.plan_id, state: loop.state,
-      specs: snapshot.agents.flatMap(agent => agent.entries.filter(entry => entry.loop_id === loop.id).map(entry => ({
+    }), phaseRuns: await Promise.all((snapshot.phaseRuns ?? []).map(async phaseRun => {
+      const plan = snapshot.agents.flatMap(agent => agent.entries).find(entry => entry.plan_id === phaseRun.plan_id)
+      const name = await phaseName(phaseRun.phase, phaseRun.branch)
+      const title = name === phaseRun.branch ? plan?.plan?.summary ?? name : [name, phaseRun.phase?.title].filter(Boolean).join(' ')
+      return { id: phaseRun.id, title, state: phaseRun.state,
+      specs: snapshot.agents.flatMap(agent => agent.entries.filter(entry => entry.batch_id === phaseRun.batch_id).map(entry => ({
         id: entry.spec_id ?? entry.id, title: specTitle(entry) ?? entry.id, state: state(agent, entry),
-      }))) })) } satisfies Agents
+      }))) }
+    })) } satisfies Agents
   }
   async function request(input: MobileRequest, catalog?: Awaited<ReturnType<typeof summaries>>): Promise<unknown> {
     const { method, path, query, signal, body = {} } = input
@@ -234,7 +240,7 @@ export function mobileData(ctx: Context, previews: () => Promise<Preview[]>, dec
             .map(row => owner(row.sessionId)).filter(id => !hidden.has(conversation(id))))
           return { agents: (await Promise.all([...roots].map(async root =>
             (await agentRows(root)).agents.filter(agent => agent.state === 'running').map(agent => ({ ...agent, parent: root }))
-          ))).flat(), loops: [] } satisfies Agents
+          ))).flat(), phaseRuns: [] } satisfies Agents
         }
         const root = query.get('conversation')
         if (!root || !/^[a-zA-Z0-9_-]{1,200}$/.test(root)) throw new MobileError(400, 'Choose a conversation.')

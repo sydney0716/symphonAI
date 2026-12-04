@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { lstat, realpath } from 'node:fs/promises'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
-import type { BoardSnapshot } from './work.js'
+import { phaseRunFor, type BoardSnapshot } from './work.js'
 
 const execute = promisify(execFile)
 async function readGit(cwd: string, args: string[], noIndex = false) {
@@ -32,22 +32,22 @@ const hash = (value: string) => /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u.test(value)
 export async function workDiff(snapshot: BoardSnapshot, item: string, directory?: string): Promise<DiffResult> {
   const entries = snapshot.agents.flatMap(agent => agent.entries)
   const entry = entries.find(value => value.id === item || value.spec_id === item)
-  const loop = snapshot.loops?.find(value => value.id === (entry?.loop_id ?? item))
-  const source = entry?.commit ? 'commit' : !entry && loop ? 'loop' : 'current'
+  const phaseRun = entry ? phaseRunFor(snapshot, entry) : snapshot.phaseRuns?.find(value => value.id === item)
+  const source = entry?.commit ? 'commit' : !entry && phaseRun ? 'phase' : 'current'
   const result: DiffResult = { source, files: [] }
   let patches: string[] = []
-  if (source === 'commit' && entry?.commit && loop && hash(entry.commit)) {
-    patches = [await readGit(loop.repo, ['show', ...flags, '--format=', '--patch', entry.commit, '--'])]
-  } else if (source === 'loop' && loop && hash(loop.base)) {
+  if (source === 'commit' && entry?.commit && phaseRun && hash(entry.commit)) {
+    patches = [await readGit(phaseRun.repo, ['show', ...flags, '--format=', '--patch', entry.commit, '--'])]
+  } else if (source === 'phase' && phaseRun && hash(phaseRun.base)) {
     let tip: string
     try {
-      tip = loop.merged?.branch_deleted ? loop.merged.commit : (await readGit(loop.repo, ['rev-parse', '--verify', '--end-of-options', 'refs/heads/' + loop.branch])).trim()
+      tip = phaseRun.merged?.branch_deleted ? phaseRun.merged.commit : (await readGit(phaseRun.repo, ['rev-parse', '--verify', '--end-of-options', 'refs/heads/' + phaseRun.branch])).trim()
     } catch (error) {
-      if (!loop.merged) throw error
-      tip = loop.merged.commit
+      if (!phaseRun.merged) throw error
+      tip = phaseRun.merged.commit
     }
-    if (!hash(tip)) throw new Error('Invalid loop commit.')
-    patches = [await readGit(loop.repo, ['diff', ...flags, loop.base, tip, '--'])]
+    if (!hash(tip)) throw new Error('Invalid phase commit.')
+    patches = [await readGit(phaseRun.repo, ['diff', ...flags, phaseRun.base, tip, '--'])]
   } else if (source === 'current' && entry?.spec && directory) {
     const cwd = resolve(directory, entry.spec.cwd ?? '.')
     const paths = entry.report?.changed_files ?? []

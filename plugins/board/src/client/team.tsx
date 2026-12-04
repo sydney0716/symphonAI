@@ -91,7 +91,7 @@ export function Team({ members, decision, root, openAgent, openWork }: {
         const tooltip = [member.name, state, member.label !== state && member.label, leader && decision?.question].filter(Boolean).join('\n')
         const elapsed = member.since === undefined ? undefined : Math.max(0, Math.floor((now - member.since) / 1000))
         const workLabel = work && `${entryId(work)} ${entryTitle(work)} (${state})`
-        return <div key={member.id} className="symphonai-team-card" style={{ color: workStateColor(state) }}>
+        return <div key={member.id} className="symphonai-team-card">
           <div className="symphonai-team-line">
             <button type="button" className="symphonai-team-member" title={tooltip} aria-label={`${member.name} (${state})`}
               onClick={() => openAgent(root, member.id)}>{member.name}</button>
@@ -99,7 +99,8 @@ export function Team({ members, decision, root, openAgent, openWork }: {
             {elapsed !== undefined && <span>{Math.floor(elapsed / 60)}:{String(elapsed % 60).padStart(2,'0')}</span>}
             {!!member.queued && <span>{member.queued} queued</span>}
           </div>
-          {work && workLabel ? <button type="button" className="symphonai-team-work" title={workLabel} aria-label={workLabel} onClick={() => openWork(entryId(work))}>
+          {work && workLabel ? <button type="button" className="symphonai-team-work" style={{ color: workStateColor(state) }}
+            title={workLabel} aria-label={workLabel} onClick={() => openWork(entryId(work))}>
             <strong>{entryId(work)}</strong><span className="symphonai-team-label">{entryTitle(work)}</span>
           </button> : null}
         </div>

@@ -41,9 +41,9 @@ export function DecisionButtons({ card, session, pending, stopped }: {
       <button disabled={busy || stopped}>Send</button>
     </form>}
     {card.lane === 'Question' && !pending && card.entry?.plan && <p>Answer this plan in the chat.</p>}
-    {card.loop?.state === 'kept' && !card.loop.merged && !card.loop.left && <>
-      <button disabled={busy || stopped} onClick={() => void send({ kind: 'merge', loop: card.id })} title="Merge into your current branch">Merge</button>
-      <button disabled={busy || stopped} onClick={() => void send({ kind: 'leave', loop: card.id })}>Leave on branch</button>
+    {card.phaseRun?.state === 'kept' && !card.phaseRun.merged && !card.phaseRun.left && <>
+      <button disabled={busy || stopped} onClick={() => void send({ kind: 'merge', phaseRun: card.id })} title="Merge into your current branch">Merge</button>
+      <button disabled={busy || stopped} onClick={() => void send({ kind: 'leave', phaseRun: card.id })}>Leave on branch</button>
     </>}
     {message?.failed ? <InlineWarning message={message.text}/> : message && <span role="status">{message.text}</span>}
   </div>

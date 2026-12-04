@@ -4,18 +4,19 @@ import { defineTool, type ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-llm/message'
 import type {} from './index.js'
+import { phaseName } from './roadmap.js'
 import { registerReads } from './read-work.js'
 import { validateSizes } from './limits.js'
 import { requestFor, specMessage, leanReport, recordDelivery, effectiveSpec } from './messages.js'
 import { registerStops } from './stops.js'
 import { registerCancellation } from './recovery.js'
-import { registerLoopDecisions, registerMergeWork } from './decisions.js'
+import { registerPhaseRunDecisions, registerMergeWork } from './decisions.js'
 import { registerProposals } from './propose-plan.js'
 import { resolveDraft } from './plans.js'
 import { registerReviews } from './reviewer.js'
 import { batchFor } from './reviews.js'
 import { registerAnswers } from './explorer.js'
-import { reviewRequestSchema, nextReviewId, reviewPrompt, questionSchema, nextQuestionId, questionPrompt, parseSpec, completeReport, createCheckRunner, withChecks, checkText, nextSpecId, firstLine, workAgents, type Entry } from './work.js'
+import { reviewRequestSchema, nextReviewId, reviewPrompt, questionSchema, nextQuestionId, questionPrompt, parseSpec, completeReport, createCheckRunner, withChecks, checkText, nextSpecId, firstLine, isPhaseSpec, phaseRunFor, workAgents, type Entry } from './work.js'
 
 declare module '@deepseek-ai/dsh-llm/message' {
   interface MessageSourceMap { 'symphonai-report-nudge': { kind: 'symphonai-report-nudge' } }
@@ -128,11 +129,11 @@ export function apply(ctx: Context, config: Config): void {
             ),
             result: { id: entry.id, report },
           }))
-          const loopNotice = await ctx.symphonaiBoard.loops.complete(root.id, entry.id)
+          const phaseRunNotice = await ctx.symphonaiBoard.phaseRuns.complete(root.id, entry.id)
           const blocked = await ctx.symphonaiBoard.queue.blockFailed(root.id)
           const deliveredText =
             leanReport(entry.spec_id ?? entry.id, saved.report) +
-            (loopNotice ? '\n' + loopNotice : '') +
+            (phaseRunNotice ? '\n' + phaseRunNotice : '') +
             (blocked.length ? '\n' + blocked.join('\n') : '')
           let delivered = false
           try {
@@ -171,7 +172,7 @@ export function apply(ctx: Context, config: Config): void {
 
   ctx.tools.guard(exec=>{if(exec.name==='send_message'&&exec.agent&&ctx.symphonaiBoard.stops.isHeld(exec.agent.id))return'Work is stopped. Queue new specs with agent, or call resume_work after the person asks to continue.'})
   registerProposals(ctx)
-  registerLoopDecisions(ctx)
+  registerPhaseRunDecisions(ctx)
   registerMergeWork(ctx)
   registerCancellation(ctx)
   registerStops(ctx)
@@ -324,9 +325,13 @@ export function apply(ctx: Context, config: Config): void {
       const question = role === 'explorer' ? questionSchema.parse(args) : undefined
       const before = await ctx.symphonaiBoard.store.read(root.id)
       const parent = role === 'implementer' && args.follows !== 'new' ? workAgents(before).flatMap(agent => agent.entries).find(entry => entry.spec_id === args.follows) : undefined
-      if (parent?.loop_id) batch = parent.batch_id!
-      const reviewedLoops = review?.spec_ids.map(id => before.agents.flatMap(agent => agent.entries).find(entry => entry.spec_id === id)?.loop_id).filter(Boolean)
-      const loopId = forced?.loop_id ?? queueItem?.entry.loop_id ?? parent?.loop_id ?? (reviewedLoops?.length && new Set(reviewedLoops).size === 1 ? reviewedLoops[0] : undefined)
+      if (isPhaseSpec(parent)) batch = parent!.batch_id!
+      const reviewed = new Set(review?.spec_ids.flatMap(id => {
+        const item = before.agents.flatMap(agent => agent.entries).find(entry => entry.spec_id === id)
+        return isPhaseSpec(item) ? [item!.batch_id!] : []
+      }))
+      if (!forced && !queueItem && reviewed.size === 1) batch = [...reviewed][0]!
+      const phaseRun = phaseRunFor(before, { batch_id: batch })
       const requestSource = forced?.original_batch ?? batchFor(root.agent)
       const spec = role === 'implementer' ? parseSpec(approvedDraft ?? args, parent?.spec ? effectiveSpec(parent, workAgents(before)) : undefined) : undefined
       exec.signal.throwIfAborted()
@@ -335,19 +340,19 @@ export function apply(ctx: Context, config: Config): void {
       let queued = routedQueued || ctx.symphonaiBoard.stops.isHeld(root.id)
       if (!queued && !isNew && ctx.agents.get(childId)?.status === 'running')
         throw new Error(`Agent ${childId} is busy. Wait for it to finish.`)
-      if (loopId) {
-        const state = before.loops?.find(loop => loop.id === loopId)?.state
+      if (isPhaseSpec({ batch_id: batch })) {
+        const state = phaseRun?.state
         if (
           state !== 'running' &&
           !(state === 'paused' && ctx.symphonaiBoard.stops.isHeld(root.id)) &&
           !(state === 'needs_attention' && (forced?.resolving || queueItem?.entry.resolving))
         )
-          throw new Error(`Loop ${loopId} is ${state ?? 'unavailable'}; new deliveries are paused.`)
+          throw new Error(`${await phaseName(phaseRun?.phase ?? parent?.phase, phaseRun?.branch ?? 'Phase work')} is ${state ?? 'unavailable'}; new deliveries are paused.`)
       }
       const entry: Entry = queueItem?.entry ?? {
         id: randomUUID(),
         batch_id: batch,
-        loop_id: loopId,
+        phase: phaseRun?.phase ?? parent?.phase,
         resolving: forced?.resolving,
         continuing: forced?.continuing,
         ...(spec
@@ -428,6 +433,7 @@ export function apply(ctx: Context, config: Config): void {
           throw new Error('Each reviewed spec id must exist and have a report.')
         const savedEntry: Entry = queueItem?.entry ?? {
           ...entry,
+          phase: entry.phase ?? sending?.planEntry.phase,
           ...(parent && spec
             ? {
                 spec: {
@@ -491,7 +497,7 @@ export function apply(ctx: Context, config: Config): void {
           ? reviewPrompt(savedEntry, agents)
           : question
             ? questionPrompt(question, specId, args.follows)
-            : await specMessage(savedEntry, !isNew, parent, shared, current.loops?.find(loop => loop.id === savedEntry.loop_id)?.phase)
+            : await specMessage(savedEntry, !isNew, parent, shared, savedEntry.phase)
         const deliveredAgents =
           prior === undefined
             ? [
@@ -519,10 +525,10 @@ export function apply(ctx: Context, config: Config): void {
         const currentEntry = (await ctx.symphonaiBoard.store.read(root.id)).agents
           .find(agent => agent.id === childId)!
           .entries.find(value => value.id === entry.id)!
-        const workspace = await ctx.symphonaiBoard.loops.beforeDelivery(root.id, childId, currentEntry, parent)
-        const loop =
+        const workspace = await ctx.symphonaiBoard.phaseRuns.beforeDelivery(root.id, childId, currentEntry, parent)
+        const phaseRun =
           workspace && review
-            ? (await ctx.symphonaiBoard.store.read(root.id)).loops?.find(loop => loop.id === currentEntry.loop_id)
+            ? phaseRunFor(await ctx.symphonaiBoard.store.read(root.id), currentEntry)
             : undefined
         const message =
           initialMessage +
@@ -530,7 +536,7 @@ export function apply(ctx: Context, config: Config): void {
           (currentEntry.resolving
             ? '\nThe host started the rebase. Edit the conflicted files and report; the host stages and continues the rebase before integrating your report.'
             : '') +
-          (loop ? `\nLoop branch: ${loop.branch}; base: ${loop.base}. Read git diff ${loop.base}..HEAD in ${workspace}.` : '')
+          (phaseRun ? `\nPhase branch: ${phaseRun.branch}; base: ${phaseRun.base}. Read git diff ${phaseRun.base}..HEAD in ${workspace}.` : '')
         const stopLateDelivery = async () => {
           if (!ctx.symphonaiBoard.stops.isHeld(root.id)) return false
           ctx.subagents.interrupt(childId, { kind: 'ancestor', agent: root.agent })
@@ -553,7 +559,7 @@ export function apply(ctx: Context, config: Config): void {
         }
         if (ctx.symphonaiBoard.stops.isHeld(root.id)) throw new Error('Work is stopped.')
         if (!isNew) {
-          if (workspace && ctx.agents.get(childId)) await ctx.symphonaiBoard.loops.directory().set(ctx.agents.get(childId)!, workspace, exec.signal)
+          if (workspace && ctx.agents.get(childId)) await ctx.symphonaiBoard.phaseRuns.directory().set(ctx.agents.get(childId)!, workspace, exec.signal)
           await ctx.subagents.sendMessage(root.agent, childId, [{ type: 'text', text: message }], { signal: deliverySignal })
           if(await stopLateDelivery())return{kind:'stopped',workId:specId,text:`${specId} stopped; waiting for resume.`}
         await recordDelivery(ctx.symphonaiBoard.store, root.id, childId, entry.id, role === 'implementer' ? 'spec' : role === 'reviewer' ? 'review request' : 'question', message, sharedPlan)
@@ -594,9 +600,9 @@ export function apply(ctx: Context, config: Config): void {
             }))
           return { kind: 'stopped', workId: specId, text: `${specId} stopped; waiting for resume.` }
         }
-        if (entry.loop_id)
-          await ctx.symphonaiBoard.loops.decisions.update(root.id, entry.loop_id, loop => ({
-            ...loop,
+        if (phaseRun)
+          await ctx.symphonaiBoard.phaseRuns.decisions.update(root.id, phaseRun.id, phaseRun => ({
+            ...phaseRun,
             state: 'needs_attention',
             reason: `${specId} delivery failed; inspect its saved work.`,
             conflict_spec: specId,

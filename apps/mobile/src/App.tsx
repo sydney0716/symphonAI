@@ -137,15 +137,15 @@ function AgentsPanel({ target, model, back, open }: { target?: Route; model: Mob
     <ScrollView contentContainerStyle={{ padding: theme.spacing.md }}>
       {error ? <Body padded>{error}</Body> : !data ? <Body padded>Loading agents…</Body> : null}
       {target && model.connected && !model.isOnline(target.computer) ? <Body padded>{offlineText(target.computer)}</Body> : null}
-      {data && !error && !data.some(group => group.response.agents.length || group.response.loops.length) &&
+      {data && !error && !data.some(group => group.response.agents.length || group.response.phaseRuns.length) &&
         (!target || model.isOnline(target.computer)) ? <Body padded>{target ? 'No agents in this conversation.' : 'No agents are running.'}</Body> : null}
       {data?.map(({ route, response }) => <View key={routeKey(route)}>
         {!target && response.agents.length ? <Body weight="bold" padded>{model.devices.find(device => device.id === route.computer)?.title}</Body> : null}
         {response.agents.map(agent => <ColumnRow key={agent.id} title={agent.title} columns={[agent.spec, stateLabel(agent.state)]}
           onPress={() => open({ computer: route.computer, id: agent.id, title: agent.title, parent: agent.parent ?? route.id }, agent.model)} />)}
-        {response.loops.map(loop => <View key={loop.id}>
-          <Row title={loop.title} value={stateLabel(loop.state)} />
-          {loop.specs.map(spec => <Row indent={theme.spacing.md} key={spec.id} title={spec.title} value={stateLabel(spec.state)} />)}
+        {response.phaseRuns.map(phaseRun => <View key={phaseRun.id}>
+          <Row title={phaseRun.title} value={stateLabel(phaseRun.state)} />
+          {phaseRun.specs.map(spec => <Row indent={theme.spacing.md} key={spec.id} title={spec.title} value={stateLabel(spec.state)} />)}
         </View>)}
       </View>)}
     </ScrollView>

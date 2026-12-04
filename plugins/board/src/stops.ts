@@ -4,6 +4,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { WorkStore } from './store.js'
+import { phaseName } from './roadmap.js'
 import type {} from './index.js'
 
 /** Public maintenance + inbox operations suppress waking delivery, not merely model requests. */
@@ -108,9 +109,11 @@ export function createStops(ctx: Context, store: WorkStore) {
     }
   }
   const line = async (root: string) => {
-    const stop = (await store.read(root)).stop
+    const { stop, phaseRuns } = await store.read(root)
     if (!stop) return 'Nothing was stopped.'
-    return `${(stop.names ?? stop.interrupted).length ? (stop.names ?? stop.interrupted).join(', ') + ' interrupted; ' : ''}${stop.queued} queued held${stop.loops.length ? '; ' + stop.loops.map(loop => loop.id + ' paused').join(', ') : ''}.`
+    const paused = await Promise.all((phaseRuns ?? []).filter(run => stop.phaseRuns.some(item => item.id === run.id))
+      .map(async run => `${await phaseName(run.phase, run.branch)} paused`))
+    return `${(stop.names ?? stop.interrupted).length ? (stop.names ?? stop.interrupted).join(', ') + ' interrupted; ' : ''}${stop.queued} queued held${paused.length ? '; ' + paused.join(', ') : ''}.`
   }
   const stop = (leader: Agent): Promise<string> => {
     const prior = stopping.get(leader.id)
@@ -151,16 +154,16 @@ export function createStops(ctx: Context, store: WorkStore) {
                   }),
                 agents: running.map(agent => agent.id),
                 queued: current.queue?.filter(item => item.state === 'queued' || item.state === 'held').length ?? 0,
-                loops: (current.loops ?? [])
-                  .filter(loop => loop.state === 'running' || loop.state === 'checking')
-                  .map(loop => ({ id: loop.id, state: loop.state as 'running' | 'checking' })),
+                phaseRuns: (current.phaseRuns ?? [])
+                  .filter(phaseRun => phaseRun.state === 'running' || phaseRun.state === 'checking')
+                  .map(phaseRun => ({ id: phaseRun.id, state: phaseRun.state as 'running' | 'checking' })),
                 notice_due: true,
               },
           queue: current.queue?.map(item =>
             item.state === 'queued' ? { ...item, state: 'held' as const, reason: 'Waiting for resume.' } : item,
           ),
-          loops: current.loops?.map(loop =>
-            loop.state === 'running' || loop.state === 'checking' ? { ...loop, state: 'paused' as const, paused_from: loop.state } : loop,
+          phaseRuns: current.phaseRuns?.map(phaseRun =>
+            phaseRun.state === 'running' || phaseRun.state === 'checking' ? { ...phaseRun, state: 'paused' as const, paused_from: phaseRun.state } : phaseRun,
           ),
           agents: current.agents.map(owner => ({
             ...owner,
@@ -173,7 +176,7 @@ export function createStops(ctx: Context, store: WorkStore) {
         },
         result: undefined,
       }))
-      const checks = ctx.symphonaiBoard.loops.decisions.pauseChecks(leader.id)
+      const checks = ctx.symphonaiBoard.phaseRuns.decisions.pauseChecks(leader.id)
       for (const agent of running) ctx.subagents.interrupt(agent.id, { kind: 'ancestor', agent: leader })
       await Promise.all([...running.map(agent => agent.whenIdle()), checks, ...(host.get(leader.id) ?? [])])
       await writes.get(leader.id)
@@ -194,7 +197,7 @@ export function createStops(ctx: Context, store: WorkStore) {
     }
     if (!snapshot.stop?.active) return 'Work is not stopped.'
     const interrupted = snapshot.stop.interrupted,
-      loops = (snapshot.loops ?? []).filter(loop => loop.state === 'paused').map(loop => loop.id)
+      phaseRuns = (snapshot.phaseRuns ?? []).filter(phaseRun => phaseRun.state === 'paused').map(phaseRun => phaseRun.id)
     held.delete(leader.id)
     controllers.set(leader.id, new AbortController())
     // Held results enter this person's turn as one non-waking message, before recovery notices.
@@ -209,8 +212,8 @@ export function createStops(ctx: Context, store: WorkStore) {
           stop: current.stop ? { ...current.stop, active: false } : undefined,
           held_messages: messages,
           queue: current.queue?.map(item => (item.state === 'held' ? { ...item, state: 'queued' as const } : item)),
-          loops: current.loops?.map(loop =>
-            loop.state === 'paused' ? { ...loop, state: loop.paused_from ?? 'running', paused_from: undefined } : loop,
+          phaseRuns: current.phaseRuns?.map(phaseRun =>
+            phaseRun.state === 'paused' ? { ...phaseRun, state: phaseRun.paused_from ?? 'running', paused_from: undefined } : phaseRun,
           ),
         },
         result: true,
@@ -220,16 +223,16 @@ export function createStops(ctx: Context, store: WorkStore) {
     maintenance.get(leader.id)?.()
     maintenance.delete(leader.id)
 
-    await ctx.symphonaiBoard.loops.recovery.resume(leader)
+    await ctx.symphonaiBoard.phaseRuns.recovery.resume(leader)
     for (const entry of (await store.read(leader.id)).agents
       .flatMap(owner => owner.entries)
       .filter(entry => entry.plan?.decision?.state === 'approved'))
       if (
-        !(await store.read(leader.id)).loops?.some(
-          loop => loop.plan_id === entry.plan_id && !loop.creation_pending && loop.initial_queued !== false,
+        !(await store.read(leader.id)).phaseRuns?.some(
+          phaseRun => phaseRun.plan_id === entry.plan_id && !phaseRun.creation_pending && phaseRun.initial_queued !== false,
         )
       )
-        await ctx.symphonaiBoard.loops.start(leader, entry)
+        await ctx.symphonaiBoard.phaseRuns.start(leader, entry)
     ctx.symphonaiBoard.queue.release(leader.id)
     const current = await store.read(leader.id),
       count = current.queue?.filter(item => item.state === 'queued').length ?? 0
@@ -237,7 +240,9 @@ export function createStops(ctx: Context, store: WorkStore) {
     const continuing = interrupted.filter(id =>
       current.agents.some(owner => owner.entries.some(entry => entry.continuing && entry.follows === id)),
     )
-    return `Resumed: ${continuing.length ? continuing.join(', ') + ' continuing; ' : ''}${count} queued${loops.length ? '; ' + loops.map(id => id + ' ' + current.loops?.find(loop => loop.id === id)?.state).join(', ') : ''}.`
+    const resumed = await Promise.all((current.phaseRuns ?? []).filter(run => phaseRuns.includes(run.id))
+      .map(async run => `${await phaseName(run.phase, run.branch)} ${run.state}`))
+    return `Resumed: ${continuing.length ? continuing.join(', ') + ' continuing; ' : ''}${count} queued${resumed.length ? '; ' + resumed.join(', ') : ''}.`
   }
   const resume = (leader: Agent) => {
     const prior = resuming.get(leader.id)

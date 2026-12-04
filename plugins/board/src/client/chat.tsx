@@ -1,4 +1,4 @@
-import { agentStateLabel, workStateColor } from './presentation.js'
+import { agentStateLabel } from './presentation.js'
 import { useLayoutEffect } from 'react'
 import { hideChatActivity } from './styles.js'
 import type { ComponentType } from 'react'
@@ -7,7 +7,6 @@ import type { ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-chat/client'
 import type { ScopeStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
 import { IconStopFillRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import { TeamIcon, useTeam } from './team.js'
-import { entryTitle } from './lanes.js'
 import { useActivity, resetActivity, readActivity, hiddenTurns, toolName } from './activity.js'
 import type { Actions } from './index.js'
 import { useWork } from './use-work.js'
@@ -28,7 +27,7 @@ function StatusStrip(props: ScopeStandardProps<'session'> & Actions) {
   const role = useRole(props)
   const root = role.onTeam ? role.parent! : props.sessionId
   const { snapshot } = useWork(root, role.leader || role.onTeam)
-  const { members, decision, childRunning: anyRunning } = useTeam(props, root, snapshot)
+  const { members, running, childRunning: anyRunning } = useTeam(props, root, snapshot)
   const chat = props.useChat(value => value)
   const [show, toggle] = useActivity(props.sessionId)
   useLayoutEffect(() => {
@@ -43,17 +42,15 @@ function StatusStrip(props: ScopeStandardProps<'session'> & Actions) {
   if (!role.leader && !role.onTeam) return null
   return <div className="symphonai-status-strip" aria-label="Agents">
     {members.map(member => {
-      const leader = member.id === root
       const state = agentStateLabel[member.state]
-      const work = member.entry ? entryTitle(member.entry) : leader ? decision?.question : undefined
-      const details = [...new Set([member.name, work, state, state !== member.label && member.label, member.queued && `${member.queued} queued`].filter(Boolean))]
+      const work = member.id !== root && member.state !== 'idle' ? member.entry?.spec_id : undefined
+      const details = [member.name, work, state].filter(Boolean)
       const label = details.join('\n')
       return <Tooltip key={member.id} label={label} side="top" portal>
-        <button type="button" aria-label={`${member.name}: ${details.slice(1).join(', ')}`}
-          style={{ color: workStateColor(state) }} onClick={() => props.openAgent(root, member.id)}>
+        <button type="button" aria-label={details.join(', ')} onClick={() => props.openAgent(root, member.id)}>
           <span>{member.name}</span>
-          {work && <span className="symphonai-chat-agent-work">{work}</span>}
-          <TeamIcon state={member.state}/>
+          {work && <span>{work}</span>}
+          {running.has(member.id) && <TeamIcon state="running"/>}
         </button>
       </Tooltip>
     })}

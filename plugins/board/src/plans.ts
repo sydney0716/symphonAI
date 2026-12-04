@@ -1,7 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { WorkStore } from './store.js'
-import type { WorkAgent } from './work.js'
+import { isPhaseSpec, type WorkAgent } from './work.js'
 
 export function resolveDraft(agents: readonly WorkAgent[], id: string, running: (id: string) => boolean, allowWaiting = false, reserved?: string) {
   const match = /^(P[1-9]\d{0,8})\.([1-9]\d{0,2})$/.exec(id)
@@ -16,7 +16,7 @@ export function resolveDraft(agents: readonly WorkAgent[], id: string, running: 
     const dependency = entry.plan.drafts[number - 1]!
     const owner = agents.find(agent => agent.entries.some(entry => entry.spec_id === dependency.sent_as && entry.spec_id !== undefined))
     const latest = owner?.entries.findLast(entry => entry.spec_id === dependency.sent_as || (dependency.sent_as !== undefined && entry.spec_id?.startsWith(`${dependency.sent_as}F`)))
-    if (!dependency.sent_as || !owner || !latest?.report || latest.report.outcome !== 'completed' || latest.loop_id && latest.integration !== 'done' || latest.error || (latest.stop_reason && latest.stop_reason !== 'completed') || (running(owner.id) && owner.entries.at(-1)?.id === latest.id)) { if (!allowWaiting) throw new Error(`Draft ${id} depends on ${entry.plan_id}.${number}; send and complete it first.`); wait_reason ??= `for ${entry.plan_id}.${number} to complete` }
+    if (!dependency.sent_as || !owner || !latest?.report || latest.report.outcome !== 'completed' || isPhaseSpec(latest) && latest.integration !== 'done' || latest.error || (latest.stop_reason && latest.stop_reason !== 'completed') || (running(owner.id) && owner.entries.at(-1)?.id === latest.id)) { if (!allowWaiting) throw new Error(`Draft ${id} depends on ${entry.plan_id}.${number}; send and complete it first.`); wait_reason ??= `for ${entry.plan_id}.${number} to complete` }
   }
   return { planEntry: entry, draft, wait_reason, number: Number(match[2]) }
 }

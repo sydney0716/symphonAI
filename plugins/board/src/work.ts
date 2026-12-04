@@ -104,7 +104,6 @@ export const entrySchema = z.preprocess(
       continuing: z.boolean().optional(),
       stopped: z.boolean().optional(),
       integrating: z.boolean().optional(),
-      loop_id: z.string().optional(),
       request_source: z.string().optional(),
       worktree: z.string().optional(),
       work_branch: z.string().optional(),
@@ -175,11 +174,12 @@ export const queueSchema = z.object({
   state: z.enum(['queued', 'held', 'delivered', 'blocked', 'removed']),
 })
 export type QueueItem = z.infer<typeof queueSchema>
-export const loopSchema = z.preprocess(
+export const phaseRunSchema = z.preprocess(
   phaseRecord,
   z.object({
     phase: phaseLinkSchema.optional(),
     id: z.string(),
+    finished_at: z.number().optional(),
     plan_id: z.string(),
     repo: z.string(),
     branch: z.string(),
@@ -217,9 +217,49 @@ export const loopSchema = z.preprocess(
   }),
 )
 
-export type Loop = z.infer<typeof loopSchema>
+export type PhaseRun = z.infer<typeof phaseRunSchema>
+
+function convertWork(input: unknown): unknown {
+  const record = phaseRecord(input)
+  if (!record || typeof record !== 'object') return record
+  const saved = record as Record<string, unknown>
+  const stop = saved.stop as { loops?: { id: string; state: string }[] } | undefined
+  const legacy = Array.isArray(saved.loops) ? saved.loops : undefined
+  if (!legacy && !Array.isArray(stop?.loops)) {
+    const { phases } = saved
+    return phases && typeof phases === 'object' && !Array.isArray(phases)
+      ? { ...saved, phaseRuns: Object.values(phases) } : record
+  }
+  const byId = new Map<string, PhaseRun>()
+  const byKey = new Map<string, PhaseRun>()
+  for (const raw of legacy ?? []) {
+    const old = phaseRunSchema.parse(raw)
+    if (!/^L[1-9]\d*$/u.test(old.id)) throw new Error('Invalid legacy branch record.')
+    const id = `phase-${old.plan_id}`
+    const phaseRun = { ...old, id, batch_id: `${old.original_batch}/${id}` }
+    byId.set(old.id, phaseRun)
+    byKey.set(phaseRun.phase ? String(phaseRun.phase.key) : id, phaseRun)
+  }
+  const entry = (value: unknown) => {
+    if (!value || typeof value !== 'object') return value
+    const { loop_id, ...rest } = value as Record<string, unknown>
+    const phaseRun = typeof loop_id === 'string' ? byId.get(loop_id) : undefined
+    return phaseRun ? { ...rest, phase: phaseRun.phase ?? rest.phase, batch_id: phaseRun.batch_id } : rest
+  }
+  const agents = Array.isArray(saved.agents) ? saved.agents.map(owner => ({ ...owner,
+    entries: Array.isArray(owner?.entries) ? owner.entries.map(entry) : owner?.entries })) : saved.agents
+  const queue = Array.isArray(saved.queue) ? saved.queue.map(item => ({ ...item, entry: entry(item?.entry) })) : saved.queue
+  const phaseRuns = [...byKey.values()]
+  return { ...saved, agents, queue, phaseRuns, stop: stop && { ...stop,
+    phaseRuns: stop.loops?.flatMap(item => {
+      const phaseRun = byId.get(item.id)
+      return phaseRun ? [{ ...item, id: phaseRun.id }] : []
+    }) ?? [],
+  } }
+}
+
 export const fileSchema = z.preprocess(
-  phaseRecord,
+  convertWork,
   z
     .object({
       phase: phaseLinkSchema.optional(),
@@ -244,13 +284,13 @@ export const fileSchema = z.preprocess(
           names: z.array(z.string()).optional(),
           agents: z.array(z.string()),
           queued: z.number(),
-          loops: z.array(z.object({ id: z.string(), state: z.enum(['running', 'checking']) })),
+          phaseRuns: z.array(z.object({ id: z.string(), state: z.enum(['running', 'checking']) })),
           notice_due: z.boolean(),
         })
         .optional(),
       held_messages: z.array(z.object({ id: z.string(), time: z.number(), text: z.string() })).optional(),
       queue: z.array(queueSchema).optional(),
-      loops: z.array(loopSchema).optional(),
+      phaseRuns: z.array(phaseRunSchema).optional(),
       agents: z
         .array(
           z.object({
@@ -289,6 +329,10 @@ export type Report = z.infer<typeof systemReportSchema> | z.infer<typeof numbere
 export type Entry = z.infer<typeof entrySchema>
 export type WorkAgent = z.infer<typeof fileSchema>['agents'][number]
 export type BoardSnapshot = z.infer<typeof fileSchema> & { error?: string }
+export const isPhaseSpec = (entry?: Pick<Entry, 'batch_id'>) => /\/phase-P[1-9]\d*$/u.test(entry?.batch_id ?? '')
+export function phaseRunFor(snapshot: BoardSnapshot, entry?: Pick<Entry, 'batch_id'>) {
+  return entry?.batch_id ? snapshot.phaseRuns?.find(phaseRun => phaseRun.batch_id === entry.batch_id) : undefined
+}
 export function workAgents(snapshot: BoardSnapshot): WorkAgent[] { return [...snapshot.agents, ...(snapshot.queue ?? []).filter(item => item.state !== 'delivered').map(item => ({ id: item.target_agent ?? `waiting-${item.id}`, label: 'Waiting', role: item.role, entries: [item.entry] }))] }
 export function criteriaFor(spec: Spec): string[] { return typeof spec.acceptance_criteria === 'string' ? [spec.acceptance_criteria] : spec.acceptance_criteria }
 export function checksFor(spec: Spec): string[] { return 'edit' in spec ? spec.checks ?? [] : [] }

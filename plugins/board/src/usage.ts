@@ -4,7 +4,7 @@ import type { SessionLogSnapshot } from '@deepseek-ai/dsh-session-query'
 import { modelKey, type ModelRoute } from './roles.js'
 import { builtInPrice, officialPrice, tokenFields } from './prices.js'
 import { currentLivePrices, startLivePrices } from './live-prices.js'
-import type { BoardSnapshot, Entry } from './work.js'
+import { phaseRunFor, type BoardSnapshot, type Entry } from './work.js'
 
 export { tokenFields } from './prices.js'
 export type Prices = Partial<Record<typeof tokenFields[number], number>>
@@ -14,11 +14,11 @@ type ModelPrices = { prices: Prices; sources: Partial<Record<typeof tokenFields[
 export type UsageTotal = Required<Prices> & { steps: number; unknownSteps: number; estimated: number | null; priceSources: PriceSource[] }
 export type ModelUsage = ModelRoute & UsageTotal
 export type RoleModelUsage = ModelUsage & { role: string }
-export type LoopUsage = UsageTotal & { byRoleModel: RoleModelUsage[] }
+export type PhaseRunUsage = UsageTotal & { byRoleModel: RoleModelUsage[] }
 export interface UsageResponse {
   total: UsageTotal
   items: Record<string, UsageTotal>
-  loops: Record<string, LoopUsage>
+  phaseRuns: Record<string, PhaseRunUsage>
   roles: Record<string, UsageTotal>
   models: ModelUsage[]
 }
@@ -209,7 +209,6 @@ function childAssignments(log: SessionLogSnapshot, entries: Entry[], root: Sessi
 
 function leaderWindows(log: SessionLogSnapshot, snapshot: BoardSnapshot) {
   const results = new Map<string, number>()
-  const finishes = new Map<string, number>()
   const calls = new Set<string>()
   for (const event of ownEvents(log)) {
     if (event.type === 'tool/call' && event.data.name === 'propose_plan') calls.add(event.data.callId)
@@ -221,20 +220,15 @@ function leaderWindows(log: SessionLogSnapshot, snapshot: BoardSnapshot) {
         if (typeof result.planId === 'string') results.set(result.planId, event.time)
       } catch { /* a failed tool result does not establish a decision */ }
     }
-    if (event.type === 'user/message' && event.data.source.kind === 'symphonai-queue') {
-      const block = event.data.content[0]
-      const match = block?.type === 'text' && /^(L\d+) (?:finished on |kept on |discarded:|cancelled, )/.exec(block.text)
-      if (match && !finishes.has(match[1])) finishes.set(match[1], event.time)
-    }
   }
   const plans = snapshot.agents.filter(agent => agent.id === log.session.id).flatMap(agent => agent.entries).filter(entry => entry.plan_id && entry.plan && entry.created_at !== undefined)
   return {
     plans: plans.map(entry => ({ id: entry.plan_id!, start: entry.created_at!, end: results.get(entry.plan_id!) ?? (entry.plan?.decision ? entry.created_at! : Infinity) })),
-    loops: (snapshot.loops ?? []).map(loop => {
-      const start = results.get(loop.plan_id) ?? snapshot.agents.flatMap(agent => agent.entries).find(entry => entry.loop_id === loop.id)?.created_at
-      const pausedAt = loop.state === 'paused' && snapshot.stop?.active ? snapshot.stop.time : undefined
-      const end = finishes.get(loop.id) ?? loop.merged?.time ?? pausedAt ?? (['kept', 'discarded', 'cancelled'].includes(loop.state) ? start : Infinity)
-      return { id: loop.id, start: start ?? Infinity, end: end ?? Infinity }
+    phaseRuns: (snapshot.phaseRuns ?? []).map(phaseRun => {
+      const start = results.get(phaseRun.plan_id) ?? snapshot.agents.flatMap(agent => agent.entries).find(entry => entry.batch_id === phaseRun.batch_id)?.created_at
+      const pausedAt = phaseRun.state === 'paused' && snapshot.stop?.active ? snapshot.stop.time : undefined
+      const end = phaseRun.finished_at ?? phaseRun.merged?.time ?? pausedAt ?? (['kept', 'discarded', 'cancelled'].includes(phaseRun.state) ? start : Infinity)
+      return { id: phaseRun.id, start: start ?? Infinity, end: end ?? Infinity }
     }),
   }
 }
@@ -264,9 +258,9 @@ export async function conversationUsage(ctx: Context, root: SessionId, snapshot:
   const roles = new Map<string, UsageTotal>()
   const models = new Map<string, ModelUsage>()
   const windows = leaderWindows(leader, snapshot)
-  const planLoops = new Map(snapshot.loops?.map(loop => [loop.plan_id, loop.id]))
-  const loops = new Map<string, { total: UsageTotal; rows: Map<string, RoleModelUsage> }>()
-  for (const loop of snapshot.loops ?? []) loops.set(loop.id, { total: emptyUsage(), rows: new Map() })
+  const planPhaseRuns = new Map(snapshot.phaseRuns?.map(phaseRun => [phaseRun.plan_id, phaseRun.id]))
+  const phaseRuns = new Map<string, { total: UsageTotal; rows: Map<string, RoleModelUsage> }>()
+  for (const phaseRun of snapshot.phaseRuns ?? []) phaseRuns.set(phaseRun.id, { total: emptyUsage(), rows: new Map() })
   const total = emptyUsage()
   for (const log of logs) {
     const owner = owners.get(log.session.id)
@@ -280,10 +274,10 @@ export async function conversationUsage(ctx: Context, root: SessionId, snapshot:
         ? starts[delivery].seq! < event.seq : starts[delivery].time <= time)) delivery++
       const entry = starts[delivery - 1]?.entry
       const plan = isLeader ? windows.plans.findLast(window => window.start <= time && time < window.end) : undefined
-      const loopId = isLeader
-        ? plan ? planLoops.get(plan.id) : windows.loops.filter(window => window.start <= time && time < window.end).sort((a, b) => b.start - a.start)[0]?.id
-        : entry?.loop_id
-      const item = plan?.id ?? (entry ? itemId(entry) : isLeader ? loopId ? `${loopId}:leader` : 'leader' : `${log.session.id}:unassigned`)
+      const phaseRunId = isLeader
+        ? plan ? planPhaseRuns.get(plan.id) : windows.phaseRuns.filter(window => window.start <= time && time < window.end).sort((a, b) => b.start - a.start)[0]?.id
+        : phaseRunFor(snapshot, entry)?.id
+      const item = plan?.id ?? (entry ? itemId(entry) : isLeader ? phaseRunId ? `${phaseRunId}:leader` : 'leader' : `${log.session.id}:unassigned`)
       const route = routeFor(event)
       const key = modelKey(route)
       const usage = stepUsage(event, price(route, promptTokens(event)))
@@ -291,14 +285,14 @@ export async function conversationUsage(ctx: Context, root: SessionId, snapshot:
       if (!roles.has(role)) roles.set(role, emptyUsage())
       if (!models.has(key)) models.set(key, { ...route, ...emptyUsage() })
       for (const group of [total, items.get(item)!, roles.get(role)!, models.get(key)!]) addUsage(group, usage)
-      const loop = loopId ? loops.get(loopId) : undefined
-      if (loop) {
+      const phaseRun = phaseRunId ? phaseRuns.get(phaseRunId) : undefined
+      if (phaseRun) {
         const row = JSON.stringify([role, key])
-        if (!loop.rows.has(row)) loop.rows.set(row, { role, ...route, ...emptyUsage() })
-        addUsage(loop.total, usage)
-        addUsage(loop.rows.get(row)!, usage)
+        if (!phaseRun.rows.has(row)) phaseRun.rows.set(row, { role, ...route, ...emptyUsage() })
+        addUsage(phaseRun.total, usage)
+        addUsage(phaseRun.rows.get(row)!, usage)
       }
     }
   }
-  return { total, items: Object.fromEntries(items), roles: Object.fromEntries(roles), models: [...models.values()], loops: Object.fromEntries([...loops].map(([id, loop]) => [id, { ...loop.total, byRoleModel: [...loop.rows.values()] }])) }
+  return { total, items: Object.fromEntries(items), roles: Object.fromEntries(roles), models: [...models.values()], phaseRuns: Object.fromEntries([...phaseRuns].map(([id, phaseRun]) => [id, { ...phaseRun.total, byRoleModel: [...phaseRun.rows.values()] }])) }
 }

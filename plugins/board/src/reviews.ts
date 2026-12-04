@@ -28,7 +28,7 @@ export function createReviewCoordinator(ctx: Context, store: WorkStore) {
   const lifetime = new AbortController()
   const notify = (leader: Agent, text: string) => leader.steer({ id: randomUUID() as Parameters<Agent['steer']>[0]['id'], role: 'user', source: { kind: 'symphonai-review' }, content: [{ type: 'text', text }] })
   const check = async (root: string) => {
-    if (ctx.symphonaiBoard.stops.isHeld(root) || ctx.symphonaiBoard.loops.recovery.isRecovering(root) || executing.get(root)?.size || lifetime.signal.aborted) return
+    if (ctx.symphonaiBoard.stops.isHeld(root) || ctx.symphonaiBoard.phaseRuns.recovery.isRecovering(root) || executing.get(root)?.size || lifetime.signal.aborted) return
     const leader = ctx.agents.get(root as Agent['id'])
     if (!leader || ctx.agentPresets.composedPreset(leader.ctx) !== 'leader') return
     const children = await directChildren(ctx,leader.id,lifetime.signal)
@@ -39,8 +39,8 @@ export function createReviewCoordinator(ctx: Context, store: WorkStore) {
     const entries = snapshot.agents.flatMap(agent => agent.entries)
     const batches = [...new Set(entries.flatMap(entry => entry.batch_id ? [entry.batch_id] : []))]
     for (const batch of batches) {
-      const loop=snapshot.loops?.find(loop=>loop.batch_id===batch)
-      if(loop&&loop.state!=='running')continue
+      const phaseRun=snapshot.phaseRuns?.find(phaseRun=>phaseRun.batch_id===batch)
+      if(phaseRun&&phaseRun.state!=='running')continue
       const specs = entries.filter(entry => entry.batch_id === batch && entry.spec_id && entry.report)
       const reviews = entries.filter(entry => entry.batch_id === batch && entry.review).sort((a, b) => a.review!.round - b.review!.round)
       const last = reviews.at(-1)

@@ -3,21 +3,21 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { WorkStore } from './store.js'
 
 export function createBusy(ctx: Context, store: WorkStore) {
-  const activeLoops = new Set<string>()
+  const activePhaseRuns = new Set<string>()
   const listeners = new Set<(busy: boolean) => void>()
   let current = false
   let disposed = false
   const refresh = () => {
     if (disposed) return
-    const next = activeLoops.size > 0 || ctx.agents.list().some(agent => agent.status === 'running')
+    const next = activePhaseRuns.size > 0 || ctx.agents.list().some(agent => agent.status === 'running')
     if (next === current) return
     current = next
     for (const listener of listeners) listener(next)
   }
   const changed = async (id: string) => {
-    const { loops } = await store.read(id)
-    if (loops?.some(loop => loop.state === 'running' || loop.state === 'checking')) activeLoops.add(id)
-    else activeLoops.delete(id)
+    const { phaseRuns } = await store.read(id)
+    if (phaseRuns?.some(phaseRun => phaseRun.state === 'running' || phaseRun.state === 'checking')) activePhaseRuns.add(id)
+    else activePhaseRuns.delete(id)
     refresh()
   }
   const initial = (async () => {
@@ -29,7 +29,7 @@ export function createBusy(ctx: Context, store: WorkStore) {
     for (const name of entries) {
       if (/^[A-Za-z0-9][A-Za-z0-9_-]{0,199}\.json$/.test(name)) await changed(name.slice(0, -5))
     }
-  })().catch(() => { ctx.logger('symphonai-board').warn('Could not read persisted loop activity.') })
+  })().catch(() => { ctx.logger('symphonai-board').warn('Could not read persisted phase activity.') })
   for (const event of ['agent/status', 'agent/created', 'agent/disposed'] as const) {
     ctx.on(event, () => { queueMicrotask(refresh) }, { global: true })
   }

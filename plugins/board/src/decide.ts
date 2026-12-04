@@ -4,6 +4,7 @@ import { z } from 'zod'
 import type { PendingDecision } from './work.js'
 import { validateSessionId } from './store.js'
 import { mergeWork } from './decisions.js'
+import { phaseName } from './roadmap.js'
 
 type Answer = { answers: { id: string; selected: string[]; custom?: string }[] }
 const registry = new Map<string, { item: PendingDecision; answer(value: Answer): void }>()
@@ -53,8 +54,8 @@ export async function askWithPanel(
 
 const bodySchema = z.discriminatedUnion('kind', [
   z.object({ session: z.string(), kind: z.literal('answer'), key: z.string(), selected: z.tuple([z.string()]), custom: z.string().optional() }),
-  z.object({ session: z.string(), kind: z.literal('merge'), loop: z.string() }),
-  z.object({ session: z.string(), kind: z.literal('leave'), loop: z.string() }),
+  z.object({ session: z.string(), kind: z.literal('merge'), phaseRun: z.string() }),
+  z.object({ session: z.string(), kind: z.literal('leave'), phaseRun: z.string() }),
 ])
 const limit = 16 * 1024
 const stopped = 'Work is stopped. Resume work first.'
@@ -101,16 +102,16 @@ export function decisionHandler(ctx: Context, reject: (request: IncomingMessage)
         pending.answer({ answers: [{ id: input.key, selected: input.selected, ...(custom ? { custom } : {}) }] })
         return send(200, 'Answer recorded.')
       }
-      const loop = (await board.store.read(input.session)).loops?.find(loop => loop.id === input.loop)
-      if (!loop || loop.state !== 'kept') return send(400, "Only a finished loop's branch can be merged.")
-      if (input.kind === 'merge') return send(200, await mergeWork(ctx, input.session, loop.branch, undefined, loop.id))
+      const phaseRun = (await board.store.read(input.session)).phaseRuns?.find(phaseRun => phaseRun.id === input.phaseRun)
+      if (!phaseRun || phaseRun.state !== 'kept') return send(400, "Only a finished phase's branch can be merged.")
+      if (input.kind === 'merge') return send(200, await mergeWork(ctx, input.session, phaseRun.branch, undefined, phaseRun.id))
       await board.store.transact(input.session, current => {
         if (current.stop?.active || board.stops.isHeld(input.session)) throw new Error(stopped)
-        const target = current.loops?.find(value => value.id === input.loop)
-        if (!target || target.state !== 'kept' || target.merged) throw new Error('This loop cannot be left on its branch.')
-        return { data: { ...current, loops: current.loops?.map(value => value.id === input.loop ? { ...value, left: true } : value) }, result: undefined }
+        const target = current.phaseRuns?.find(value => value.id === input.phaseRun)
+        if (!target || target.state !== 'kept' || target.merged) throw new Error('This phase cannot be left on its branch.')
+        return { data: { ...current, phaseRuns: current.phaseRuns?.map(value => value.id === input.phaseRun ? { ...value, left: true } : value) }, result: undefined }
       })
-      return send(200, 'Left on ' + loop.branch + '.')
+      return send(200, `${await phaseName(phaseRun.phase, phaseRun.branch)} was left on branch ${phaseRun.branch}.`)
     } catch (error) {
       return send(400, error instanceof z.ZodError || error instanceof SyntaxError ? 'Invalid decision body.' : error instanceof Error ? error.message : 'Decision could not be applied.')
     }

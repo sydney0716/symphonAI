@@ -60,7 +60,7 @@ export function apply(ctx: Context): void {
   type Continuation = { continuing?: boolean; follows?: string }
   type SavedEntry = {
     stopped?: boolean
-    loop_id?: string
+    batch_id?: string
     spec_id?: string
     question_id?: string
     review_id?: string
@@ -81,11 +81,11 @@ export function apply(ctx: Context): void {
     store: {
       read(root: string): Promise<{
         agents: { id: string; role?: string; entries: SavedEntry[] }[]
-        loops?: { id: string; state: string; cancel_requested?: boolean }[]
+        phaseRuns?: { batch_id: string; state: string; cancel_requested?: boolean }[]
         queue?: { work_id: string; role: string; state: string; target_agent?: string; entry: Continuation }[]
       }>
     }
-    loops: { decisions: { isCheckingAgent(id: string): boolean } }
+    phaseRuns: { decisions: { isCheckingAgent(id: string): boolean } }
   }
   interface RoutingSessions {
     observeSession(id: Child['id'], options: { signal: AbortSignal }): Promise<Disposable & {
@@ -169,7 +169,7 @@ export function apply(ctx: Context): void {
     const mode = (ctx.agentPresets.serviceFor(agent, 'planMode' as string & keyof Context) as {
       get(caller: RoutingAgent): { active: boolean; pending?: boolean }
     }).get(agent)
-    // Approval selects off before a loop queues drafts in this same turn.
+    // Approval selects off before a phase queues drafts in this same turn.
     if ((args.role ?? 'implementer') === 'implementer' && (mode.pending ?? mode.active)) {
       return 'Plan mode is on: propose the plan with propose_plan. Work starts when the person approves it.'
     }
@@ -183,8 +183,9 @@ export function apply(ctx: Context): void {
     const unfinished = new Set(saved.agents.filter(owner => {
       const entry = owner.entries.at(-1)
       if (!entry?.spec || entry.report || entry.error || entry.stop_reason || isCurrent(entry.spec_id)) return false
-      return !(entry.loop_id && saved.loops?.some(loop => loop.id === entry.loop_id &&
-        (loop.cancel_requested || ['kept', 'discarded', 'cancelled'].includes(loop.state))))
+      const phaseRun = saved.phaseRuns?.find(run => run.batch_id === entry.batch_id)
+      if (!phaseRun) return !/\/phase-P[1-9]\d*$/u.test(entry.batch_id ?? '')
+      return !(phaseRun.cancel_requested || ['kept', 'discarded', 'cancelled'].includes(phaseRun.state))
     }).map(owner => owner.id))
     for (const item of saved.queue ?? []) {
       if (item.state === 'queued' && item.entry.continuing && item.target_agent && !isCurrent(item.entry.follows)) {
@@ -299,7 +300,7 @@ export function apply(ctx: Context): void {
       const saved = await service.store.read(agent.id)
       const unfinished = unfinishedAgents(saved, pendingItem?.entry)
       const busy = (id: Child['id']) => ctx.agents.get(id)?.status === 'running' || claims.has(id) ||
-        unfinished.has(id) || service.loops.decisions.isCheckingAgent(id)
+        unfinished.has(id) || service.phaseRuns.decisions.isCheckingAgent(id)
       const active = new Set([
         ...roster.filter(child => busy(child.id)).map(child => child.id),
         ...[...team.pending.values()].filter(claim => claim.role === role).map(claim => claim.id),
@@ -344,7 +345,7 @@ export function apply(ctx: Context): void {
       if (draft?.wait_reason) return wait(role, draft.wait_reason, target)
       if (active.size >= limit) return wait(role, `for a free ${role}`, target)
       if (stopped) return wait(role, 'for resume', target)
-      if (forced && !forced.immediate) return wait(role, 'for loop delivery', target)
+      if (forced && !forced.immediate) return wait(role, 'for phase delivery', target)
       const isNew = id === undefined || resumeNew
       if (isNew) {
         const occupied = new Set([

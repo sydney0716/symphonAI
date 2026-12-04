@@ -1,10 +1,9 @@
 import { InlineWarning } from './inline-warning.js'
-import { LoopCost } from './usage.js'
-import type { LoopUsage } from '../usage.js'
+import { PhaseRunCost } from './usage.js'
+import type { PhaseRunUsage } from '../usage.js'
 import type { ReactNode } from 'react'
-import type { Entry, Spec } from '../work.js'
-import { CheckRows, FindingRows, WorkEntry } from './entry.js'
-import { Changes } from './diff.js'
+import { criteriaFor, type Spec } from '../work.js'
+import { FindingRows, WorkEntry } from './entry.js'
 import { cardWarning, workStateColor } from './presentation.js'
 import type { Card } from './lanes.js'
 
@@ -29,30 +28,36 @@ function SpecFields({ spec }: { spec: Spec }) {
   </>
 }
 
-function Report({ report }: { report: NonNullable<Entry['report']> }) {
-  return <section>
-    <h4>Report</h4>
-    {'criteria' in report && <ol>{report.criteria.map(item => <li key={item.number}>{item.met ? '✓' : '✗'} {item.evidence}</li>)}</ol>}
-    {'checks' in report && report.checks && <CheckRows checks={report.checks}/>}
-    {'validation' in report && <p>{report.validation}</p>}
-    <p>{report.summary}</p>
-    {report.risks_and_notes && <p>{report.risks_and_notes}</p>}
-  </section>
-}
-
-export function CardDetail({ card, cards, session, open, back, conversation, actions, loopUsage, overviewFor }: {
-  card: Card; loopUsage?: LoopUsage; cards: Card[]; session: string; open(id: string): void; back(): void; conversation?(id: string): void; actions?: ReactNode
+export function CardDetail({ card, cards, open, back, conversation, actions, phaseRunUsage, overviewFor }: {
+  card: Card; phaseRunUsage?: PhaseRunUsage; cards: Card[]; session: string; open(id: string): void; back(): void; conversation?(id: string): void; actions?: ReactNode
   overviewFor(id: string): Card['overview']
 }) {
-  const { entry, loop, queue } = card
+  const { entry, phaseRun, queue } = card
+  if (entry?.spec) {
+    const report = queue ? undefined : entry.report
+    const results = report && 'criteria' in report ? new Map(report.criteria.map(item => [item.number, item.met])) : undefined
+    const state = overviewFor(card.id) ?? 'Planned'
+    const label = `${card.id} ${card.title} (${state})`
+    return <article className="symphonai-work-entry" id={`symphonai-${card.id}`}>
+      <button onClick={back}>← Back</button>
+      <h3 title={label} aria-label={label} style={{ color: workStateColor(state) }}><strong>{card.id}</strong> {card.title}</h3>
+      <h4>Goal</h4><p>{entry.spec.goal}</p>
+      <h4>Acceptance criteria</h4>
+      <ol>{criteriaFor(entry.spec).map((criterion, index) => {
+        const met = results ? results.get(index + 1) : report && index === 0 ? report.outcome === 'completed' : undefined
+        return <li key={index}>{met !== undefined && <><span role="img" aria-label={met ? 'Met' : 'Unmet'}>{met ? '✓' : '✗'}</span>{' '}</>}{criterion}</li>
+      })}</ol>
+      {report && <><h4>Summary</h4><p>{report.summary}</p></>}
+    </article>
+  }
   const link = (id: string, title: ReactNode = id) => cards.some(card => card.id === id)
     ? <a href={`#symphonai-${id}`} onClick={event => { event.preventDefault(); open(id) }}>{title}</a>
     : <span>{title}</span>
   const plan = entry?.plan
-  if (loop) {
-    const title = `${card.id} ${card.title}`
+  if (phaseRun) {
+    const title = card.title
     const label = `${title} (${card.state})`
-    const specs = cards.filter(item => item.entry?.spec && item.entry.loop_id === loop.id)
+    const specs = cards.filter(item => item.entry?.spec && item.entry.batch_id === phaseRun.batch_id)
     specs.sort((a,b) => Number(a.entry?.draft_id?.split('.')[1] ?? Infinity) - Number(b.entry?.draft_id?.split('.')[1] ?? Infinity))
     return <article className="symphonai-work-entry" id={`symphonai-${card.id}`}>
       <button onClick={back}>← Back</button>
@@ -65,10 +70,10 @@ export function CardDetail({ card, cards, session, open, back, conversation, act
           <strong>{item.id}</strong> {item.title}
         </a></li>
       })}</ul></>}
-      {!loop.merged && (loop.state === 'kept' && !loop.left ? actions : <div className="symphonai-decisions">
+      {!phaseRun.merged && (phaseRun.state === 'kept' && !phaseRun.left ? actions : <div className="symphonai-decisions">
         <button type="button" disabled>Merge</button><button type="button" disabled>Leave on branch</button>
       </div>)}
-      {loopUsage && <LoopCost loop={loopUsage}/>}
+      {phaseRunUsage && <PhaseRunCost phaseRun={phaseRunUsage}/>}
     </article>
   }
   return <article className="symphonai-work-entry" id={`symphonai-${card.id}`}>
@@ -79,14 +84,6 @@ export function CardDetail({ card, cards, session, open, back, conversation, act
     {card.owner && conversation && <button onClick={() => conversation(card.owner!)}>Open conversation</button>}
     {actions}
     {entry?.follows && <p>Parent {link(entry.follows)}</p>}
-    {entry?.spec && <>
-      {entry.request && <><h4>Request</h4><blockquote>{entry.request}</blockquote></>}
-      <SpecFields spec={entry.spec}/>
-      {!queue && entry.report && <><Report report={entry.report}/><Changes key={entry.id} session={session} item={entry.id}/></>}
-      {!queue && cards.some(item => item.entry?.follows === card.id) && <><h4>Follow-ups</h4><ul>{cards.filter(item => item.entry?.follows === card.id).map(item => <li key={item.id}>{link(item.id, <><strong>{item.id}</strong> {item.title}</>)}</li>)}</ul></>}
-      <Collapsed title="Context">{entry.spec.context}</Collapsed>
-      <Collapsed title="Contract">{entry.spec.contract}</Collapsed>
-    </>}
     {entry?.question && <>
       <p>{entry.question.question}</p>
       <Collapsed title="Context">{entry.question.context}</Collapsed>
@@ -113,6 +110,6 @@ export function CardDetail({ card, cards, session, open, back, conversation, act
         <details><summary>{draft.description}</summary><SpecFields spec={draft}/><p>{draft.context}</p><p>{draft.contract}</p>{draft.cwd && <p>{draft.cwd}</p>}</details>
       </section>)}
     </>}
-    {entry && !entry.spec && !entry.question && !entry.review && !entry.plan && <WorkEntry entry={entry} waiting={card.lane === 'Running'}/>}
+    {entry && !entry.question && !entry.review && !entry.plan && <WorkEntry entry={entry} waiting={card.lane === 'Running'}/>}
   </article>
 }

@@ -28,7 +28,7 @@ const question: PhoneDecision = {
 const agents: Agents = { agents: [
   { id: 'editor', parent: 'release', title: 'Release editor', role: 'Writer', state: 'running', spec: 'Write the overview' },
   { id: 'reviewer', parent: 'release', title: 'Upgrade reviewer', role: 'Reviewer', state: 'finished', spec: 'Check the upgrade instructions' },
-], loops: [] }
+], phaseRuns: [] }
 const ports: Preview[] = [
   { id: 'site', name: 'Documentation', port: 4173, state: 'running', address: 'https://4173.home.example.net:8443/' },
   { id: 'draft', name: 'Draft site', port: 5173, state: 'stopped', address: 'https://5173.home.example.net:8443/' },
@@ -113,7 +113,7 @@ export const transport: Transport = {
       if (area === 'conversations') return base[id] ?? { items: [], running: false }
       if (area === 'agents') return {
         agents: agents.agents.filter(agent => url.searchParams.has('running') ? agent.state === 'running' : agent.parent === url.searchParams.get('conversation')),
-        loops: [],
+        phaseRuns: [],
       }
       if (area === 'previews') return { previews: ports }
     } else {

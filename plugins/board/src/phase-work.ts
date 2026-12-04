@@ -6,8 +6,9 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { git, serial, repository, branchName, uniquePath, exclude, prepare, exists } from './git.js'
 import type { WorkStore } from './store.js'
-import type { BoardSnapshot, Entry, Loop } from './work.js'
+import { isPhaseSpec, phaseRunFor, type BoardSnapshot, type Entry, type PhaseRun } from './work.js'
 import type {} from './index.js'
+import { phaseName, resolvePhase } from './roadmap.js'
 interface Directory {
   ensure(agent: Agent, signal?: AbortSignal): Promise<string>
   set(agent: Agent, path: string, signal?: AbortSignal): Promise<string>
@@ -26,14 +27,14 @@ export function reviewPending(snapshot: BoardSnapshot, batch: string): boolean {
         fresh.some(entry => entry.follows && last.review!.spec_ids.includes(entry.follows))))
   )
 }
-export function createLoops(ctx: Context, store: WorkStore) {
+export function createPhaseRuns(ctx: Context, store: WorkStore) {
   const workspaces = createWorkspaces(ctx),
     decisions = createDecisions(ctx, store),
     recovery = createRecovery(ctx, store)
   const directory = () => ctx.get('workingDirectory') as Directory
-  const update = async (root: string, id: string, change: (loop: Loop) => Loop) =>
+  const update = async (root: string, id: string, change: (phaseRun: PhaseRun) => PhaseRun) =>
     store.transact(root, current => ({
-      data: { ...current, loops: current.loops?.map(loop => (loop.id === id ? change(loop) : loop)) },
+      data: { ...current, phaseRuns: current.phaseRuns?.map(phaseRun => (phaseRun.id === id ? change(phaseRun) : phaseRun)) },
       result: undefined,
     }))
   const entryUpdate = async (root: string, id: string, change: (entry: Entry) => Entry) =>
@@ -56,14 +57,24 @@ export function createLoops(ctx: Context, store: WorkStore) {
   }
   const starting = new Map<string, Promise<string>>()
   const startPlan = async (leader: Agent, planEntry: Entry) => {
-    const stopped = () => ctx.symphonaiBoard.stops.isHeld(leader.id),
-      waiting = () => `${planEntry.plan_id} approved; waiting for resume.`
+    const stopped = () => ctx.symphonaiBoard.stops.isHeld(leader.id)
+    const link = planEntry.phase
+    const name = await phaseName(link, 'Approved work')
+    const waiting = () => `${name} approved; waiting for resume.`
     if (stopped()) return waiting()
-    let loop = (await store.read(leader.id)).loops?.find(loop => loop.plan_id === planEntry.plan_id)
-    if (loop && !loop.creation_pending && loop.initial_queued !== false)
-      return `${loop.id} ${loop.state} ${loop.plan_id} on ${loop.branch}.`
-    const assessment = loop ? { info: { repo: loop.repo, base: loop.base } } : await preview(leader, planEntry)
-    if (!assessment.info) return `${planEntry.plan_id} approved: no git commit; send the approved drafts in the project folder.`
+    const snapshot = await store.read(leader.id)
+    let phaseRun = snapshot.phaseRuns?.find(run => run.plan_id === planEntry.plan_id)
+    if (!phaseRun) {
+      const latest = snapshot.agents.flatMap(agent => agent.entries).findLast(entry =>
+        entry.phase?.key === link?.key && entry.phase?.project === link?.project && entry.plan?.decision?.state === 'approved')
+      const phase = link && await resolvePhase(link).catch(() => undefined)
+      if (!phase || latest?.id !== planEntry.id || phase.runs?.at(-1)?.session !== leader.id)
+        return `${name} is no longer the current plan.`
+    }
+    if (phaseRun && !phaseRun.creation_pending && phaseRun.initial_queued !== false)
+      return `${name} is ${phaseRun.state} on branch ${phaseRun.branch}.`
+    const assessment = phaseRun ? { info: { repo: phaseRun.repo, base: phaseRun.base } } : await preview(leader, planEntry)
+    if (!assessment.info) return `${name} approved: no git commit; send the approved drafts in the project folder.`
     const checked = async (cwd: string, ...args: string[]) => {
       if (stopped()) throw new Error('Work is stopped.')
       return git(cwd, ...args)
@@ -71,13 +82,12 @@ export function createLoops(ctx: Context, store: WorkStore) {
     try {
       await serial(assessment.info.repo, async () => {
         if (stopped()) return
-        if (!loop) {
-          const snapshot = await store.read(leader.id),
-            id = `L${1 + Math.max(0, ...(snapshot.loops ?? []).map(loop => Number(loop.id.slice(1))))}`,
+        if (!phaseRun) {
+          const id = `phase-${planEntry.plan_id}`,
             branch = await branchName(assessment.info!.repo, planEntry.plan!.summary),
             path = await uniquePath(assessment.info!.repo, id),
             original_batch = planEntry.batch_id ?? `initial:${leader.id}`
-          loop = {
+          phaseRun = {
             id,
             phase: planEntry.phase,
             plan_id: planEntry.plan_id!,
@@ -94,50 +104,50 @@ export function createLoops(ctx: Context, store: WorkStore) {
           await store.transact(leader.id, current => ({
             data: {
               ...current,
-              loops: [
-                ...(current.loops ?? []),
-                stopped() ? { ...loop!, state: 'paused' as const, paused_from: 'running' as const } : loop!,
+              phaseRuns: [
+                ...(current.phaseRuns ?? []).filter(run => !link || run.phase?.key !== link.key || run.phase.project !== link.project),
+                stopped() ? { ...phaseRun!, state: 'paused' as const, paused_from: 'running' as const } : phaseRun!,
               ],
             },
             result: undefined,
           }))
         }
-        if (loop.creation_pending) {
+        if (phaseRun.creation_pending) {
           if (stopped()) return
-          await exclude(loop.repo)
+          await exclude(phaseRun.repo)
           try {
-            await checked(loop.repo, 'show-ref', '--verify', '--quiet', 'refs/heads/' + loop.branch)
+            await checked(phaseRun.repo, 'show-ref', '--verify', '--quiet', 'refs/heads/' + phaseRun.branch)
           } catch (error) {
             if (stopped()) throw error
-            await checked(loop.repo, 'branch', loop.branch, loop.base)
+            await checked(phaseRun.repo, 'branch', phaseRun.branch, phaseRun.base)
           }
-          if (!(await exists(loop.integration_path))) await checked(loop.repo, 'worktree', 'add', loop.integration_path, loop.branch)
+          if (!(await exists(phaseRun.integration_path))) await checked(phaseRun.repo, 'worktree', 'add', phaseRun.integration_path, phaseRun.branch)
           if (stopped()) return
-          const warnings = await prepare(loop.repo, loop.integration_path)
-          await update(leader.id, loop.id, value => ({ ...value, creation_pending: false, warnings }))
+          const warnings = await prepare(phaseRun.repo, phaseRun.integration_path)
+          await update(leader.id, phaseRun.id, value => ({ ...value, creation_pending: false, warnings }))
         }
       })
-      if (stopped() || !loop) return waiting()
+      if (stopped() || !phaseRun) return waiting()
       const latest = (await store.read(leader.id)).agents.flatMap(owner => owner.entries).find(entry => entry.id === planEntry.id)!
       await ctx.symphonaiBoard.queue.enqueuePlan(
         leader,
         latest.plan!.drafts.flatMap((draft, index) =>
           draft.sent_as ? [] : [{ draft: `${planEntry.plan_id}.${index + 1}`, follows: 'new' }],
         ),
-        { loop_id: loop.id, batch_id: loop.batch_id, original_batch: loop.original_batch, stopSensitive: true },
+        { batch_id: phaseRun.batch_id, original_batch: phaseRun.original_batch, stopSensitive: true },
       )
-      await update(leader.id, loop.id, value => ({ ...value, initial_queued: true }))
+      await update(leader.id, phaseRun.id, value => ({ ...value, initial_queued: true }))
     } catch {
       if (stopped()) return waiting()
-      if (!loop) throw new Error('Could not start the loop.')
-      await update(leader.id, loop.id, value => ({
+      if (!phaseRun) throw new Error('Could not start the phase.')
+      await update(leader.id, phaseRun.id, value => ({
         ...value,
         state: 'needs_attention',
-        reason: 'Could not prepare the loop or queue all drafts.',
+        reason: 'Could not prepare the phase or queue all drafts.',
       }))
-      return `${loop.id} could not prepare the loop or queue all drafts. Tell the person what broke in one or two lines.`
+      return `${name} could not prepare its branch or queue all drafts. Tell the person what broke in one or two lines.`
     }
-    return `${loop.id} running ${planEntry.plan_id} on ${loop.branch}: ${planEntry.plan!.drafts.length} specs queued.`
+    return `${name} is running on branch ${phaseRun.branch}: ${planEntry.plan!.drafts.length} specs queued.`
   }
   const start = (leader: Agent, entry: Entry) => {
     const key = `${leader.id}:${entry.id}`,
@@ -149,7 +159,7 @@ export function createLoops(ctx: Context, store: WorkStore) {
   }
   const beforeDelivery = async (root: string, child: string, entry: Entry, parent?: Entry): Promise<string | undefined> => {
     if (ctx.symphonaiBoard.stops.isHeld(root)) throw new Error('Work is stopped.')
-    if (!entry.loop_id) {
+    if (!isPhaseSpec(entry)) {
       const leader = ctx.agents.get(root as Agent['id'])
       if (!leader) return undefined
       const project = await directory().ensure(leader),
@@ -162,29 +172,29 @@ export function createLoops(ctx: Context, store: WorkStore) {
       workspaces.set(child, path)
       return path
     }
-    const loop = (await store.read(root)).loops?.find(loop => loop.id === entry.loop_id)
-    if (!loop) throw new Error('Loop is unavailable.')
+    const phaseRun = phaseRunFor(await store.read(root), entry)
+    if (!phaseRun) throw new Error('Phase work is unavailable.')
     if (entry.review) {
-      workspaces.set(child, loop.integration_path)
-      await entryUpdate(root, entry.id, value => ({ ...value, worktree: loop.integration_path }))
-      return loop.integration_path
+      workspaces.set(child, phaseRun.integration_path)
+      await entryUpdate(root, entry.id, value => ({ ...value, worktree: phaseRun.integration_path }))
+      return phaseRun.integration_path
     }
     if (!entry.spec) return undefined
     let path = parent?.worktree,
       branch = parent?.work_branch
-    await serial(loop.repo, async () => {
+    await serial(phaseRun.repo, async () => {
       if (!path || !(await exists(path))) {
-        path = path && !(await exists(path)) ? path : await uniquePath(loop.repo, entry.spec_id!)
-        branch = branch ?? `${loop.branch}--${entry.spec_id}`
+        path = path && !(await exists(path)) ? path : await uniquePath(phaseRun.repo, entry.spec_id!)
+        branch = branch ?? `${phaseRun.branch}--${entry.spec_id}`
         try {
-          await git(loop.repo, 'show-ref', '--verify', '--quiet', 'refs/heads/' + branch)
+          await git(phaseRun.repo, 'show-ref', '--verify', '--quiet', 'refs/heads/' + branch)
         } catch {
-          await git(loop.repo, 'branch', branch, loop.branch)
+          await git(phaseRun.repo, 'branch', branch, phaseRun.branch)
         }
-        await git(loop.repo, 'worktree', 'add', path, branch)
+        await git(phaseRun.repo, 'worktree', 'add', path, branch)
       }
-      const warnings = await prepare(loop.repo, path!)
-      if (warnings.length) await update(root, loop.id, value => ({ ...value, warnings: [...(value.warnings ?? []), ...warnings] }))
+      const warnings = await prepare(phaseRun.repo, path!)
+      if (warnings.length) await update(root, phaseRun.id, value => ({ ...value, warnings: [...(value.warnings ?? []), ...warnings] }))
       await entryUpdate(root, entry.id, value => ({
         ...value,
         worktree: path,
@@ -194,7 +204,7 @@ export function createLoops(ctx: Context, store: WorkStore) {
       }))
       if (entry.resolving && !(await exists(await git(path!, 'rev-parse', '--git-path', 'rebase-merge'))))
         try {
-          await git(path!, 'rebase', loop.branch)
+          await git(path!, 'rebase', phaseRun.branch)
         } catch (error) {
           if (!(await git(path!, 'diff', '--name-only', '--diff-filter=U'))) throw error
         }
@@ -206,18 +216,18 @@ export function createLoops(ctx: Context, store: WorkStore) {
     if (ctx.symphonaiBoard.stops.isHeld(root)) return
     const snapshot = await store.read(root),
       entry = snapshot.agents.flatMap(agent => agent.entries).find(entry => entry.id === id),
-      loop = snapshot.loops?.find(loop => loop.id === entry?.loop_id)
-    if (!entry?.spec || !entry.worktree || !loop || entry.report?.outcome !== 'completed' || entry.integration === 'done') return
+      phaseRun = phaseRunFor(snapshot, entry)
+    if (!entry?.spec || !entry.worktree || !phaseRun || entry.report?.outcome !== 'completed' || entry.integration === 'done') return
     const checkedGit = async (cwd: string, ...args: string[]) => {
       if (ctx.symphonaiBoard.stops.isHeld(root)) throw new Error('Work is stopped.')
       return git(cwd, ...args)
     }
-    await serial(loop.repo, async () => {
+    await serial(phaseRun.repo, async () => {
       if (ctx.symphonaiBoard.stops.isHeld(root)) return
       const message = `${entry.spec_id}: ${entry.spec!.description.replace(/\s+/g, ' ')}`
       let tip: string
       try {
-        tip = await checkedGit(loop.repo, 'rev-parse', loop.branch)
+        tip = await checkedGit(phaseRun.repo, 'rev-parse', phaseRun.branch)
         await checkedGit(entry.worktree!, 'add', '-A')
         if (await exists(await checkedGit(entry.worktree!, 'rev-parse', '--git-path', 'rebase-merge'))) {
           await checkedGit(
@@ -231,29 +241,29 @@ export function createLoops(ctx: Context, store: WorkStore) {
         if (await checkedGit(entry.worktree!, 'diff', '--cached', '--name-only')) {
           await checkedGit(entry.worktree!, 'commit', '-m', message)
         }
-        const staged = await checkedGit(loop.integration_path, 'diff', '--cached', '--name-only'),
-          conflicts = await checkedGit(loop.integration_path, 'diff', '--name-only', '--diff-filter=U'),
-          priorHistory = await checkedGit(loop.integration_path, 'log', `${loop.base}..HEAD`, '--format=%s')
+        const staged = await checkedGit(phaseRun.integration_path, 'diff', '--cached', '--name-only'),
+          conflicts = await checkedGit(phaseRun.integration_path, 'diff', '--name-only', '--diff-filter=U'),
+          priorHistory = await checkedGit(phaseRun.integration_path, 'log', `${phaseRun.base}..HEAD`, '--format=%s')
         if (entry.integrating && conflicts) throw new Error('Interrupted integration has conflicts.')
         await entryUpdate(root, entry.id, value => ({ ...value, integrating: true }))
         if (!entry.integrating || (!staged && !priorHistory.split('\n').includes(message)))
-          await checkedGit(loop.integration_path, 'merge', '--squash', entry.work_branch!)
+          await checkedGit(phaseRun.integration_path, 'merge', '--squash', entry.work_branch!)
         let commit: string | undefined
         // Recover a commit already saved by git if the metadata write was interrupted.
-        const history = await checkedGit(loop.integration_path, 'log', `${loop.base}..HEAD`, '--format=%H%x09%s')
+        const history = await checkedGit(phaseRun.integration_path, 'log', `${phaseRun.base}..HEAD`, '--format=%H%x09%s')
         commit = history
           .split('\n')
           .find(line => line.slice(line.indexOf('\t') + 1) === message)
           ?.split('\t')[0]
-        if (await checkedGit(loop.integration_path, 'diff', '--cached', '--name-only')) {
-          await checkedGit(loop.integration_path, 'commit', '-m', message)
-          commit = await checkedGit(loop.integration_path, 'rev-parse', 'HEAD')
+        if (await checkedGit(phaseRun.integration_path, 'diff', '--cached', '--name-only')) {
+          await checkedGit(phaseRun.integration_path, 'commit', '-m', message)
+          commit = await checkedGit(phaseRun.integration_path, 'rev-parse', 'HEAD')
         }
-        const next = await checkedGit(loop.repo, 'rev-parse', loop.branch)
+        const next = await checkedGit(phaseRun.repo, 'rev-parse', phaseRun.branch)
         await checkedGit(entry.worktree!, 'reset', '--hard', next)
         await entryUpdate(root, entry.id, value => ({ ...value, commit, integration: 'done', integrating: false }))
-        if (loop.state === 'needs_attention' && entry.follows === loop.conflict_spec)
-          await update(root, loop.id, value => ({
+        if (phaseRun.state === 'needs_attention' && entry.follows === phaseRun.conflict_spec)
+          await update(root, phaseRun.id, value => ({
             ...value,
             state: 'running',
             reason: undefined,
@@ -265,7 +275,7 @@ export function createLoops(ctx: Context, store: WorkStore) {
         const files = [
           ...new Set(
             (
-              (await checkedGit(loop.integration_path, 'diff', '--name-only', '--diff-filter=U')) +
+              (await checkedGit(phaseRun.integration_path, 'diff', '--name-only', '--diff-filter=U')) +
               '\n' +
               (await checkedGit(entry.worktree!, 'diff', '--name-only', '--diff-filter=U'))
             )
@@ -273,9 +283,9 @@ export function createLoops(ctx: Context, store: WorkStore) {
               .filter(Boolean),
           ),
         ]
-        await checkedGit(loop.integration_path, 'reset', '--hard', tip!)
+        await checkedGit(phaseRun.integration_path, 'reset', '--hard', tip!)
         if (!files.length) {
-          await update(root, loop.id, value => ({
+          await update(root, phaseRun.id, value => ({
             ...value,
             state: 'needs_attention',
             reason: `${entry.spec_id} could not integrate; inspect its retained worktree and repository configuration.`,
@@ -284,27 +294,27 @@ export function createLoops(ctx: Context, store: WorkStore) {
           return
         }
         await entryUpdate(root, entry.id, value => ({ ...value, integration: 'conflict', integrating: false }))
-        await update(root, loop.id, value => ({
+        await update(root, phaseRun.id, value => ({
           ...value,
           state: 'needs_attention',
-          reason: `${entry.spec_id} conflicts with the loop branch in ${files.join(', ')}.`,
+          reason: `${entry.spec_id} conflicts with the phase branch in ${files.join(', ')}.`,
           conflict_spec: entry.spec_id,
           conflict_files: files,
         }))
       }
     })
-    const updated = (await store.read(root)).loops?.find(value => value.id === loop.id)
-    return updated?.state === 'needs_attention' && !updated.conflict_files?.length ? `${loop.id} needs attention: ${updated.reason}` : undefined
+    const updated = (await store.read(root)).phaseRuns?.find(value => value.id === phaseRun.id)
+    return updated?.state === 'needs_attention' && !updated.conflict_files?.length ? `${await phaseName(phaseRun.phase, phaseRun.branch)} needs attention: ${updated.reason}` : undefined
   }
   const cleanupWork = async (root: string) => {
     if (ctx.symphonaiBoard.stops.isHeld(root)) return
     const snapshot = await store.read(root)
-    for (const loop of snapshot.loops ?? []) {
+    for (const phaseRun of snapshot.phaseRuns ?? []) {
       if (
-        loop.state !== 'running' ||
-        reviewPending(snapshot, loop.batch_id) ||
+        phaseRun.state !== 'running' ||
+        reviewPending(snapshot, phaseRun.batch_id) ||
         snapshot.agents.some(
-          agent => agent.entries.some(entry => entry.loop_id === loop.id) && ctx.agents.get(agent.id as Agent['id'])?.status === 'running',
+          agent => agent.entries.some(entry => entry.batch_id === phaseRun.batch_id) && ctx.agents.get(agent.id as Agent['id'])?.status === 'running',
         )
       )
         continue
@@ -312,9 +322,9 @@ export function createLoops(ctx: Context, store: WorkStore) {
       for (const agent of snapshot.agents)
         for (const entry of agent.entries) {
           if (
-            entry.loop_id !== loop.id ||
+            entry.batch_id !== phaseRun.batch_id ||
             !entry.worktree ||
-            entry.worktree === loop.integration_path ||
+            entry.worktree === phaseRun.integration_path ||
             entry.worktree_removed ||
             paths.has(entry.worktree)
           )
@@ -327,18 +337,18 @@ export function createLoops(ctx: Context, store: WorkStore) {
             snapshot.queue?.some(
               item =>
                 item.state === 'queued' &&
-                item.entry.loop_id === loop.id &&
+                item.entry.batch_id === phaseRun.batch_id &&
                 (item.args.follows === last.spec_id || item.target_agent === agent.id),
             )
           )
             continue
-          await serial(loop.repo, async () => {
+          await serial(phaseRun.repo, async () => {
             if (ctx.symphonaiBoard.stops.isHeld(root)) return
             if ((await exists(entry.worktree!)) && !ctx.symphonaiBoard.stops.isHeld(root))
-              await git(loop.repo, 'worktree', 'remove', '--force', entry.worktree!)
+              await git(phaseRun.repo, 'worktree', 'remove', '--force', entry.worktree!)
             if (entry.work_branch && !ctx.symphonaiBoard.stops.isHeld(root))
               try {
-                await git(loop.repo, 'branch', '-D', entry.work_branch)
+                await git(phaseRun.repo, 'branch', '-D', entry.work_branch)
               } catch {}
             if (ctx.symphonaiBoard.stops.isHeld(root) && (await exists(entry.worktree!))) return
             await store.mutate(root, agents => ({
@@ -368,7 +378,7 @@ export function createLoops(ctx: Context, store: WorkStore) {
         timers.delete(root)
         busy.add(root)
         void (recovery.isRecovering(root) ? Promise.resolve() : cleanup(root).then(() => decisions.evaluate(root)))
-          .catch(() => ctx.logger.warn('Loop worktree cleanup could not complete.'))
+          .catch(() => ctx.logger.warn('PhaseRun worktree cleanup could not complete.'))
           .finally(() => {
             busy.delete(root)
             if (dirty.delete(root)) schedule(root)

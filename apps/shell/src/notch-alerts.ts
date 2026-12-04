@@ -1,14 +1,14 @@
 import type { ComputerCatalog, NotchActivity } from './computer-contract.js'
 import type { IslandAlert } from './notch.js'
 
-type Loop = { id: string; state: string; question_id?: string; plan_id?: string }
-type Work = { loops?: Loop[]; pending?: { key?: string; item?: string }[]; agents?: { entries?: { plan_id?: string; created_at?: number }[] }[] }
+type PhaseRun = { id: string; state: string; question_id?: string; plan_id?: string }
+type Work = { phaseRuns?: PhaseRun[]; pending?: { key?: string; item?: string }[]; agents?: { entries?: { plan_id?: string; created_at?: number }[] }[] }
 type Tracked = { previous: Map<string, string>; waiting: Map<string, boolean>; attention: Map<string, boolean> }
 type Device = { seen: boolean; sessions: Map<string, Tracked>; failures: Map<string, number> }
 const key = /^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/u
 const oneLine = (value: string, max: number) => Array.from(value.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ').trim()).slice(0, max).join('')
 const rows = (catalog: ComputerCatalog) => [...catalog.workspaces.flatMap(workspace => workspace.conversations), ...catalog.ungrouped]
-const activeLoop = (state: string) => ['running', 'checking', 'paused', 'awaiting_decision', 'needs_attention'].includes(state)
+const activePhaseRun = (state: string) => ['running', 'checking', 'paused', 'awaiting_decision', 'needs_attention'].includes(state)
 
 export class NotchAlerts {
   private devices = new Map<string, Device>()
@@ -54,24 +54,24 @@ export class NotchAlerts {
           waiting.set('waiting-' + pending.key, typeof pending.item === 'string' && key.test(pending.item) ? pending.item : 'conversation')
         }
       }
-      for (const loop of snapshot.loops ?? []) {
-        if (!/^L[1-9]\d{0,8}$/u.test(loop.id) || typeof loop.state !== 'string') continue
-        if (loop.state === 'awaiting_decision' && typeof loop.question_id === 'string' && key.test(loop.question_id)) {
-          waiting.set('waiting-' + loop.question_id, loop.id)
+      for (const phaseRun of snapshot.phaseRuns ?? []) {
+        if (!key.test(phaseRun.id) || typeof phaseRun.state !== 'string') continue
+        if (phaseRun.state === 'awaiting_decision' && typeof phaseRun.question_id === 'string' && key.test(phaseRun.question_id)) {
+          waiting.set('waiting-' + phaseRun.question_id, phaseRun.id)
         }
-        const previous = tracked.previous.get(loop.id)
-        const freshPlan = loop.plan_id && snapshot.agents?.some(agent => agent.entries?.some(entry =>
-          entry.plan_id === loop.plan_id && typeof entry.created_at === 'number' && entry.created_at > Date.now() - 15_000))
-        if (loop.state !== previous && (previous || state.seen && freshPlan)) {
-          if (loop.state === 'kept' || loop.state === 'done') emit('finished', 'finished-' + loop.id, loop.id)
-          if (loop.state === 'needs_attention') tracked.attention.set('attention-' + loop.id, false)
+        const previous = tracked.previous.get(phaseRun.id)
+        const freshPlan = phaseRun.plan_id && snapshot.agents?.some(agent => agent.entries?.some(entry =>
+          entry.plan_id === phaseRun.plan_id && typeof entry.created_at === 'number' && entry.created_at > Date.now() - 15_000))
+        if (phaseRun.state !== previous && (previous || state.seen && freshPlan)) {
+          if (phaseRun.state === 'kept' || phaseRun.state === 'done') emit('finished', 'finished-' + phaseRun.id, phaseRun.id)
+          if (phaseRun.state === 'needs_attention') tracked.attention.set('attention-' + phaseRun.id, false)
         }
-        const alert = 'attention-' + loop.id
+        const alert = 'attention-' + phaseRun.id
         if (tracked.attention.get(alert) === false) {
-          if (loop.state === 'needs_attention') tracked.attention.set(alert, emit('attention', alert, loop.id))
+          if (phaseRun.state === 'needs_attention') tracked.attention.set(alert, emit('attention', alert, phaseRun.id))
           else tracked.attention.delete(alert)
         }
-        tracked.previous.set(loop.id, loop.state)
+        tracked.previous.set(phaseRun.id, phaseRun.state)
       }
       // The catalog covers stock pending inputs (including approval cards),
       // while the work snapshot carries exact board question destinations.
@@ -88,7 +88,7 @@ export class NotchAlerts {
       }
       if (failure !== undefined && tracked.attention.get('attention-turn') === false)
         tracked.attention.set('attention-turn', emit('attention', 'attention-turn-' + failure, 'conversation'))
-      if (tracked.waiting.size || tracked.attention.size || [...tracked.previous.values()].some(activeLoop) ||
+      if (tracked.waiting.size || tracked.attention.size || [...tracked.previous.values()].some(activePhaseRun) ||
           row.running || owners.has(row.id) || row.updatedAt > Date.now() - 30_000) state.sessions.set(row.id, tracked)
       else state.sessions.delete(row.id)
     }

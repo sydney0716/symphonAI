@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { tokenFields } from '../prices.js'
-import type { LoopUsage, UsageResponse, UsageTotal } from '../usage.js'
+import type { PhaseRunUsage, UsageResponse, UsageTotal } from '../usage.js'
 import type { WorkResponse } from '../work.js'
 
 const number = new Intl.NumberFormat('en-US')
@@ -8,30 +8,34 @@ const compact = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFra
 const dollars = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' })
 const tokens = (total: UsageTotal) => tokenFields.reduce((sum, field) => sum + total[field], 0)
 const unknown = (total: UsageTotal) => total.unknownSteps ? ` (${total.unknownSteps} unknown)` : ''
-const cost = (total: UsageTotal) => total.estimated === null ? 'Price unknown' : dollars.format(total.estimated)
+const cost = (total: UsageTotal) => {
+  const value = total.estimated
+  if (value === null) return 'Price unknown'
+  return value > 0 && value < 0.01 ? '<$0.01' : dollars.format(value)
+}
 const costLine = (total: UsageTotal) => `Cost: ${number.format(tokens(total))} tks, ${cost(total)}`
 
 export const costLabel = (total: UsageTotal) => total.estimated === null
   ? `≈ ${compact.format(tokens(total))} tokens${unknown(total)}`
-  : `≈ ${dollars.format(total.estimated)} estimated`
+  : `≈ ${cost(total)} estimated`
 
 export function UsageHeader({ total }: { total: UsageTotal }) {
   return <p className="symphonai-usage-total">{costLine(total)}</p>
 }
 
-export function LoopCost({ loop }: { loop: LoopUsage }) {
+export function PhaseRunCost({ phaseRun }: { phaseRun: PhaseRunUsage }) {
   const cells = (total: UsageTotal) => <>
     {tokenFields.map(field => <td key={field}>{number.format(total[field])}</td>)}
     <td>{cost(total)}</td>
   </>
-  return <details className="symphonai-loop-cost">
-    <summary>{costLine(loop)}</summary>
+  return <details className="symphonai-phaseRun-cost">
+    <summary>{costLine(phaseRun)}</summary>
     <div className="symphonai-cost-scroll" role="region" aria-label="Cost by role and model" tabIndex={0}>
       <table><thead><tr>{['Role', 'Model', 'Input', 'Output', 'Cache read', 'Cache write', 'Cost'].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
-        <tbody>{loop.byRoleModel.map(row => <tr key={JSON.stringify([row.role, row.provider, row.model])}>
+        <tbody>{phaseRun.byRoleModel.map(row => <tr key={JSON.stringify([row.role, row.provider, row.model])}>
           <th scope="row">{row.role[0]?.toUpperCase()}{row.role.slice(1)}</th><td>{row.model}</td>{cells(row)}
         </tr>)}</tbody>
-        <tfoot><tr><th scope="row" colSpan={2}>Total</th>{cells(loop)}</tr></tfoot>
+        <tfoot><tr><th scope="row" colSpan={2}>Total</th>{cells(phaseRun)}</tr></tfoot>
       </table>
     </div>
   </details>

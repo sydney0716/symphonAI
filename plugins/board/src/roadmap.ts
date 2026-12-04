@@ -9,7 +9,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { z } from 'zod'
 import { validateSessionId } from './store.js'
 import { readSavedWork, roadmapWork, workspaceLeaders, type RoadmapWork } from './read-work.js'
-import type { BoardSnapshot } from './work.js'
+import type { BoardSnapshot, PhaseLink } from './work.js'
 import type {} from './index.js'
 
 const id = z.number().int().positive().max(Number.MAX_SAFE_INTEGER)
@@ -60,7 +60,7 @@ type Action = z.infer<typeof actionSchema>
 type Roadmap = z.infer<typeof roadmapSchema>
 type Phase = z.infer<typeof phaseSchema>
 type State = 'Planned' | 'Blocked' | 'Done' | 'Planning' | 'Question' | 'Problem' | 'Running' | 'Ready to merge'
-type Progress = { state: State; note?: string; loop?: { id: string; branch: string } }
+type Progress = { state: State; note?: string; phaseRun?: { id: string; branch: string } }
 export type RoadmapView = { project: string; phases: (Phase & Progress & { position: number })[] }
 export type RoadmapWorkView = RoadmapView & { work: Record<number, RoadmapWork[]>; other: RoadmapWork[]; skipped: number }
 
@@ -71,32 +71,32 @@ function currentWork(phase: Phase, snapshot?: BoardSnapshot) {
   const plans = entries.filter(entry => entry.plan && entry.phase?.key === phase.key &&
     (run?.plan_entry ? entry.id === run.plan_entry : !run || entry.created_at === undefined || entry.created_at >= run.started_at))
   const plan = plans.at(-1)?.plan
-  const loop = snapshot?.loops?.findLast(loop => loop.phase?.key === phase.key &&
-    (plans.some(entry => entry.plan_id === loop.plan_id) ||
-      !entries.some(entry => entry.plan_id === loop.plan_id) && (phase.runs?.filter(attempt => attempt.session === run?.session).length ?? 0) <= 1))
-  return { plan, loop }
+  const phaseRun = snapshot?.phaseRuns?.findLast(phaseRun => phaseRun.phase?.key === phase.key &&
+    (plans.some(entry => entry.plan_id === phaseRun.plan_id) ||
+      !entries.some(entry => entry.plan_id === phaseRun.plan_id) && (phase.runs?.filter(attempt => attempt.session === run?.session).length ?? 0) <= 1))
+  return { plan, phaseRun }
 }
 
-function unfinishedLoop(loop: NonNullable<ReturnType<typeof currentWork>['loop']>) {
-  if (loop.state === 'discarded' || loop.state === 'cancelled') return false
-  if (loop.state === 'kept') return Boolean(loop.question_id || (!loop.merged && !loop.left))
+function unfinishedPhaseRun(phaseRun: NonNullable<ReturnType<typeof currentWork>['phaseRun']>) {
+  if (phaseRun.state === 'discarded' || phaseRun.state === 'cancelled') return false
+  if (phaseRun.state === 'kept') return Boolean(phaseRun.question_id || (!phaseRun.merged && !phaseRun.left))
   return true
 }
 
 export function phaseProgress(phase: Phase, snapshot?: BoardSnapshot): Progress {
-  const { plan, loop } = currentWork(phase, snapshot)
-  const location = loop && { id: loop.id, branch: loop.branch }
-  if (phase.done) return { state: 'Done', note: phase.done.note, loop: location }
-  if (phase.blocked) return { state: 'Blocked', note: phase.blocked.reason, loop: location }
-  if (loop) {
-    if (loop.state === 'discarded' || loop.state === 'cancelled') {
-      const discarded = loop.state === 'discarded' || loop.decision === 'Discard'
-      return { state: 'Planned', note: discarded ? 'Last try discarded' : 'Last try cancelled', loop: location }
+  const { plan, phaseRun } = currentWork(phase, snapshot)
+  const location = phaseRun && { id: phaseRun.id, branch: phaseRun.branch }
+  if (phase.done) return { state: 'Done', note: phase.done.note, phaseRun: location }
+  if (phase.blocked) return { state: 'Blocked', note: phase.blocked.reason, phaseRun: location }
+  if (phaseRun) {
+    if (phaseRun.state === 'discarded' || phaseRun.state === 'cancelled') {
+      const discarded = phaseRun.state === 'discarded' || phaseRun.decision === 'Discard'
+      return { state: 'Planned', note: discarded ? 'Last try discarded' : 'Last try cancelled', phaseRun: location }
     }
-    if (loop.merged || loop.left) return { state: 'Done', note: loop.merged ? 'Merged into ' + loop.merged.into : 'On branch ' + loop.branch, loop: location }
-    if (loop.state === 'kept') return { state: 'Ready to merge', loop: location }
-    if (loop.state === 'needs_attention') return { state: 'Problem', loop: location }
-    return { state: loop.question_id || loop.state === 'awaiting_decision' ? 'Question' : 'Running', loop: location }
+    if (phaseRun.merged || phaseRun.left) return { state: 'Done', note: phaseRun.merged ? 'Merged into ' + phaseRun.merged.into : 'On branch ' + phaseRun.branch, phaseRun: location }
+    if (phaseRun.state === 'kept') return { state: 'Ready to merge', phaseRun: location }
+    if (phaseRun.state === 'needs_attention') return { state: 'Problem', phaseRun: location }
+    return { state: phaseRun.question_id || phaseRun.state === 'awaiting_decision' ? 'Question' : 'Running', phaseRun: location }
   }
   if (!phase.runs?.length) return { state: 'Planned' }
   if (phase.runs.at(-1)?.abandoned) return { state: 'Planned', note: 'Planning was not finished' }
@@ -121,6 +121,28 @@ export async function resolvePhase(link: NonNullable<BoardSnapshot['phase']>) {
   const index = data.phases.findIndex(item => item.key === link.key)
   const phase = data.phases[index]
   return phase && { ...phase, position: index + 1 }
+}
+
+export async function phaseName(link: PhaseLink | undefined, fallback: string) {
+  const phase = link && await resolvePhase(link).catch(() => undefined)
+  return phase ? `Phase ${phase.position}` : fallback
+}
+
+export const phaseTargetParameters = {
+  phase: { type: 'string', description: 'Phase N as shown in Roadmap.' },
+  branch: { type: 'string', description: 'Branch name for Other work.' },
+} as const
+
+export async function selectPhaseRun(snapshot: BoardSnapshot, { phase, branch }: { phase?: string; branch?: string }) {
+  const target = phase ?? branch
+  if (!target || (phase && branch)) throw new Error('Give either Phase N or a branch name for Other work.')
+  const candidates = snapshot.phaseRuns ?? []
+  const names = await Promise.all(candidates.map(run => phaseName(run.phase, run.branch)))
+  const index = names.lastIndexOf(target)
+  const run = candidates[index]
+  if (!run) throw new Error(`No phase work named ${target} in this conversation.`)
+  if ((names[index] === run.branch) !== Boolean(branch)) throw new Error('Use phase for Phase N or branch for Other work.')
+  return { run, name: target }
 }
 
 export async function planningPhase(ctx: Context, session: string) {
@@ -261,8 +283,8 @@ export async function roadmap(ctx: Context, session: string, action: Action, lea
     if (action.action === 'remove') {
       const phase = data.phases[action.phase - 1]
       if (phase) {
-        const { loop } = currentWork(phase, await snapshotFor(phase))
-        if (loop && unfinishedLoop(loop) && !(phase.done && loop.state === 'kept' && !loop.question_id)) throw new Error(`Phase ${action.phase} has work in progress on ${loop.branch}. Stop or finish it first.`)
+        const { phaseRun } = currentWork(phase, await snapshotFor(phase))
+        if (phaseRun && unfinishedPhaseRun(phaseRun) && !(phase.done && phaseRun.state === 'kept' && !phaseRun.question_id)) throw new Error(`Phase ${action.phase} has work in progress on ${phaseRun.branch}. Stop or finish it first.`)
       }
     }
     let mode: PlanMode | undefined
@@ -273,8 +295,8 @@ export async function roadmap(ctx: Context, session: string, action: Action, lea
       for (const other of data.phases) {
         const snapshot = await snapshotFor(other)
         const progress = phaseProgress(other, snapshot)
-        const { plan, loop } = currentWork(other, snapshot)
-        const unfinished = !other.done && (loop ? unfinishedLoop(loop) : Boolean(plan && (!plan.decision || plan.decision.state === 'approved')))
+        const { plan, phaseRun } = currentWork(other, snapshot)
+        const unfinished = !other.done && (phaseRun ? unfinishedPhaseRun(phaseRun) : Boolean(plan && (!plan.decision || plan.decision.state === 'approved')))
         if (other === phase && (unfinished || progress.state === 'Done' || progress.state === 'Blocked')) {
           throw new Error(`Phase ${action.phase} is ${progress.state}.`)
         }
@@ -288,7 +310,7 @@ export async function roadmap(ctx: Context, session: string, action: Action, lea
       mode = ctx.agentPresets.serviceFor(leader, 'planMode' as keyof Context & string) as PlanMode | undefined
       if (!mode) throw new Error('Plan mode is unavailable.')
       await store.transact(session,current => {
-        if (current.loops?.some(loop => ['running','checking','paused'].includes(loop.state))) throw new Error('This conversation already has a running loop.')
+        if (current.phaseRuns?.some(phaseRun => ['running','checking','paused'].includes(phaseRun.state))) throw new Error('This conversation already has a running phase.')
         return { data: { ...current, phase: {project:project.id,key:phase.key,title:phase.title,gives:phase.gives} }, result: undefined }
       })
       for (const item of abandoned) {
@@ -345,6 +367,15 @@ async function roadmapWithWork(ctx: Context, session: Agent['id']): Promise<Road
   const other: RoadmapWork[] = []
   for (const [id, snapshot] of await Promise.all([...sessions].map(async id => [id, await read(id)] as const))) {
     if (!snapshot) continue
+    if (members.has(id)) {
+      for (const run of snapshot.phaseRuns ?? []) {
+        if (run.phase?.project === project && runs.has(run.phase.key)) continue
+        const plan = snapshot.agents.flatMap(agent => agent.entries).find(entry => entry.plan_id === run.plan_id)
+        other.push({ session: id, id: run.id, title: plan?.plan?.summary ?? run.branch, kind: 'phase',
+          state: run.state === 'kept' ? 'completed' : run.state === 'cancelled' || run.state === 'discarded' ? 'idle' : 'running',
+          date: plan?.created_at })
+      }
+    }
     for (const { row, phases } of roadmapWork(ctx, id, snapshot)) {
       if (!phases.length && row.kind === 'spec' && members.has(id)) other.push(row)
       for (const key of new Set(phases.filter(link => link.project === project).map(link => link.key))) {

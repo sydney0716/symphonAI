@@ -48,11 +48,11 @@ export function RoadmapTab({ sessionId, open, snapshot, running, usage, conversa
     openConversation: id => open(id as SessionId) })
   const work = (row: RoadmapWork) => {
     const state = roadmapWorkState[row.state]
-    const label = `${row.title} (${state})`
+    const label = `${row.kind === 'phase' ? '' : row.id + ' '}${row.title} (${state})`
     return <button key={row.session + '/' + row.id} type="button" className="symphonai-roadmap-row"
       style={{ color: workStateColor(state) }} title={label} aria-label={label}
       onClick={() => details.open(row.id, row.session as SessionId)}>
-      <span className="symphonai-roadmap-title">{row.title}</span><TeamIcon state={row.state}/>
+      {row.kind !== 'phase' && <strong>{row.id}</strong>}<span className="symphonai-roadmap-title">{row.title}</span><TeamIcon state={row.state}/>
     </button>
   }
   return <section className="symphonai-agents-panel symphonai-roadmap" aria-label="Roadmap" ref={panel}>
@@ -62,16 +62,16 @@ export function RoadmapTab({ sessionId, open, snapshot, running, usage, conversa
     {view?.phases.length === 0 && <p>No roadmap yet. Ask Leader to plan the phases with you.</p>}
     {view?.phases.map(phase => {
       const run = phase.runs?.at(-1)
-      const loop = phase.loop
+      const phaseRun = phase.phaseRun
       const state = phase.state === 'Done' || phase.state === 'Ready to merge' ? 'Done'
-        : phase.state === 'Running' || (loop && phase.state !== 'Planned') ? 'Running' : 'Planned'
+        : phase.state === 'Running' || (phaseRun && phase.state !== 'Planned') ? 'Running' : 'Planned'
       const title = `Phase ${phase.position} ${phase.title}`
       const label = `${title} (${state})`
       const rows = view.work[phase.key]?.filter(row => row.kind === 'spec')
       return <article key={phase.key} className="symphonai-work-entry">
         <h3 style={{ color: workStateColor(state) }} title={label} aria-label={label}>
-          {loop ? <button type="button" className="symphonai-roadmap-heading" aria-label={label}
-            onClick={() => details.open(loop.id, (run?.session ?? sessionId) as SessionId)}>{title}</button> : title}
+          {phaseRun ? <button type="button" className="symphonai-roadmap-heading" aria-label={label}
+            onClick={() => details.open(phaseRun.id, (run?.session ?? sessionId) as SessionId)}>{title}</button> : title}
         </h3>
         <p>{phase.gives}</p>
         {!!rows?.length && <div className="symphonai-roadmap-work">{rows.map(work)}</div>}

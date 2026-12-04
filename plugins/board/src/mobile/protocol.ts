@@ -16,7 +16,7 @@ export type PhoneDecision = {
 }
 export type Answer = { selected: string[]; custom?: string }
 export type Agent = { id: string; title: string; role?: string; model?: string; state: string; spec?: string; parent?: string }
-export type Agents = { agents: Agent[]; loops: { id: string; title: string; state: string; specs: { id: string; title: string; state: string }[] }[] }
+export type Agents = { agents: Agent[]; phaseRuns: { id: string; title: string; state: string; specs: { id: string; title: string; state: string }[] }[] }
 export type Preview = { id: string; name: string; port: number; state: 'running' | 'stopped'; address?: string }
 export type SendBody = { text: string; requestId: string; workspace?: string }
 export type MobileChange = {

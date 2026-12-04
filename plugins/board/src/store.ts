@@ -71,11 +71,14 @@ export class WorkStore {
         agents: raw.agents.map(agent => ({ ...agent, entries: agent.entries.map(dateEntry) })),
         queue: raw.queue?.map(item => ({ ...item, entry: dateEntry(item.entry) })),
       })
-      if (Buffer.byteLength(JSON.stringify(data)) > 16 * 1024 * 1024) throw new Error('Work history exceeds 16 MiB.')
+      const { phaseRuns, ...rest } = data
+      const phases = phaseRuns && Object.fromEntries(phaseRuns.map(run => [run.phase?.key ?? run.id, run]))
+      const serialized = JSON.stringify({ ...rest, phases })
+      if (Buffer.byteLength(serialized) > 16 * 1024 * 1024) throw new Error('Work history exceeds 16 MiB.')
       await mkdir(this.directory, { recursive: true, mode: 0o700 })
       const temporary = join(this.directory, `${id}.tmp-${randomUUID()}`)
       try {
-        await writeFile(temporary, JSON.stringify(data) + '\n', { flag: 'wx', mode: 0o600, flush: true })
+        await writeFile(temporary, serialized + '\n', { flag: 'wx', mode: 0o600, flush: true })
         await rename(temporary, join(this.directory, `${id}.json`))
       } finally { await rm(temporary, { force: true }) }
       this.changed?.(id)

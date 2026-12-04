@@ -38,7 +38,7 @@ export type RoadmapWork = {
   session: string
   id: string
   title: string
-  kind: 'plan' | 'spec' | 'review'
+  kind: 'plan' | 'spec' | 'review' | 'phase'
   state: 'running' | 'waiting' | 'completed' | 'failed' | 'idle'
   date?: number
 }
@@ -52,11 +52,10 @@ export function roadmapWork(ctx: Context, session: string, snapshot: BoardSnapsh
     if (state !== 'delivered' && state !== 'removed' && !saved.has(entry.id)) entries.push({ entry, running: false, queued: true })
   }
   const byId = new Map(entries.map(({ entry }) => [entry.spec_id ?? entry.plan_id, entry]))
-  const loops = new Map(snapshot.loops?.map(loop => [loop.id, loop.phase]))
   const pending = new Set(pendingFor(session).map(item => item.item))
   const phaseLinks = (entry: Entry, seen = new Set<string>()): PhaseLink[] => {
     if (seen.has(entry.id)) return []
-    const direct = entry.phase ?? (entry.loop_id ? loops.get(entry.loop_id) : undefined)
+    const direct = entry.phase
     if (direct) return [direct]
     seen.add(entry.id)
     const refs = [entry.draft_id?.split('.')[0], entry.follows, ...entry.review?.spec_ids ?? []]

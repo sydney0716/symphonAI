@@ -212,7 +212,7 @@ button.symphonai-team-member,
   overflow-wrap: normal;
 }
 
-.symphonai-loop-cost {
+.symphonai-phaseRun-cost {
   margin-block-start: 8px;
 }
 
@@ -309,12 +309,6 @@ button.symphonai-team-member,
   font: var(--dsw-font-xxs-12);
   padding: 4px;
   cursor: pointer;
-}
-
-.symphonai-chat-agent-work {
-  max-width: 18ch;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .symphonai-show-activity {

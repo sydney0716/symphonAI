@@ -3,7 +3,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ToolExecution } from '@deepseek-ai/dsh-tools'
 import type { WorkStore } from './store.js'
-import type { BoardSnapshot, QueueItem } from './work.js'
+import { isPhaseSpec, phaseRunFor, type BoardSnapshot, type QueueItem } from './work.js'
 import type {} from './index.js'
 
 declare module '@deepseek-ai/dsh-llm/message' {
@@ -16,7 +16,6 @@ export function createQueue(ctx: Context, store: WorkStore) {
   const forced = new Map<
       string,
       {
-        loop_id?: string
         batch_id: string
         original_batch: string
         resolving?: boolean
@@ -66,7 +65,7 @@ export function createQueue(ctx: Context, store: WorkStore) {
               (latest.stop_reason && latest.stop_reason !== 'completed') ||
               (latest.report && latest.report.outcome !== 'completed')),
         )
-        const complete = !failed && latest?.report?.outcome === 'completed' && (!item.entry.loop_id || latest.integration === 'done')
+        const complete = !failed && latest?.report?.outcome === 'completed' && (!isPhaseSpec(item.entry) || latest.integration === 'done')
         return { id, failed, complete }
       })
       if (item.state === 'queued') {
@@ -150,9 +149,9 @@ export function createQueue(ctx: Context, store: WorkStore) {
     const snapshot = await store.read(root)
     for (const item of (snapshot.queue ?? []).filter(item => item.state === 'queued').sort((a, b) => a.queued_at - b.queued_at)) {
       if (lifetime.signal.aborted || held.has(root) || ctx.symphonaiBoard.stops.isHeld(root)) return
-      if (item.entry.loop_id) {
-        const loop = (await store.read(root)).loops?.find(loop => loop.id === item.entry.loop_id)
-        if (loop?.state !== 'running' && !(loop?.state === 'needs_attention' && item.entry.resolving)) continue
+      const phaseRun = phaseRunFor(await store.read(root), item.entry)
+      if (isPhaseSpec(item.entry)) {
+        if (phaseRun?.state !== 'running' && !(phaseRun?.state === 'needs_attention' && item.entry.resolving)) continue
       }
       if ((await store.read(root)).queue?.find(value => value.id === item.id)?.state !== 'queued') continue
       const id = randomUUID()
@@ -177,9 +176,9 @@ export function createQueue(ctx: Context, store: WorkStore) {
             },
             result: undefined,
           }))
-          if (item.entry.loop_id)
-            await ctx.symphonaiBoard.loops.decisions.update(root, item.entry.loop_id, loop => ({
-              ...loop,
+          if (phaseRun)
+            await ctx.symphonaiBoard.phaseRuns.decisions.update(root, phaseRun.id, phaseRun => ({
+              ...phaseRun,
               state: 'needs_attention',
               reason: `${item.work_id} queue delivery failed; inspect its saved work.`,
               conflict_spec: item.work_id,
@@ -223,7 +222,6 @@ export function createQueue(ctx: Context, store: WorkStore) {
       leader: Agent,
       args: Record<string, unknown>[],
       context: {
-        loop_id?: string
         batch_id: string
         original_batch: string
         resolving?: boolean
@@ -246,7 +244,7 @@ export function createQueue(ctx: Context, store: WorkStore) {
                 calls: [{ type: 'tool-call', id: id as ToolExecution['callId'], name: 'agent', arguments: JSON.stringify(value) }],
               })
             ).results[0]?.result
-            if (!result || result.isError) throw new Error('Could not queue every loop draft.')
+            if (!result || result.isError) throw new Error('Could not queue every phase draft.')
           } finally {
             forced.delete(id)
           }

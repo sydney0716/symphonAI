@@ -2,8 +2,8 @@ import type { Entry, WorkAgent } from '../work.js'
 import type { Card } from './lanes.js'
 import type { RoadmapWork } from '../read-work.js'
 
-export function cardWarning({ entry, queue, loop }: Card): string {
-  return [entry?.error, queue?.state === 'blocked' ? queue.reason : undefined, loop?.reason, ...loop?.warnings ?? []]
+export function cardWarning({ entry, queue, phaseRun }: Card): string {
+  return [entry?.error, queue?.state === 'blocked' ? queue.reason : undefined, phaseRun?.reason, ...phaseRun?.warnings ?? []]
     .filter(Boolean).join('\n')
 }
 export function agentName(agent: WorkAgent, index: number): string { return `${agent.role === 'planner' ? 'Planner' : agent.role === 'reviewer' ? 'Reviewer' : agent.role === 'explorer' ? 'Explorer' : 'Implementer'} ${agent.number ?? index + 1}` }

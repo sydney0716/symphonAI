@@ -101,7 +101,7 @@ Use Harness's UI kit (`@deepseek-ai/dsh-client-ui-primitives`) before writing ou
 |---|---|
 | Settings | Sections in settings cards; data as tables; row actions in a hover **…** menu; **+** beside a section title to add; saves on change, with no Save button |
 | Agents panel | Team, Memory, and one line for the conversation’s tokens and cost |
-| Roadmap and loop detail | Use muted text for Planned, normal text for Running, and green for Done. Give the state in each item's tooltip and accessible name. A phase heading opens its loop with spec links, branch decisions and expandable cost by role and model. Work rows open the spec, report, checks and diff |
+| Roadmap and phase detail | Use muted text for Planned, normal text for Running, and green for Done. Give the state in each item's tooltip and accessible name. A phase heading opens its phase detail with spec links, branch decisions and expandable cost by role and model. Work rows open the spec, report, checks and diff |
 | Decisions | Plan, keep and merge questions: one primary button and plain alternatives, the same in the panel, the chat popup and the phone |
 | Tables | Header row in `xs-13` strong; numbers right-aligned; long values truncated with the full value in a tooltip |
 | Icons | Harness's icon set, 16px, beside a text label for any action a person must recognise. An icon-only control has an accessible name and a tooltip |

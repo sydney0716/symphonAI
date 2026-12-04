@@ -1,19 +1,19 @@
 import { runCheck, type CheckShell } from './check-runner.js'
-import { phaseFinishNotice } from './roadmap.js'
+import { phaseFinishNotice, phaseName, phaseTargetParameters, selectPhaseRun } from './roadmap.js'
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { WorkStore } from './store.js'
-import { checksFor, type Loop, type Entry, type BoardSnapshot } from './work.js'
+import { checksFor, type PhaseRun, type Entry, type BoardSnapshot } from './work.js'
 import { git, gitOutput, serial, exists } from './git.js'
-import { reviewPending } from './loops.js'
+import { reviewPending } from './phase-work.js'
 import { shorten } from './limits.js'
 import type {} from './index.js'
-const failedChecks = (loop: Loop) => (loop.final_checks ?? []).filter(check => !check.passed)
-const failedCheckText = (loop: Loop) =>
-  shorten(failedChecks(loop).map(check => `${check.spec_id} · ${check.command}${check.output ? ` (${check.output.trim()})` : ''}`).join('; '), 1000)
-const missingFix = (loop: Loop, work: Entry[]) => failedChecks(loop).some(check => !work.some(entry => entry.spec && entry.follows === check.spec_id))
+const failedChecks = (phaseRun: PhaseRun) => (phaseRun.final_checks ?? []).filter(check => !check.passed)
+const failedCheckText = (phaseRun: PhaseRun) =>
+  shorten(failedChecks(phaseRun).map(check => `${check.spec_id} · ${check.command}${check.output ? ` (${check.output.trim()})` : ''}`).join('; '), 1000)
+const missingFix = (phaseRun: PhaseRun, work: Entry[]) => failedChecks(phaseRun).some(check => !work.some(entry => entry.spec && entry.follows === check.spec_id))
 
 export function createDecisions(ctx: Context, store: WorkStore) {
   const checkAgents = new Set<string>(),
@@ -23,9 +23,9 @@ export function createDecisions(ctx: Context, store: WorkStore) {
     active = new Map<string, Promise<void>>(),
     checking = new Set<string>(),
     announced = new Map<string, string>()
-  const update = async (root: string, id: string, change: (loop: Loop) => Loop) =>
+  const update = async (root: string, id: string, change: (phaseRun: PhaseRun) => PhaseRun) =>
     store.transact(root, current => ({
-      data: { ...current, loops: current.loops?.map(loop => (loop.id === id ? change(loop) : loop)) },
+      data: { ...current, phaseRuns: current.phaseRuns?.map(phaseRun => (phaseRun.id === id ? change(phaseRun) : phaseRun)) },
       result: undefined,
     }))
   const notify = (leader: Agent, text: string) =>
@@ -35,89 +35,91 @@ export function createDecisions(ctx: Context, store: WorkStore) {
       source: { kind: 'symphonai-queue' },
       content: [{ type: 'text', text }],
     })
-  const announce = (leader: Agent, loop: Loop, text: string) => {
-    const key = `${leader.id}:${loop.id}`
+  const announce = (leader: Agent, phaseRun: PhaseRun, text: string) => {
+    const key = `${leader.id}:${phaseRun.id}`
     if (announced.get(key) === text) return
     announced.set(key, text)
     notify(leader, text)
   }
-  const entries = (snapshot: BoardSnapshot, id: string) =>
-    snapshot.agents.flatMap(agent => agent.entries).filter(entry => entry.loop_id === id)
-  const removeQueue = async (root: string, id: string) =>
+  const entries = (snapshot: BoardSnapshot, phaseRun: PhaseRun) =>
+    snapshot.agents.flatMap(agent => agent.entries).filter(entry => entry.batch_id === phaseRun.batch_id)
+  const removeQueue = async (root: string, phaseRun: PhaseRun) =>
     store.transact(root, current => ({
       data: {
         ...current,
         queue: current.queue?.map(item =>
-          item.entry.loop_id === id && (item.state === 'queued' || item.state === 'held')
-            ? { ...item, state: 'removed' as const, reason: 'Loop stopped.' }
+          item.entry.batch_id === phaseRun.batch_id && (item.state === 'queued' || item.state === 'held')
+            ? { ...item, state: 'removed' as const, reason: 'Phase work stopped.' }
             : item,
         ),
       },
       result: undefined,
     }))
-  const finish = async (leader: Agent, loop: Loop, decision: 'Keep' | 'Discard') => {
-    await update(leader.id, loop.id, value => ({ ...value, decision, decision_pending: true }))
-    await removeQueue(leader.id, loop.id)
+  const finish = async (leader: Agent, phaseRun: PhaseRun, decision: 'Keep' | 'Discard') => {
+    await update(leader.id, phaseRun.id, value => ({ ...value, decision, decision_pending: true }))
+    await removeQueue(leader.id, phaseRun)
     const snapshot = await store.read(leader.id),
-      work = entries(snapshot, loop.id)
-    loop = snapshot.loops?.find(value => value.id === loop.id) ?? loop
+      work = entries(snapshot, phaseRun)
+    phaseRun = snapshot.phaseRuns?.find(value => value.id === phaseRun.id) ?? phaseRun
     let commits = 0
     try {
-      commits = (await git(loop.repo, 'log', `${loop.base}..${loop.branch}`, '--format=%s')).split('\n').filter(Boolean).length
+      commits = (await git(phaseRun.repo, 'log', `${phaseRun.base}..${phaseRun.branch}`, '--format=%s')).split('\n').filter(Boolean).length
     } catch {
-      if (decision === 'Keep') throw new Error('The loop branch is missing; cannot keep it.')
+      if (decision === 'Keep') throw new Error('The phase branch is missing; cannot keep it.')
     }
-    await serial(loop.repo, async () => {
-      const paths = new Set([...work.flatMap(entry => (entry.worktree ? [entry.worktree] : [])), loop.integration_path])
-      for (const path of paths) if (await exists(path)) await git(loop.repo, 'worktree', 'remove', '--force', path)
+    await serial(phaseRun.repo, async () => {
+      const paths = new Set([...work.flatMap(entry => (entry.worktree ? [entry.worktree] : [])), phaseRun.integration_path])
+      for (const path of paths) if (await exists(path)) await git(phaseRun.repo, 'worktree', 'remove', '--force', path)
       const branches = new Set(work.flatMap(entry => (entry.work_branch ? [entry.work_branch] : [])))
-      if (decision === 'Discard') branches.add(loop.branch)
+      if (decision === 'Discard') branches.add(phaseRun.branch)
       for (const branch of branches) {
         let present = true
         try {
-          await git(loop.repo, 'show-ref', '--verify', '--quiet', 'refs/heads/' + branch)
+          await git(phaseRun.repo, 'show-ref', '--verify', '--quiet', 'refs/heads/' + branch)
         } catch {
           present = false
         }
-        if (present) await git(loop.repo, 'branch', '-D', '--', branch)
+        if (present) await git(phaseRun.repo, 'branch', '-D', '--', branch)
       }
     })
-    await update(leader.id, loop.id, value => ({
+    await update(leader.id, phaseRun.id, value => ({
       ...value,
       state: decision === 'Discard' ? 'discarded' : value.cancel_requested ? 'cancelled' : 'kept',
       decision,
       decision_pending: false,
       question_id: undefined,
+      finished_at: Date.now(),
     }))
     await store.mutate(leader.id, agents => ({
       agents: agents.map(agent => ({
         ...agent,
-        entries: agent.entries.map(entry => (entry.loop_id === loop.id && entry.worktree ? { ...entry, worktree_removed: true } : entry)),
+        entries: agent.entries.map(entry => (entry.batch_id === phaseRun.batch_id && entry.worktree ? { ...entry, worktree_removed: true } : entry)),
       })),
       result: undefined,
     }))
-    if (decision === 'Keep' && !loop.cancel_requested && (loop.final_checks ?? []).every(check => check.passed)) {
-      const phaseNotice = loop.phase ? await phaseFinishNotice(ctx, leader.id, loop.branch, loop.phase).catch(() => '') : ''
+    const name = await phaseName(phaseRun.phase, phaseRun.branch)
+    if (decision === 'Keep' && !phaseRun.cancel_requested && (phaseRun.final_checks ?? []).every(check => check.passed)) {
+      const phaseNotice = phaseRun.phase ? await phaseFinishNotice(ctx, leader.id, phaseRun.branch, phaseRun.phase).catch(() => '') : ''
 
       notify(
         leader,
-        `${loop.id} is ready to merge on ${loop.branch}: ${commits} commits, final checks ${
-          loop.final_checks?.filter(check => check.passed).length ?? 0
-        }/${loop.final_checks?.length ?? 0} passed. The work is on that branch; the person's own branch is unchanged. Offer to merge it with merge_work when they ask.${phaseNotice}`,
+        `${name} is ready to merge on branch ${phaseRun.branch}: ${commits} commits, final checks ${
+          phaseRun.final_checks?.filter(check => check.passed).length ?? 0
+        }/${phaseRun.final_checks?.length ?? 0} passed. The work is on that branch; the person's own branch is unchanged. Offer to merge it with merge_work when they ask.${phaseNotice}`,
       )
     } else {
       notify(
         leader,
-        `${loop.id} ${decision === 'Discard' ? 'discarded' : loop.cancel_requested ? 'cancelled' : 'kept on ' + loop.branch}: ${commits} commits, final checks ${loop.final_checks?.filter(check => check.passed).length ?? 0}/${loop.final_checks?.length ?? 0} passed.`,
+        `${name} ${decision === 'Discard' ? 'discarded' : phaseRun.cancel_requested ? 'cancelled' : 'kept on ' + phaseRun.branch}: ${commits} commits, final checks ${phaseRun.final_checks?.filter(check => check.passed).length ?? 0}/${phaseRun.final_checks?.length ?? 0} passed.`,
       )
     }
   }
-  const finalChecks = async (leader: Agent, loop: Loop) => {
+  const finalChecks = async (leader: Agent, phaseRun: PhaseRun) => {
     if (ctx.symphonaiBoard.stops.isHeld(leader.id)) {
-      await update(leader.id, loop.id, value => ({ ...value, state: 'paused', paused_from: 'checking' }))
+      await update(leader.id, phaseRun.id, value => ({ ...value, state: 'paused', paused_from: 'checking' }))
       return
     }
-    const key = `${leader.id}:${loop.id}`
+    const key = `${leader.id}:${phaseRun.id}`
     if (checking.has(key)) return
     checking.add(key)
     let resolveCheck!: () => void
@@ -129,10 +131,10 @@ export function createDecisions(ctx: Context, store: WorkStore) {
     checkControllers.set(key, controller)
     let checkAgent: Agent | undefined, disposeCheck: (() => Promise<void>) | undefined, oldDirectory: string | undefined
     try {
-      await update(leader.id, loop.id, value => ({ ...value, state: 'checking' }))
+      await update(leader.id, phaseRun.id, value => ({ ...value, state: 'checking' }))
       const snapshot = await store.read(leader.id),
-        plan = snapshot.agents.flatMap(agent => agent.entries).find(entry => entry.plan_id === loop.plan_id)?.plan
-      const work = entries(snapshot, loop.id)
+        plan = snapshot.agents.flatMap(agent => agent.entries).find(entry => entry.plan_id === phaseRun.plan_id)?.plan
+      const work = entries(snapshot, phaseRun)
         .filter(entry => entry.spec)
         .sort((a, b) => {
           const order = (entry: Entry) =>
@@ -141,13 +143,13 @@ export function createDecisions(ctx: Context, store: WorkStore) {
               : (plan?.drafts.findIndex(draft => draft.sent_as === entry.spec_id?.split('F')[0]) ?? 999)
           return order(a) - order(b)
         })
-      const owner = snapshot.agents.find(owner => owner.entries.some(entry => entry.loop_id === loop.id && entry.spec))
+      const owner = snapshot.agents.find(owner => owner.entries.some(entry => entry.batch_id === phaseRun.batch_id && entry.spec))
       checkAgent = owner ? ctx.agents.get(owner.id as Agent['id']) : undefined
       if (!checkAgent) {
         const handle = await ctx.agents.create({
-          sessionId: `loop-check-${randomUUID()}` as Agent['id'],
+          sessionId: `phaseRun-check-${randomUUID()}` as Agent['id'],
           meta: {
-            cwd: loop.integration_path,
+            cwd: phaseRun.integration_path,
             agentPreset: 'implementer',
             parentSession: leader.id,
             origin: 'subagent',
@@ -162,13 +164,13 @@ export function createDecisions(ctx: Context, store: WorkStore) {
       }
       checkAgents.add(checkAgent.id)
       try {
-        oldDirectory = await ctx.symphonaiBoard.loops.directory().ensure(checkAgent)
+        oldDirectory = await ctx.symphonaiBoard.phaseRuns.directory().ensure(checkAgent)
       } catch {
         /* The completed spec tree may already be retired. */
       }
-      ctx.symphonaiBoard.loops.workspaces.set(checkAgent.id, loop.integration_path)
-      await ctx.symphonaiBoard.loops.directory().set(checkAgent, loop.integration_path)
-      const records: NonNullable<Loop['final_checks']> = [],
+      ctx.symphonaiBoard.phaseRuns.workspaces.set(checkAgent.id, phaseRun.integration_path)
+      await ctx.symphonaiBoard.phaseRuns.directory().set(checkAgent, phaseRun.integration_path)
+      const records: NonNullable<PhaseRun['final_checks']> = [],
         shell = ctx.get('shell') as CheckShell
       const environment = ctx.get('shellEnv') as { collect(exec: unknown): unknown },
         policy = ctx.get('sandboxPolicy') as { resolve(request: { session: Agent['session'] }): unknown } | undefined
@@ -192,7 +194,7 @@ export function createDecisions(ctx: Context, store: WorkStore) {
               shell,
               {
                 command,
-                workdir: loop.integration_path,
+                workdir: phaseRun.integration_path,
                 timeoutMs: 120000,
                 signal,
                 dshEnv: environment.collect({ agent: checkAgent, signal, name: 'symphonai_final_check' }),
@@ -212,21 +214,21 @@ export function createDecisions(ctx: Context, store: WorkStore) {
         }
       }
       if (!controller.signal.aborted && !ctx.symphonaiBoard.stops.isHeld(leader.id)) {
-        const result = { ...loop, final_checks: records }
+        const result = { ...phaseRun, final_checks: records }
         const failed = failedChecks(result)
         const reason = failed.some(check => check.exit_code === null)
           ? `Final checks could not run: ${failedCheckText(result)}`
-          : failed.length && failedChecks(loop).length
+          : failed.length && failedChecks(phaseRun).length
             ? `Final checks still fail after follow-up work: ${failedCheckText(result)}. Ask the person what to change before continuing.`
             : undefined
-        await update(leader.id, loop.id, value => value.cancel_requested ? value : {
+        await update(leader.id, phaseRun.id, value => value.cancel_requested ? value : {
           ...value, final_checks: records, reason, question_id: undefined,
           state: reason ? 'needs_attention' : failed.length ? 'running' : 'awaiting_decision',
         })
       }
     } catch {
       if (!controller.signal.aborted && !lifetime.signal.aborted)
-        await update(leader.id, loop.id, value => ({
+        await update(leader.id, phaseRun.id, value => ({
           ...value,
           state: 'needs_attention',
           reason: 'Final checks could not start in the integration worktree.',
@@ -235,13 +237,13 @@ export function createDecisions(ctx: Context, store: WorkStore) {
       try {
         if (checkAgent) {
           if (disposeCheck) await disposeCheck()
-          else if (oldDirectory && (await exists(oldDirectory))) await ctx.symphonaiBoard.loops.directory().set(checkAgent, oldDirectory)
+          else if (oldDirectory && (await exists(oldDirectory))) await ctx.symphonaiBoard.phaseRuns.directory().set(checkAgent, oldDirectory)
         }
       } finally {
         if (checkAgent) {
           checkAgents.delete(checkAgent.id)
-          if (oldDirectory) ctx.symphonaiBoard.loops.workspaces.set(checkAgent.id, oldDirectory)
-          else ctx.symphonaiBoard.loops.workspaces.delete(checkAgent.id)
+          if (oldDirectory) ctx.symphonaiBoard.phaseRuns.workspaces.set(checkAgent.id, oldDirectory)
+          else ctx.symphonaiBoard.phaseRuns.workspaces.delete(checkAgent.id)
         }
         checking.delete(key)
         checkControllers.delete(key)
@@ -254,67 +256,69 @@ export function createDecisions(ctx: Context, store: WorkStore) {
     const key = `${leader.id}:${id}`
     const prior = active.get(key)
     if (prior) return prior
+    let name = 'Phase work'
     const run = async () => {
       const snapshot = await store.read(leader.id)
-      const loop = snapshot.loops?.find(loop => loop.id === id)
-      if (!loop) return
-      if (loop.cancel_requested) {
+      const phaseRun = snapshot.phaseRuns?.find(phaseRun => phaseRun.id === id)
+      if (!phaseRun) return
+      name = await phaseName(phaseRun.phase, phaseRun.branch)
+      if (phaseRun.cancel_requested) {
         if (!completeCancellation) return
-        await update(leader.id, id, value => ({ ...value, state: 'cancelled', question_id: undefined }))
+        await update(leader.id, id, value => ({ ...value, state: 'cancelled', question_id: undefined, finished_at: Date.now() }))
         announced.delete(key)
-        notify(leader, `${id} stopped. Retained branch ${loop.branch} and its worktrees.`)
+        notify(leader, `${name} stopped. Retained branch ${phaseRun.branch} and its worktrees.`)
         return
       }
       if (lifetime.signal.aborted || ctx.symphonaiBoard.stops.isHeld(leader.id)) return
-      const work = entries(snapshot, id)
-      if (loop.state === 'awaiting_decision') {
-        const failed = failedChecks(loop)
+      const work = entries(snapshot, phaseRun)
+      if (phaseRun.state === 'awaiting_decision') {
+        const failed = failedChecks(phaseRun)
         if (!failed.length) {
-          await finish(leader, loop, 'Keep')
+          await finish(leader, phaseRun, 'Keep')
           announced.delete(key)
           return
         }
         const cannotRun = failed.some(check => check.exit_code === null)
-        const reason = cannotRun ? `Final checks could not run: ${failedCheckText(loop)}` : undefined
+        const reason = cannotRun ? `Final checks could not run: ${failedCheckText(phaseRun)}` : undefined
         await update(leader.id, id, value => ({ ...value, state: cannotRun ? 'needs_attention' : 'running', reason, question_id: undefined }))
-        if (reason) announce(leader, loop, `${id} needs attention. ${reason}`)
-        else announce(leader, loop, `${id} final checks failed: ${failedCheckText(loop)}. Send follow-up specs for the failing checks in this loop, using the listed spec ids as follows.`)
+        if (reason) announce(leader, phaseRun, `${name} needs attention. ${reason}`)
+        else announce(leader, phaseRun, `${name} final checks failed: ${failedCheckText(phaseRun)}. Send follow-up specs for the failing checks in this phase, using the listed spec ids as follows.`)
         return
       }
-      if (loop.state === 'running' && missingFix(loop, work)) {
-        announce(leader, loop, `${id} final checks failed: ${failedCheckText(loop)}. Send follow-up specs for the failing checks in this loop, using the listed spec ids as follows.`)
+      if (phaseRun.state === 'running' && missingFix(phaseRun, work)) {
+        announce(leader, phaseRun, `${name} final checks failed: ${failedCheckText(phaseRun)}. Send follow-up specs for the failing checks in this phase, using the listed spec ids as follows.`)
         return
       }
-      if (loop.state !== 'needs_attention') return
-      if (loop.question_id) await update(leader.id, id, value => ({ ...value, question_id: undefined }))
-      const parent = work.find(entry => entry.spec_id === loop.conflict_spec)
-      if (parent?.spec && loop.conflict_files?.length) {
+      if (phaseRun.state !== 'needs_attention') return
+      if (phaseRun.question_id) await update(leader.id, id, value => ({ ...value, question_id: undefined }))
+      const parent = work.find(entry => entry.spec_id === phaseRun.conflict_spec)
+      if (parent?.spec && phaseRun.conflict_files?.length) {
         const resolving = work.filter(entry => entry.resolving)
-        const queued = snapshot.queue?.filter(item => item.entry.loop_id === id && item.entry.resolving) ?? []
+        const queued = snapshot.queue?.filter(item => item.entry.batch_id === phaseRun.batch_id && item.entry.resolving) ?? []
         if (queued.some(item => ['queued', 'held'].includes(item.state) && item.args.follows === parent.spec_id) ||
             resolving.some(entry => entry.follows === parent.spec_id && !entry.report && !entry.error && !entry.stop_reason)) return
         if (!resolving.length && !queued.length) {
-          const tip = await git(loop.repo, 'rev-parse', loop.branch)
+          const tip = await git(phaseRun.repo, 'rev-parse', phaseRun.branch)
           const checks = checksFor(parent.spec)
           await ctx.symphonaiBoard.queue.enqueuePlan(
             leader,
             [{
               follows: parent.spec_id,
-              goal: `Rebase your branch onto ${tip} and resolve the conflicts in ${loop.conflict_files.join(', ')}, keeping both changes’ intent.`,
+              goal: `Rebase your branch onto ${tip} and resolve the conflicts in ${phaseRun.conflict_files.join(', ')}, keeping both changes’ intent.`,
               ...(checks.length ? { checks } : { no_checks: ('no_checks' in parent.spec && parent.spec.no_checks) || 'No checks in parent spec.' }),
               acceptance_criteria: parent.spec.acceptance_criteria,
             }],
-            { loop_id: id, batch_id: loop.batch_id, original_batch: loop.original_batch, resolving: true },
+            { batch_id: phaseRun.batch_id, original_batch: phaseRun.original_batch, resolving: true },
           )
           return
         }
       }
-      announce(leader, loop, `${id} needs attention. ${loop.reason ?? 'Review the retained work.'} Tell the person what happened in one or two lines.`)
+      announce(leader, phaseRun, `${name} needs attention. ${phaseRun.reason ?? 'Review the retained work.'} Tell the person what happened in one or two lines.`)
     }
     const pending = run().catch(error => {
       if (!lifetime.signal.aborted) {
         const message = shorten(error instanceof Error ? error.message : String(error), 500)
-        const text = `${id} could not continue. ${message} Tell the person what happened in one or two lines.`
+        const text = `${name} could not continue. ${message} Tell the person what happened in one or two lines.`
         if (announced.get(key) !== text) {
           announced.set(key, text)
           notify(leader, text)
@@ -324,15 +328,15 @@ export function createDecisions(ctx: Context, store: WorkStore) {
     active.set(key, pending)
     return pending
   }
-  const done = (snapshot: BoardSnapshot, loop: Loop) => {
-    if (snapshot.queue?.some(item => item.state === 'queued' && item.entry.loop_id === loop.id) || reviewPending(snapshot, loop.batch_id))
+  const done = (snapshot: BoardSnapshot, phaseRun: PhaseRun) => {
+    if (snapshot.queue?.some(item => item.state === 'queued' && item.entry.batch_id === phaseRun.batch_id) || reviewPending(snapshot, phaseRun.batch_id))
       return false
-    const work = entries(snapshot, loop.id)
-    if (!work.some(entry => entry.spec) || missingFix(loop, work)) return false
+    const work = entries(snapshot, phaseRun)
+    if (!work.some(entry => entry.spec) || missingFix(phaseRun, work)) return false
     if (
       snapshot.queue?.some(
         item =>
-          item.entry.loop_id === loop.id &&
+          item.entry.batch_id === phaseRun.batch_id &&
           item.state === 'blocked' &&
           !work.some(
             entry =>
@@ -345,7 +349,7 @@ export function createDecisions(ctx: Context, store: WorkStore) {
       return false
     if (
       snapshot.agents.some(
-        agent => agent.entries.some(entry => entry.loop_id === loop.id) && ctx.agents.get(agent.id as Agent['id'])?.status === 'running',
+        agent => agent.entries.some(entry => entry.batch_id === phaseRun.batch_id) && ctx.agents.get(agent.id as Agent['id'])?.status === 'running',
       )
     )
       return false
@@ -358,12 +362,12 @@ export function createDecisions(ctx: Context, store: WorkStore) {
   }
   const evaluate = async (root: string) => {
     const leader = ctx.agents.get(root as Agent['id'])
-    if (!leader || ctx.symphonaiBoard.stops.isHeld(root) || ctx.symphonaiBoard.loops.recovery.isRecovering(root)) return
+    if (!leader || ctx.symphonaiBoard.stops.isHeld(root) || ctx.symphonaiBoard.phaseRuns.recovery.isRecovering(root)) return
     const snapshot = await store.read(root)
-    for (const loop of snapshot.loops ?? []) {
-      if (loop.cancel_requested || !['running', 'awaiting_decision', 'needs_attention'].includes(loop.state)) continue
-      if (loop.state === 'running' && done(snapshot, loop)) await finalChecks(leader, loop)
-      await advance(leader, loop.id)
+    for (const phaseRun of snapshot.phaseRuns ?? []) {
+      if (phaseRun.cancel_requested || !['running', 'awaiting_decision', 'needs_attention'].includes(phaseRun.state)) continue
+      if (phaseRun.state === 'running' && done(snapshot, phaseRun)) await finalChecks(leader, phaseRun)
+      await advance(leader, phaseRun.id)
     }
   }
   ctx.effect(() => () => lifetime.abort())
@@ -393,28 +397,27 @@ export function createDecisions(ctx: Context, store: WorkStore) {
     },
   }
 }
-export function registerLoopDecisions(ctx: Context) {
+export function registerPhaseRunDecisions(ctx: Context) {
   ctx.tools.register(
     defineTool({
       name: 'discard_work',
-      description: 'Remove a loop’s branch and worktrees. Call only when the person asks to discard that loop.',
-      parameters: { loop_id: { type: 'string', required: true } },
+      description: 'Remove the branch and worktrees of Phase N. For Other work, give its branch name. Call only when asked to discard the work.',
+      parameters: phaseTargetParameters,
       output: { schema: { type: 'json' }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
       async execute(args, exec) {
         const leader = exec.agent
         if (!leader || ctx.agentPresets.composedPreset(leader.ctx) !== 'leader')
-          throw new Error('Only the Leader discards loop work.')
+          throw new Error('Only the Leader discards phase work.')
         const board = ctx.symphonaiBoard
-        const selected = (await board.store.read(leader.id)).loops?.find(loop => loop.id === args.loop_id)
-        if (!selected) throw new Error('Unknown loop id.')
+        const { run: selected, name } = await selectPhaseRun(await board.store.read(leader.id), args)
         if (selected.merged) throw new Error('This work has already been merged.')
-        if (selected.state === 'discarded') return { loopId: selected.id, state: 'discarded' }
-        await board.loops.recovery.cancel(leader, selected.id)
-        await board.loops.decisions.dismiss(leader.id, selected.id)
-        const loop = (await board.store.read(leader.id)).loops!.find(value => value.id === selected.id)!
-        if (loop.merged) throw new Error('This work has already been merged.')
-        await board.loops.decisions.finish(leader, loop, 'Discard')
-        return { loopId: loop.id, state: 'discarded' }
+        if (selected.state === 'discarded') return { phase: name, state: 'discarded' }
+        await board.phaseRuns.recovery.cancel(leader, selected.id)
+        await board.phaseRuns.decisions.dismiss(leader.id, selected.id)
+        const phaseRun = (await board.store.read(leader.id)).phaseRuns!.find(value => value.id === selected.id)!
+        if (phaseRun.merged) throw new Error('This work has already been merged.')
+        await board.phaseRuns.decisions.finish(leader, phaseRun, 'Discard')
+        return { phase: name, state: 'discarded' }
       },
     }),
   )
@@ -449,19 +452,20 @@ export function registerMergeWork(ctx: Context) {
   ctx.tools.register(
     defineTool({
       name: 'merge_work',
-      description: "Merge a finished loop's branch into the person's current branch. Call it only when the person asks to merge.",
-      parameters: { branch: { type: 'string', required: true } },
+      description: "Merge a finished Phase N into the person's current branch. For Other work, give its branch name. Call only when asked to merge.",
+      parameters: phaseTargetParameters,
       output: { schema: { type: 'json' }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
       async execute(args, exec) {
         const leader = exec.agent
         if (!leader || ctx.agentPresets.composedPreset(leader.ctx) !== 'leader') throw new Error('Only the Leader merges finished work.')
-        return mergeWork(ctx, leader.id, args.branch, exec.signal)
+        const { run: selected } = await selectPhaseRun(await ctx.symphonaiBoard.store.read(leader.id), args)
+        return mergeWork(ctx, leader.id, selected.branch, exec.signal, selected.id)
       },
     }),
   )
 }
 
-export async function mergeWork(ctx: Context, session: string, branch: string, signal?: AbortSignal, loopId?: string) {
+export async function mergeWork(ctx: Context, session: string, branch: string, signal?: AbortSignal, phaseRunId?: string) {
   const guidance =
     'Tell the person what is in the way and what they can do. Do not merge, rebase or resolve conflicts in their folder another way, and never choose whose changes to keep, unless they ask you to.'
   const refuse = (message: string) => new Error(message + ' ' + guidance)
@@ -474,17 +478,18 @@ export async function mergeWork(ctx: Context, session: string, branch: string, s
   ready()
   const saved = await store.read(session)
   if (saved.stop?.active) throw new Error('Work is stopped. Resume work first.')
-  const selected = saved.loops?.findLast(loop => loop.branch === branch && loop.state === 'kept' && (!loopId || loop.id === loopId))
-  if (!selected) throw new Error("Only a finished loop's branch can be merged.")
+  const selected = saved.phaseRuns?.findLast(phaseRun => phaseRun.branch === branch && phaseRun.state === 'kept' && (!phaseRunId || phaseRun.id === phaseRunId))
+  if (!selected) throw new Error("Only a finished branch can be merged.")
+  const name = await phaseName(selected.phase, selected.branch)
   return board.stops.track(session, () =>
     serial(selected.repo, async () => {
       ready()
       const snapshot = await store.read(session)
       if (snapshot.stop?.active) throw new Error('Work is stopped. Resume work first.')
-      const loop = snapshot.loops?.find(loop => loop.id === selected.id && loop.branch === branch && loop.state === 'kept')
-      if (!loop) throw new Error("Only a finished loop's branch can be merged.")
-      const repo = loop.repo,
-        ref = `refs/heads/${loop.branch}`
+      const phaseRun = snapshot.phaseRuns?.find(phaseRun => phaseRun.id === selected.id && phaseRun.branch === branch && phaseRun.state === 'kept')
+      if (!phaseRun) throw new Error("Only a finished branch can be merged.")
+      const repo = phaseRun.repo,
+        ref = `refs/heads/${phaseRun.branch}`
       const run = (...args: string[]) => {
         ready()
         return git(repo, ...args)
@@ -493,11 +498,11 @@ export async function mergeWork(ctx: Context, session: string, branch: string, s
         ready()
         return gitOutput(repo, ...args)
       }
-      if (loop.merged) {
+      if (phaseRun.merged) {
         try {
           await run('show-ref', '--verify', '--quiet', ref)
         } catch (error) {
-          if ((error as { code?: number }).code === 1) return `Already merged into ${loop.merged.into}; its branch was removed.`
+          if ((error as { code?: number }).code === 1) return `${name} is already merged into ${phaseRun.merged.into}; its branch was removed.`
           ready()
           throw gitFailure(error)
         }
@@ -506,21 +511,21 @@ export async function mergeWork(ctx: Context, session: string, branch: string, s
         store.transact(session, current => ({
           data: {
             ...current,
-            loops: current.loops?.map(value => (value.id === loop.id ? { ...value, merged: { into, commit, time: Date.now() } } : value)),
+            phaseRuns: current.phaseRuns?.map(value => (value.id === phaseRun.id ? { ...value, merged: { into, commit, time: Date.now() } } : value)),
           },
           result: undefined,
         }))
       const removeBranch = async () => {
         try {
-          await run('branch', '-d', '--', loop.branch)
+          await run('branch', '-d', '--', phaseRun.branch)
         } catch (error) {
           return gitMessage(error)
         }
         await store.transact(session, current => ({
           data: {
             ...current,
-            loops: current.loops?.map(value =>
-              value.id === loop.id && value.merged ? { ...value, merged: { ...value.merged, branch_deleted: true } } : value,
+            phaseRuns: current.phaseRuns?.map(value =>
+              value.id === phaseRun.id && value.merged ? { ...value, merged: { ...value.merged, branch_deleted: true } } : value,
             ),
           },
           result: undefined,
@@ -541,11 +546,11 @@ export async function mergeWork(ctx: Context, session: string, branch: string, s
         throw gitFailure(error)
       }
       if (alreadyMerged) {
-        if (!loop.merged) await saveMerge(current, await run('rev-parse', 'HEAD'))
+        if (!phaseRun.merged) await saveMerge(current, await run('rev-parse', 'HEAD'))
         const kept = await removeBranch()
         return kept
-          ? `Already merged into ${current}. The branch was kept: ${kept}.`
-          : `Already merged into ${current}; removed the branch.`
+          ? `${name} is already merged into ${current}. The branch was kept: ${kept}.`
+          : `${name} is already merged into ${current}; removed the branch.`
       }
       let tree: string
       try {
@@ -555,7 +560,7 @@ export async function mergeWork(ctx: Context, session: string, branch: string, s
         const files = failure.stdout?.split('\0\0')[0].split('\0').slice(1).filter(Boolean) ?? []
         if (failure.code === 1 && files.length)
           throw refuse(
-            `Not merged: ${files.join(', ')} conflict between ${current} and ${loop.branch}. Nothing changed. They can resolve it themselves and ask again, or ask you to merge it in their folder and say which version to keep.` +
+            `Not merged: ${files.join(', ')} conflict between ${current} and ${phaseRun.branch}. Nothing changed. They can resolve it themselves and ask again, or ask you to merge it in their folder and say which version to keep.` +
               " If they say which version to keep, send an Implementer to merge the branch in the person's folder, keeping that version. Call merge_work again after the Implementer finishes." +
               ' If the person merged it themselves, call merge_work again to record the merge and remove the branch.',
           )
@@ -595,11 +600,11 @@ export async function mergeWork(ctx: Context, session: string, branch: string, s
         throw gitFailure(error)
       })
       const summary =
-        snapshot.agents.flatMap(agent => agent.entries).find(entry => entry.plan_id === loop.plan_id)?.plan?.summary ?? loop.plan_id
+        snapshot.agents.flatMap(agent => agent.entries).find(entry => entry.plan_id === phaseRun.plan_id)?.plan?.summary ?? phaseRun.plan_id
       ready()
       try {
         if (fastForward) await git(repo, 'merge', '--ff-only', '--', ref)
-        else await git(repo, 'merge', '--no-ff', '--no-edit', '-m', `Merge ${loop.branch}: ${summary}`, '--', ref)
+        else await git(repo, 'merge', '--no-ff', '--no-edit', '-m', `Merge ${phaseRun.branch}: ${summary}`, '--', ref)
       } catch (error) {
         let inProgress = false
         try {
@@ -623,10 +628,10 @@ export async function mergeWork(ctx: Context, session: string, branch: string, s
       try {
         await saveMerge(current, commit)
       } catch (error) {
-        throw new Error(`Merged ${loop.branch} into ${current}, but the merge record could not be saved: ${gitMessage(error)}`)
+        throw new Error(`Merged ${name} into ${current}, but the merge record could not be saved: ${gitMessage(error)}`)
       }
       const kept = await removeBranch(),
-        result = `Merged ${loop.branch} into ${current} (${fastForward ? 'fast-forward' : `merge commit ${commit.slice(0, 7)}`})`
+        result = `Merged ${name} into ${current} (${fastForward ? 'fast-forward' : `merge commit ${commit.slice(0, 7)}`})`
       return kept
         ? `${result}. The branch was kept: ${kept}. Your uncommitted changes are untouched.`
         : `${result} and removed the branch. Your uncommitted changes are untouched.`

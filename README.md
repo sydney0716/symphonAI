@@ -30,15 +30,15 @@ pnpm run pack:bundle
 
 Open **Agents** from the conversation header. The Team list shows each agent’s state and opens agent conversations. Open a work row to see its spec, saved report, check output, and available Git changes. Use **Settings → SymphonAI** to set each role's model and limit. A follow-up to an existing spec goes to its original agent.
 
-### Plans and loops
+### Plans and phases
 
-Type `/plan` and describe the outcome. Review the proposed plan in chat, then approve it, ask for a revision, or cancel. In a Git project with a commit, approval starts a loop on a new branch from the committed state and runs each spec in a worktree. In a project without a commit, the Leader sends the approved drafts in that project folder.
+Type `/plan` and describe the outcome. Review the proposed plan in chat, then approve it, ask for a revision, or cancel. Approval turns the plan into a Roadmap phase or uses the phase you started. In a Git project with a commit, the phase starts on its own branch from the committed state and runs each spec in a worktree. In a project without a commit, the Leader sends the approved drafts in that project folder.
 
-After the loop runs its final checks, a passing loop finishes on its branch. Ask the Leader to merge it, or open the loop detail and choose **Merge** or **Leave on branch**. Failed checks, conflicts, and cancellations can require a decision in chat. Stopping the Leader also stops its agents and holds queued work. Ask the Leader to resume when ready.
+After its final checks pass, the phase finishes on its branch. Ask the Leader to merge it or leave it there, or open the phase detail and choose **Merge** or **Leave on branch**. Ask the Leader to cancel a phase with `cancel_phase` to stop it and retain its work. Failed checks, conflicts, and cancellations can require a decision in chat. Stopping the Leader also stops its agents and holds queued work. Ask the Leader to resume when ready.
 
 ### Roadmap
 
-Open **Roadmap** to see each phase’s description and specs. Muted text marks planned work, normal text marks running work, and green marks finished work. Open a phase heading to see its loop, specs and cost. Ask the Leader to start a phase. It proposes work for approval and waits for you before starting the next phase.
+Open **Roadmap** to see each phase’s description and specs. Muted text marks planned work, normal text marks running work, and green marks finished work. Open a phase heading to see its phase detail, including specs and cost. Ask the Leader to start a phase. It proposes work for approval and waits for you before starting the next phase.
 
 ### Memory
 
@@ -46,7 +46,7 @@ Ask the Leader to remember or forget a preference or project fact. Open **Agents
 
 ### Usage and prices
 
-The Agents panel shows the conversation’s token and estimated cost totals on one line. Expand a loop’s cost to see usage by role and model. Open **Statistics** for per-turn usage and timing. Use **Settings → Providers** to manage inference and billing keys, see available provider balances and spending, and open the **Prices** catalog.
+The Agents panel shows the conversation’s token and estimated cost totals on one line. Expand a phase’s cost to see usage by role and model. Open **Statistics** for per-turn usage and timing. Use **Settings → Providers** to manage inference and billing keys, see available provider balances and spending, and open the **Prices** catalog.
 
 To override a rate, edit the `symphonai-board` row in the active profile's `cordis.patch.yml`. **Open configuration file** on the Mac opens its local profile. When Ubuntu is Home, set shared overrides in the profile on Ubuntu. Rates are in USD per million tokens. You can supply any of `inputTokens`, `outputTokens`, `cacheReadTokens`, and `cacheWriteTokens`.
 
@@ -109,7 +109,7 @@ Each workspace and conversation lives on the device where you open it. Use that 
 
 ### Keeping Ubuntu awake
 
-Ubuntu holds a sleep inhibitor while a Leader, agent, or loop is working. The header shows **Awake** while it is held. The inhibitor is released two minutes after work stops. If **Settings → SymphonAI** shows **Keep-awake needs permission** for the connected Ubuntu device, run the command it displays on Ubuntu. To install the rule manually, replace `SERVER_USER` with the account running SymphonAI.
+Ubuntu holds a sleep inhibitor while a Leader, agent, or phase is working. The header shows **Awake** while it is held. The inhibitor is released two minutes after work stops. If **Settings → SymphonAI** shows **Keep-awake needs permission** for the connected Ubuntu device, run the command it displays on Ubuntu. To install the rule manually, replace `SERVER_USER` with the account running SymphonAI.
 
 On Ubuntu 24.04 with PolicyKit 121 or newer, use this rule.
 
@@ -162,9 +162,9 @@ Choose **Scan pairing code** to connect to Home. Use the drawer to switch device
 
 ## Notch island
 
-The notch island shows while SymphonAI is in the background and hides when a SymphonAI window is focused. On the left, ♫ is followed by Q for questions, P for problems, and D for finished loops when those states are present. On the right, a spinner appears while conversations run, with a count when two or more are running.
+The notch island shows while SymphonAI is in the background and hides when a SymphonAI window is focused. On the left, ♫ is followed by Q for questions, P for problems, and D for finished phases when those states are present. On the right, a spinner appears while conversations run, with a count when two or more are running.
 
-Hover to see questions, problems, finished loops, running conversations, and up to five conversations touched in the last two hours. Click a row to open its conversation. Native full screen hides the island. The island moves to an external display when one is connected. On a display without a notch, it appears at the top center. In **Settings → SymphonAI**, use **Notch island** to turn it on or off and **Sounds** to enable alerts.
+Hover to see questions, problems, finished phases, running conversations, and up to five conversations touched in the last two hours. Click a row to open its conversation. Native full screen hides the island. The island moves to an external display when one is connected. On a display without a notch, it appears at the top center. In **Settings → SymphonAI**, use **Notch island** to turn it on or off and **Sounds** to enable alerts.
 
 ## Harness upgrades
 

@@ -62,7 +62,7 @@ export function registerProposals(ctx: Context): void {
           const owner = agents.find(agent => agent.id === leader.id)
           return { agents: owner ? agents.map(agent => agent.id === leader.id ? { ...agent, entries: [...agent.entries, entry] } : agent) : [...agents, { id: leader.id, role: 'leader' as const, label: 'Leader', entries: [entry] }], result: entry }
         })
-        const execution = await ctx.symphonaiBoard.loops.preview(leader, entry), id = randomUUID()
+        const execution = await ctx.symphonaiBoard.phaseRuns.preview(leader, entry), id = randomUUID()
         const save = (decision: NonNullable<NonNullable<Entry['plan']>['decision']>) => store.transact(leader.id, current => {
           const link = decision.state === 'approved' ? approvedPhase : phase
           return {
@@ -101,8 +101,8 @@ export function registerProposals(ctx: Context): void {
           return revise()
         }
         mode.set(leader, false)
-        const started = await ctx.symphonaiBoard.loops.start(leader, { ...entry, phase: approvedPhase, plan: { ...plan, decision: { state: 'approved', question_id: id, selected: ['Start the work'] } } })
-        return { planId: entry.plan_id!, state: 'approved', execution: started, next: execution.info ? 'Approved. The loop runs the drafts; do not send them with the agent tool.' : `Approved. There is no git commit, so no loop runs: send each draft now with the agent tool (draft: ${entry.plan_id}.<n>, follows: new), starting drafts only after the drafts they depend on have finished.` }
+        const started = await ctx.symphonaiBoard.phaseRuns.start(leader, { ...entry, phase: approvedPhase, plan: { ...plan, decision: { state: 'approved', question_id: id, selected: ['Start the work'] } } })
+        return { planId: entry.plan_id!, state: 'approved', execution: started, next: execution.info ? 'Approved. The phase runs the drafts; do not send them with the agent tool.' : `Approved. There is no git commit: send each draft now with the agent tool (draft: ${entry.plan_id}.<n>, follows: new), starting drafts only after the drafts they depend on have finished.` }
       }
       let pending = active.get(key)
       if (!pending) { pending = run(); active.set(key, pending) }
