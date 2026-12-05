@@ -160,6 +160,8 @@ Run `pnpm run android:setup` on an Apple Silicon or Intel Mac, or on x86-64 Ubun
 
 Run `pnpm run android:build` to generate the native project and build `dist/SymphonAI-<version>.apk`. The build also accepts a compatible JDK and SDK through `JAVA_HOME` and `ANDROID_HOME`. The APK supports Android 10 or newer. Open it on the phone to install it, or use `adb install -r` with the built APK.
 
+Run `pnpm run android:clean` to remove generated Android folders before a fresh build.
+
 The first release build creates `release.p12` and `password` in `~/.symphonai-app/android-signing/`. Back up both together and restore both before building updates on a different machine. Updating with the same signing identity preserves pairing.
 
 Choose **Scan pairing code** to connect to Home. Use the drawer to switch devices and workspaces, answer decisions under **Question**, and see running agents in **Agents**. The conversation menu opens its agents and available previews. In **Settings**, use **Re-pair** or **Remove pairing** to manage the connection. For a local browser preview with sample data, run `pnpm run mobile:web` in the checkout.
