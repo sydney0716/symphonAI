@@ -2,7 +2,6 @@ import { execFile } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { connect as connectTLS } from 'node:tls'
 import { app, BrowserWindow, ipcMain, Menu, nativeImage, powerMonitor, shell, WebContentsView, type IpcMainInvokeEvent, type WebContents } from 'electron'
 import { isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -960,19 +959,11 @@ async function run() {
     if (sender.computer.id !== selected) throw new Error('Remote settings access refused.')
     const source = hub()
     if (!source?.remote) throw new Error('Remote settings access refused.')
-    if (action === 'reconnect') { source.remote.disconnect(); return }
-    if (action !== 'pairing-qr' && action !== 'check') throw new Error('Invalid phone settings request.')
-    let url: URL
-    let code: string | undefined
-    if (action === 'pairing-qr') {
-      if (typeof data !== 'string' || data.length > 1024) throw new Error('Invalid pairing request.')
-      const [address, pairingCode, ...extra] = data.split(' ')
-      if (!pairingCode || !/^[A-Za-z0-9_-]{22}$/.test(pairingCode) || extra.length) throw new Error('Invalid pairing request.')
-      url = phoneURL(address)
-      code = pairingCode
-    } else {
-      url = phoneURL(data)
-    }
+    if (action !== 'pairing-qr') throw new Error('Invalid phone settings request.')
+    if (typeof data !== 'string' || data.length > 1024) throw new Error('Invalid pairing request.')
+    const [address, code, ...extra] = data.split(' ')
+    if (!code || !/^[A-Za-z0-9_-]{22}$/.test(code) || extra.length) throw new Error('Invalid pairing request.')
+    const url = phoneURL(address)
 
     const { origin, cookie, generation } = source
     if (!origin || !cookie || source.state !== 'connected') throw new Error('Remote settings access refused.')
@@ -985,14 +976,7 @@ async function run() {
         configuration.domain !== url.hostname || configuration.externalPort !== Number(url.port)) {
       throw new Error('The address does not match phone access on the connected computer.')
     }
-    if (code) return pairingQR(url, code)
-    return new Promise<boolean>(resolve => {
-      const socket = connectTLS({ host: url.hostname, port: Number(url.port), servername: url.hostname })
-      const finish = (result: boolean) => { socket.destroy(); resolve(result) }
-      socket.once('secureConnect', () => finish(true))
-      socket.once('error', error => finish(/certificate required|bad certificate/i.test(error.message)))
-      socket.setTimeout(5000, () => finish(false))
-    })
+    return pairingQR(url, code)
   })
 
   const notchTimer = setInterval(() => {

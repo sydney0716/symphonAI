@@ -631,7 +631,7 @@ async function runCaddy(reload: boolean) {
 
 async function phoneStatus() {
   const phone = await configured()
-  return { enabled: !!phone, pairingId: pairing?.id, devices: await devices() }
+  return { enabled: !!phone, domain: phone?.domain, externalPort: phone?.externalPort, pairingId: pairing?.id, devices: await devices() }
 }
 
 type Pairing = { id: string; name: string; phone: Phone; digest: Buffer; expires: number; wrong: number; timer: NodeJS.Timeout }
