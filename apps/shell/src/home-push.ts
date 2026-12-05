@@ -6,14 +6,14 @@ type ServiceAccount = { project_id: string; client_email: string; private_key: s
 export type PushEvent = {
   key: string
   title: string
-  state: 'Question' | 'Problem' | 'Done'
-  question?: string
+  state?: 'Question' | 'Problem' | 'Done'
+  reply: string
   computer: 'ubuntu' | 'mac'
   session: string
   reveal?: string
 }
 type Presence = { active: boolean; view?: { computer: PushEvent['computer']; session: string } }
-type EventRecord = PushEvent & { id: string; expires: number; sent: string[]; delivered: string[]; opened?: boolean }
+type EventRecord = PushEvent & { id: string; expires: number; sent: string[]; delivered: string[]; opened?: boolean; question?: string }
 type Journal = { active: string[]; events: EventRecord[] }
 const day = 24 * 60 * 60_000
 const oauth = 'https://oauth2.googleapis.com/token'
@@ -39,6 +39,8 @@ export function createHomePush(directory: string, publish: (file: string, text: 
   const keyFile = join(directory, 'firebase-push.json')
   const journalFile = join(directory, 'push-events.json')
   const tokenFile = (fingerprint: string) => join(directory, 'push-device-' + fingerprint)
+  const disabledFile = (fingerprint: string) => join(directory, 'push-disabled-' + fingerprint)
+  const enabled = async (device: string) => (await optional(disabledFile(device))) === undefined
   let access: { account: string; token: string; expires: number } | undefined
   const phones = new Map<string, { expires: number; view?: Presence['view'] }>()
   let tail = Promise.resolve<unknown>(undefined)
@@ -108,6 +110,7 @@ export function createHomePush(directory: string, publish: (file: string, text: 
       const messages: { event: EventRecord; token: string; device: string }[] = []
       for (const device of enrolled) {
         if (quiet()) break
+        if (!await enabled(device)) continue
         const token = await optional(tokenFile(device))
         if (!token) continue
         for (const event of journal.events) {
@@ -124,7 +127,7 @@ export function createHomePush(directory: string, publish: (file: string, text: 
       try {
         if (await optional(keyFile) !== accountText || await optional(tokenFile(device)) !== token) continue
         const authorization = quiet() ? undefined : 'Bearer ' + await bearer(account, accountText)
-        if (!authorization || quiet()) {
+        if (!authorization || !await enabled(device) || quiet()) {
           const waiting = deferred.get(event.id) ?? new Set()
           waiting.add(device)
           deferred.set(event.id, waiting)
@@ -154,10 +157,26 @@ export function createHomePush(directory: string, publish: (file: string, text: 
     keySet, changeKey, publishEvents,
     removeDevice: (fingerprint: string) => transact(async () => {
       phones.delete(fingerprint)
-      if (validDevice(fingerprint)) await rm(tokenFile(fingerprint), { force: true })
+      if (validDevice(fingerprint)) {
+        await rm(tokenFile(fingerprint), { force: true })
+        await rm(disabledFile(fingerprint), { force: true })
+      }
     }),
     async request(device: string, method: string, path: string, body?: Record<string, unknown>, enrolled?: () => Promise<boolean>) {
       if (!validDevice(device)) return { status: 401, body: { error: 'Unauthorized.' } }
+      if (path === 'preferences') {
+        if (method === 'GET') return { status: 200, body: { enabled: await enabled(device) } }
+        if (method === 'POST') {
+          const value = body?.enabled
+          if (typeof value !== 'boolean') return { status: 400, body: { error: 'Invalid notification preference.' } }
+          return transact(async () => {
+            if (enrolled && !await enrolled()) return { status: 401, body: { error: 'Unauthorized.' } }
+            if (value) await rm(disabledFile(device), { force: true })
+            else await publish(disabledFile(device), 'off\n')
+            return { status: 200, body: { enabled: value } }
+          })
+        }
+      }
       if (method === 'POST' && path === 'presence') {
         const view = body?.view as Presence['view']
         if (typeof body?.active !== 'boolean' || view !== undefined &&
@@ -192,8 +211,8 @@ export function createHomePush(directory: string, publish: (file: string, text: 
           event.delivered.push(device)
           await save(journal)
         }
-        const { id, title, state, question, computer, session, reveal } = event
-        return { status: 200, body: { id, title, state, question, computer, session, reveal } }
+        const { id, title, state, computer, session, reveal } = event
+        return { status: 200, body: { id, title, state, reply: event.reply ?? event.question ?? '', computer, session, reveal } }
       })
       return { status: 404, body: { error: 'Route not found.' } }
     },

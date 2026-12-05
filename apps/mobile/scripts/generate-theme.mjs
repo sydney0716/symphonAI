@@ -23,7 +23,7 @@ const colorKeys = {
   background: 'alias-bg-base', surface: 'alias-bg-layer-2', raised: 'alias-bg-layer-3',
   text: 'alias-label-primary', offline: 'alias-label-secondary', border: 'alias-border-l3',
   sidebar: 'alias-bg-layer-1', selected: 'alias-interactive-bg-active', disabled: 'alias-label-tertiary',
-  link: 'alias-link', warning: 'alias-state-warn-label', button: 'alias-button-primary-fill',
+  link: 'alias-link', warning: 'alias-state-warn-label', success: 'alias-state-success-primary', problem: 'alias-state-error-primary', button: 'alias-button-primary-fill',
   buttonText: 'alias-label-primary-foreground', backdrop: 'alias-bg-mask-drop',
 }
 const colors = (source, keys) => Object.fromEntries(Object.entries(keys).map(([key, token]) => [key, resolve(source, '--dsw-' + token)]))

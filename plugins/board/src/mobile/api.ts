@@ -22,7 +22,7 @@ export type MobileData = {
   subscribe(listener: (event: MobileChange) => void): () => void
 }
 export type PushEvent = {
-  key: string; title: string; state: 'Question' | 'Problem' | 'Done'; question?: string
+  key: string; title: string; state?: 'Question' | 'Problem' | 'Done'; reply: string
   computer: Computer; session: string; reveal?: string
 }
 export type PushPresence = { active: boolean; view?: { computer: Computer; session: string } }

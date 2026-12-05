@@ -6,8 +6,9 @@ import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import { startMobile, type HomePush } from './api.js'
 import { mobileData, type Preview } from './adapter.js'
 import { handleDecisions } from './decisions.js'
+import type { PriceOverride } from '../usage.js'
 
-export function registerMobile(ctx: Context) {
+export function registerMobile(ctx: Context, overrides: () => readonly PriceOverride[]) {
   if (!process.env.SYMPHONAI_MOBILE) return
   const raw = JSON.parse(process.env.SYMPHONAI_MOBILE) as {
     computer: 'mac' | 'ubuntu'; port: number; version: string; secret?: string; secretFile?: string; deviceRoot?: string; phoneFile?: string
@@ -43,7 +44,7 @@ export function registerMobile(ctx: Context) {
         const previews = async () => raw.computer === 'ubuntu'
           ? (scope.get('symphonaiMobilePreviews') as (() => Preview[]) | undefined)?.() ?? [] : []
         const push = () => (scope.get('symphonaiHomePush') as (() => HomePush | undefined) | undefined)?.()
-        const data = mobileData(scope, previews, decisions, raw.computer)
+        const data = mobileData(scope, previews, decisions, raw.computer, overrides)
         const listener = startMobile({ computer: raw.computer, port: raw.port, version: raw.version, secret, enrolled, device, push,
           pushEvents: data.pushEvents,
           registryFile: raw.computer === 'ubuntu' ? dshHomePath('symphonai', 'mac-session-registry.json') : undefined },

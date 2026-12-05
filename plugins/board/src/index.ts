@@ -118,7 +118,7 @@ export function apply(ctx: Context, config: Config): void {
     },
   })
   registerSharedSettings(ctx)
-  registerMobile(ctx)
+  registerMobile(ctx, () => config.prices.get().overrides)
   ctx.inject(['webServer', 'connection', 'credentials', 'settings'], scope => {
     registerProviderBilling(scope, () => config.prices.get().overrides)
   })

@@ -12,6 +12,8 @@ export const themeTokens = {
     "disabled": "rgb(129, 133, 140)",
     "link": "rgb(65, 118, 230)",
     "warning": "rgb(221, 134, 41)",
+    "success": "rgb(34, 197, 94)",
+    "problem": "rgb(236, 19, 19)",
     "button": "rgb(15, 17, 21)",
     "buttonText": "rgb(255, 255, 255)",
     "backdrop": "rgba(255, 255, 255, 0.7)"
@@ -28,6 +30,8 @@ export const themeTokens = {
     "disabled": "rgb(173, 178, 184)",
     "link": "rgb(122, 170, 255)",
     "warning": "rgb(221, 134, 41)",
+    "success": "rgb(34, 197, 94)",
+    "problem": "rgb(242, 90, 90)",
     "button": "rgb(249, 250, 251)",
     "buttonText": "rgb(15, 17, 21)",
     "backdrop": "rgba(39, 39, 48, 0.7)"

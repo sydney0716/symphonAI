@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { tokenFields } from '../prices.js'
 import type { PhaseRunUsage, UsageResponse, UsageTotal } from '../usage.js'
 import type { WorkResponse } from '../work.js'
+import { usageLine } from '../mobile/protocol.js'
 
 const number = new Intl.NumberFormat('en-US')
 const compact = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 })
@@ -13,7 +14,7 @@ const cost = (total: UsageTotal) => {
   if (value === null) return 'Price unknown'
   return value > 0 && value < 0.01 ? '<$0.01' : dollars.format(value)
 }
-const costLine = (total: UsageTotal) => `Cost: ${number.format(tokens(total))} tks, ${cost(total)}`
+const costLine = (total: UsageTotal) => usageLine(tokens(total), total.estimated)
 
 export const costLabel = (total: UsageTotal) => total.estimated === null
   ? `≈ ${compact.format(tokens(total))} tokens${unknown(total)}`

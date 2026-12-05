@@ -53,6 +53,7 @@ let lastConversation: string | null = JSON.stringify({ computer: 'ubuntu', id: '
 let pending = [plan, question]
 let seq = 0
 let nextId = 0
+let notifications = true
 const folds = new Map<string, boolean>()
 const drafts = new Map<string, string>()
 const listeners = new Set<(event: Stream) => void>()
@@ -101,6 +102,10 @@ export const transport: Transport = {
   async request(method, path, body) {
     const url = new URL(path, address)
     if (!currentAddress) throw new RequestError('Connect to SymphonAI first.', 401)
+    if (url.pathname === '/v1/push/preferences') {
+      if (method === 'POST') notifications = (body as { enabled: boolean }).enabled
+      return { enabled: notifications }
+    }
     if (url.pathname === '/v1/info') return { apiVersion: 1, serverVersion: 'sample', computers: devices }
     const [, , , raw, area, id, action] = url.pathname.split('/')
     const owner = raw as Computer

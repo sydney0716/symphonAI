@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { AppState } from 'react-native'
-import type { Answer, Computer, Conversation, Device, PhoneDecision, Preview, Transcript, Workspace } from '../../../plugins/board/src/mobile/protocol'
+import type { Agents, Answer, Computer, Conversation, Device, PhoneDecision, Preview, Transcript, TurnActivity, Workspace } from '../../../plugins/board/src/mobile/protocol'
 import { get, ownerPath, post } from './api'
 import { transport } from './platform'
 import { RequestError } from './transport'
@@ -11,6 +11,15 @@ export type Pending = PhoneDecision & { computer: Computer; status?: 'sending' |
 
 export const routeKey = (route: Route) => `${route.computer}:${route.id}`
 const actionKey = (item: Pending) => `${item.computer}:${item.id}`
+function combineActivity(earlier?: TurnActivity[], newer?: TurnActivity[]) {
+  const turns = new Map((earlier ?? []).map(turn => [turn.turn, turn]))
+  for (const turn of newer ?? []) {
+    const previous = turns.get(turn.turn)
+    turns.set(turn.turn, { turn: turn.turn, human: turn.human || !!previous?.human,
+      agentStarted: turn.agentStarted || !!previous?.agentStarted, question: turn.question || !!previous?.question })
+  }
+  return [...turns.values()].sort((left, right) => left.turn - right.turn)
+}
 function previousRoute(): Route | undefined {
   try {
     const route: Route = JSON.parse(transport.settings().lastConversation ?? 'null')
@@ -27,6 +36,7 @@ export function useMobile(address: string | undefined) {
   const [catalogErrors, setCatalogErrors] = useState<Partial<Record<Computer, string>>>({})
   const [decisions, setDecisions] = useState<Record<string, Pending>>({})
   const [previews, setPreviews] = useState<Partial<Record<Computer, Preview[]>>>({})
+  const [teams, setTeams] = useState<Record<string, Agents>>({})
   const [transcripts, setTranscripts] = useState<Record<string, Transcript>>({})
   const [failed, setFailed] = useState<Record<string, string>>({})
   const [connected, setConnected] = useState(false)
@@ -35,6 +45,13 @@ export function useMobile(address: string | undefined) {
   const [draft, setDraft] = useState(() => route ? transport.loadDraft(routeKey(route)) : '')
   const [submitting, setSubmitting] = useState(false)
   const [loadingOlder, setLoadingOlder] = useState(false)
+  const [shownActivity, setShownActivity] = useState<Record<string, boolean>>({})
+  const showActivity = route ? !!shownActivity[routeKey(route)] : false
+  const toggleActivity = () => {
+    if (!route) return
+    const key = routeKey(route)
+    setShownActivity(old => ({ ...old, [key]: !old[key] }))
+  }
   const current = useRef(route)
   const alive = useRef(true)
   const refresh = useRef<(force?: boolean) => void>(() => {})
@@ -108,6 +125,10 @@ export function useMobile(address: string | undefined) {
         }),
           ...(device.state === 'connected' ? [waiting(device), ports(device)] : [])]) : []
         if (target && !target.workspace && devices.some(device => device.id === target.computer && device.state === 'connected')) {
+          const owner = target.parent ?? target.id
+          requests.push(get(ownerPath(target.computer, 'agents'), { conversation: owner }).then(team => {
+            if (!done && online) setTeams(old => ({ ...old, [`${target.computer}:${owner}`]: team }))
+          }))
           requests.push((async () => {
             const key = routeKey(target)
             try {
@@ -119,7 +140,8 @@ export function useMobile(address: string | undefined) {
                 const first = transcript.items[0]?.time
                 const older = first === undefined ? [] : previous?.items.filter(item => item.time < first) ?? []
                 const items = [...new Map([...older, ...transcript.items].map(item => [item.id, item])).values()]
-                return { ...old, [key]: { ...transcript, items, before: older.length ? previous?.before : transcript.before } }
+                return { ...old, [key]: { ...transcript, items, before: older.length ? previous?.before : transcript.before,
+                  activity: combineActivity(older.length ? previous?.activity : undefined, transcript.activity) } }
               })
             } catch (failure) {
               if (!done && online) setFailed(old => ({ ...old, [key]: errorText(failure) }))
@@ -228,7 +250,8 @@ export function useMobile(address: string | undefined) {
       const page = await get(ownerPath(route.computer, `conversations/${route.id}`), { before: transcript.before, parent: route.parent })
       if (!alive.current) return
       setTranscripts(old => ({ ...old, [key]: { ...old[key], before: page.before,
-        items: [...new Map([...page.items, ...old[key].items].map(item => [item.id, item])).values()] } }))
+        items: [...new Map([...page.items, ...old[key].items].map(item => [item.id, item])).values()],
+        activity: combineActivity(page.activity, old[key].activity) } }))
     } catch (failure) {
       if (alive.current && current.current === route) setError(errorText(failure))
     } finally {
@@ -252,7 +275,8 @@ export function useMobile(address: string | undefined) {
       else { status(); throw failure }
     } finally { activeAnswers.current.delete(key); if (alive.current) refresh.current(true) }
   }
-  return { route, select, devices, trees, catalogErrors, decisions: Object.values(decisions), previews, transcript, failed: route ? failed[routeKey(route)] : '', revision,
-    connected, isOnline, error, draft, edit, submitting, send, stop, older, loadingOlder, answer }
+  const team = route ? teams[`${route.computer}:${route.parent ?? route.id}`] : undefined
+  return { route, select, devices, trees, catalogErrors, decisions: Object.values(decisions), previews, transcript, team, failed: route ? failed[routeKey(route)] : '', revision,
+    connected, isOnline, error, draft, edit, submitting, send, stop, older, loadingOlder, answer, showActivity, toggleActivity }
 }
 export type Mobile = ReturnType<typeof useMobile>

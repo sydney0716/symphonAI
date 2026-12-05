@@ -22,7 +22,7 @@ export function specMessage(entry: Entry, entries: readonly Entry[]) {
     })),
     { title: 'Acceptance criteria', body: criteria },
     { title: 'Checks', body: [checks, notes && (checks ? notes : `No checks: ${notes}`)].filter(Boolean).join('\n\n') },
-  ].filter(({ body }) => Boolean(body))
+  ].flatMap(({ title, body }) => title && body ? [{ title, body }] : [])
   return { id, name, followUp, sections }
 }
 export function specMessageText(entry: Entry, entries: readonly Entry[]) {

@@ -5,7 +5,13 @@ import { basename } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { SessionCreateRequest, SessionPromptRequest, SessionSummary, SessionWireEvent } from '@deepseek-ai/dsh-api-session-controller'
-import { phaseName } from '../roadmap.js'
+import { phaseName, roadmapHandler, type RoadmapWorkView } from '../roadmap.js'
+import { roadmapWork, type RoadmapWork } from '../read-work.js'
+import { specMessage } from '../messages.js'
+import { directChildren } from '../children.js'
+import { memoryHandler, type MemoryView } from '../memory.js'
+import { conversationUsage, type PriceOverride } from '../usage.js'
+import { tokenFields } from '../prices.js'
 import { decisionHandler, pendingFor } from '../decide.js'
 import type { PendingDecision } from '../work.js'
 import type { BoardService } from '../index.js'
@@ -13,7 +19,8 @@ import type { handleDecisions } from './decisions.js'
 import { MobileError, type MobileData, type MobileChange, type MobileRequest, type PushEvent } from './api.js'
 
 type Registry = { archivedSessionIds: readonly SessionId[]; list(): { id: string; title: string; sessionIds: readonly SessionId[] }[] }
-import type { Agents, Conversation, PhoneDecision, Preview, Transcript, TranscriptItem, Workspace } from './protocol.js'
+import { agentName, asksPerson, roadmapWorkState, usageAmount, usageLine, type Agents, type Conversation, type ConversationPanel, type PhaseDetail, type PhoneDecision,
+  type Preview, type Roadmap, type RoadmapSpec, type SpecDetail, type Transcript, type TranscriptItem, type TurnActivity, type Workspace } from './protocol.js'
 export type { Preview } from './protocol.js'
 
 const ungrouped = 'ungrouped'
@@ -40,18 +47,28 @@ function conversationOwner(rows: readonly SessionSummary[], archived: ReadonlySe
 
 function transcript(events: readonly { event: SessionWireEvent }[]) {
   const items = new Map<string, TranscriptItem>()
+  const activity = new Map<number, TurnActivity>()
+  let activeTurn: number | undefined
   for (const { event } of events) {
     const data = dict(event.data)
     const time = event.time
     const id = `event-${event.seq}`
+    if (event.type === 'turn/start' && typeof data.turn === 'number') activeTurn = data.turn
+    const turn = typeof data.turn === 'number' ? data.turn : activeTurn
+    const facts = turn === undefined ? undefined : activity.get(turn) ?? { turn, human: false, agentStarted: false, question: false }
+    if (facts) activity.set(facts.turn, facts)
     if (event.type === 'user/message') {
       const source = dict(data.source).kind
-      if (source !== undefined && source !== 'user' && source !== 'retry') continue
+      if (facts && (source === 'user' || source === 'user-question-reply')) facts.human = true
+      if (facts && source === 'user-question-reply') facts.question = true
+      if (facts && ['agent-message', 'subagent-settled', 'symphonai-review', 'symphonai-queue'].includes(String(source))) facts.agentStarted = true
       const text = messageText(data.content)
-      if (text) items.set(id, { id, time, text, kind: 'user' })
+      if (text && (source === undefined || source === 'user' || source === 'retry')) items.set(id, { id, time, text, turn, kind: 'user' })
+      if (text && source === 'agent-message') items.set(id, { id, time, text, turn, kind: 'agent' })
     } else if (event.type === 'assistant/message') {
       const text = messageText(dict(data.message).content)
-      if (text) items.set(id, { id, time, text, kind: 'assistant' })
+      if (facts && asksPerson(text)) facts.question = true
+      if (text) items.set(id, { id, time, text, turn, kind: 'assistant' })
     } else if (event.type === 'tool/call' || event.type === 'tool/result') {
       const result = dict(data.message)
       const call = string(data.callId ?? result.callId ?? result.toolCallId)
@@ -59,17 +76,22 @@ function transcript(events: readonly { event: SessionWireEvent }[]) {
       const key = 'tool-' + call
       const previous = items.get(key)
       const name = clean(string(data.name ?? result.name ?? result.toolName), 100) ?? previous?.name ?? 'Tool'
+      if (name === 'agent' || name === 'wait_agent') continue
+      if (facts && (name === 'ask_user_question' || name === 'request_approval')) facts.question = true
       const state = event.type === 'tool/call' ? 'running' : result.isError ? 'failed' : 'finished'
-      // Tool bodies can contain arbitrary file data. Show the result category only.
-      const excerpt = state === 'failed' ? 'The tool returned an error.' : state === 'finished' ? 'The tool completed.' : undefined
-      items.set(key, { id: key, time: previous?.time ?? time, kind: 'tool', name, summary: name, state, excerpt })
-    } else if (event.type === 'subagent/start' || event.type === 'subagent/end') {
-      items.set(id, { id, time, kind: 'agent', text: event.type === 'subagent/start' ? 'Agent started' : 'Agent finished' })
-    } else if (event.type === 'turn/error' || (event.type === 'turn/end' && data.status === 'error')) {
-      items.set(id, { id, time, kind: 'error', text: 'The turn ended with an error.' })
+      let summary = previous?.summary
+      const args = string(data.arguments)
+      if (args) {
+        let input: Record<string, unknown> = {}
+        try { input = dict(JSON.parse(args)) } catch { /* Keep the tool name for incomplete arguments. */ }
+        summary = clean(string(input.command ?? input.path ?? input.query) ?? args, 100)?.replace(/\s+/g, ' ')
+      }
+      const output = messageText(result.content)
+      items.set(key, { id: key, time: previous?.time ?? time, turn, kind: 'tool', name, summary, state, excerpt: clean(output, 4000) })
     }
+    if (event.type === 'turn/end') activeTurn = undefined
   }
-  return [...items.values()]
+  return { items: [...items.values()], activity: [...activity.values()] }
 }
 
 async function applyBoardAnswer(ctx: Context, item: PendingDecision, body: Record<string, unknown>) {
@@ -92,14 +114,44 @@ async function applyBoardAnswer(ctx: Context, item: PendingDecision, body: Recor
   } finally { request.destroy(); socket.destroy() }
 }
 
+async function boardResponse<T>(handler: ReturnType<typeof memoryHandler>, url: string, body?: object) {
+  const socket = new Socket()
+  const request = new IncomingMessage(socket)
+  request.url = url
+  request.method = body ? 'POST' : 'GET'
+  request.headers['content-type'] = 'application/json'
+  if (body) request.push(Buffer.from(JSON.stringify(body)))
+  request.push(null)
+  const response = new ServerResponse(request)
+  let result: T | undefined
+  response.end = ((chunk: string) => {
+    if (response.statusCode === 200) result = JSON.parse(chunk) as T
+    return response
+  }) as typeof response.end
+  try {
+    await handler(request, response)
+    if (result === undefined) throw new MobileError(response.statusCode, 'Conversation data unavailable.')
+    return { result, offline: response.getHeader('X-SymphonAI-Home-Offline') === '1' }
+  } finally { request.destroy(); socket.destroy() }
+}
+
 export function mobileData(ctx: Context, previews: () => Promise<Preview[]>, decisions: ReturnType<typeof handleDecisions>,
-  computer: PushEvent['computer']):
+  computer: PushEvent['computer'], overrides: () => readonly PriceOverride[] = () => []):
   MobileData & { pushEvents(signal: AbortSignal): Promise<PushEvent[]> } {
   const registry = ctx.get('workspaceRegistry') as Registry
   const board: BoardService = ctx.symphonaiBoard
+  const memory = memoryHandler(ctx, () => undefined)
+  const roadmap = roadmapHandler(ctx, () => undefined)
+  const specRow = (row: RoadmapWork): RoadmapSpec => ({ owner: row.session, id: row.id, title: row.title, state: roadmapWorkState[row.state] })
   const streaming = new Map<SessionId, TranscriptItem>()
   const streamNotices = new Map<SessionId, ReturnType<typeof setTimeout>>()
   const firstSeen = new Map<string, number>()
+  type Turn = { seq: number; reply: string; question?: boolean }
+  type Reply = Turn & { end: number; outcome?: { state?: PushEvent['state']; reveal?: string } }
+  const turns = new Map<SessionId, Turn>()
+  const replies = new Map<SessionId, Reply[]>()
+  const firstTurn = Date.now()
+  const pushLifetime = 86_400_000
   const listeners = new Set<(event: MobileChange) => void>()
   let check: ReturnType<typeof setInterval> | undefined
   let revision: string | undefined
@@ -148,17 +200,31 @@ export function mobileData(ctx: Context, previews: () => Promise<Preview[]>, dec
     if (!/^[a-z0-9_-]{1,100}$/i.test(requestId)) throw new MobileError(400, 'Invalid request identity.')
     return ctx.sessionController.prompt({ sessionId: id, requestId, mode: 'queue', content: [{ type: 'text', text }] }, signal)
   }
-  const agentRows = async (root: string): Promise<Agents> => {
-    const snapshot = await board.store.read(root)
+  const agentRows = async (root: string, signal: AbortSignal): Promise<Agents> => {
+    const [snapshot, catalog] = await Promise.all([
+      board.store.read(root),
+      directChildren(ctx, root, signal).catch(() => []),
+    ])
+    const saved = snapshot.agents.filter(agent => agent.id !== root && agent.role !== 'planner')
+    const children = catalog.filter(child => child.mode === 'continuable').sort((left, right) => left.createdAt - right.createdAt)
+    const members = new Set<string>([...children.map(child => child.id), ...saved.map(agent => agent.id)])
     const state = (agent: typeof snapshot.agents[number], entry: typeof snapshot.agents[number]['entries'][number]) =>
       entry.stopped ? 'stopped' : entry.error ? 'failed' : entry.report ? 'finished'
         : ctx.agents.get(agent.id as SessionId)?.status === 'running' ? 'running' : 'waiting'
     const specTitle = (entry: typeof snapshot.agents[number]['entries'][number] | undefined) => entry?.spec?.description ?? entry?.plan?.summary
-    return { agents: snapshot.agents.filter(agent => agent.id !== root).map(agent => {
+    const leaderRunning = ctx.agents.get(conversation(root))?.status === 'running'
+    return { stopped: snapshot.stop?.active, agents: [{ id: root, title: 'Leader', state: leaderRunning ? 'running' : 'idle',
+      running: leaderRunning }, ...[...members].map((id, index) => {
+      const agent = saved.find(member => member.id === id)
+      const running = ctx.agents.get(conversation(id))?.status === 'running'
+      if (!agent) {
+        const label = children.find(child => child.id === id)?.label?.split(/\s+\u00b7\s+/u)[0]
+        return { id, title: label ?? `Agent ${index + 1}`, state: running ? 'running' : 'idle', running }
+      }
       const entry = agent.entries.at(-1)
-      return { id: agent.id, title: agent.label, role: agent.role, model: agent.model?.name,
-        state: entry ? state(agent, entry) : 'idle', spec: specTitle(entry) }
-    }), phaseRuns: await Promise.all((snapshot.phaseRuns ?? []).map(async phaseRun => {
+      return { id: agent.id, title: agentName(agent, index), role: agent.role, model: agent.model?.name,
+        state: entry ? state(agent, entry) : 'idle', spec: specTitle(entry), specId: entry?.spec_id, running }
+    })], phaseRuns: await Promise.all((snapshot.phaseRuns ?? []).map(async phaseRun => {
       const plan = snapshot.agents.flatMap(agent => agent.entries).find(entry => entry.plan_id === phaseRun.plan_id)
       const name = await phaseName(phaseRun.phase, phaseRun.branch)
       const title = name === phaseRun.branch ? plan?.plan?.summary ?? name : [name, phaseRun.phase?.title].filter(Boolean).join(' ')
@@ -220,7 +286,61 @@ export function mobileData(ctx: Context, previews: () => Promise<Preview[]>, dec
         }
         const page = await ctx.sessionController.events({ address, beforeSeq: before === null ? undefined : Number(before), maxMessages: 30 }, signal)
         const state = parent === null ? await ctx.sessionController.state({ sessionId }, signal).catch(() => undefined) : undefined
-        return { items: transcript(page.records), before: page.hasMore ? String(page.records[0]?.event.seq ?? '') : undefined, running: state?.running ?? false, live: before === null ? streaming.get(sessionId) : undefined } satisfies Transcript
+        return { ...transcript(page.records), before: page.hasMore ? String(page.records[0]?.event.seq ?? '') : undefined,
+          running: state?.running ?? false, live: before === null ? streaming.get(sessionId) : undefined } satisfies Transcript
+      }
+      if (area === 'panel' && path.length === 2) {
+        const root = conversation(target)
+        const [recall, cost] = await Promise.all([
+          boardResponse<MemoryView>(memory, '/symphonai/memory?session=' + encodeURIComponent(root)).catch(() => undefined),
+          board.store.read(root).then(snapshot => conversationUsage(ctx, root, snapshot, overrides())).catch(() => undefined),
+        ])
+        return { memory: recall?.result, memoryOffline: recall?.offline,
+          cost: cost && usageLine(tokenFields.reduce((sum, field) => sum + cost.total[field], 0), cost.total.estimated) } satisfies ConversationPanel
+      }
+      if (area === 'roadmap' && path.length === 2) {
+        const { result } = await boardResponse<RoadmapWorkView>(roadmap, '/symphonai/roadmap?session=' + encodeURIComponent(target))
+        return {
+          phases: result.phases.map(phase => ({
+            owner: phase.runs?.at(-1)?.session ?? target, id: phase.phaseRun?.id, title: `Phase ${phase.position} ${phase.title}`,
+            description: phase.gives, state: phase.state === 'Done' || phase.state === 'Ready to merge' ? 'Done' :
+              phase.state === 'Running' || phase.phaseRun && phase.state !== 'Planned' ? 'Running' : 'Planned',
+            specs: (result.work[phase.key] ?? []).filter(row => row.kind === 'spec').map(specRow),
+          })),
+          other: result.other.filter(row => row.kind === 'spec').map(specRow),
+        } satisfies Roadmap
+      }
+      if (area === 'specs' && path.length === 3) {
+        const snapshot = await board.store.read(target)
+        const saved = snapshot.agents.flatMap(agent => agent.entries)
+        const entries = [...saved, ...(snapshot.queue ?? []).map(item => item.entry).filter(entry => !saved.some(item => item.id === entry.id))]
+        const entry = entries.find(item => item.spec && item.spec_id === path[2])
+        if (!entry) throw new MobileError(404, 'Spec unavailable.')
+        const report = entry.report
+        const criteria = report && ('criteria' in report ? report.criteria : [{ number: 1, met: report.outcome === 'completed' }])
+        return { ...specMessage(entry, entries), summary: report?.summary, criteria } satisfies SpecDetail
+      }
+      if (area === 'phases' && path.length === 3) {
+        const root = conversation(target)
+        const snapshot = await board.store.read(root)
+        const phase = snapshot.phaseRuns?.find(run => run.id === path[2])
+        if (!phase) throw new MobileError(404, 'Phase unavailable.')
+        const entries = snapshot.agents.flatMap(agent => agent.entries.filter(entry => entry.spec && entry.batch_id === phase.batch_id))
+          .sort((left, right) => Number(left.draft_id?.split('.')[1] ?? Infinity) - Number(right.draft_id?.split('.')[1] ?? Infinity))
+        const rows = new Map(roadmapWork(ctx, root, snapshot).map(({ row }) => [row.id, row]))
+        const specs = entries.flatMap(entry => {
+          const row = entry.spec_id && rows.get(entry.spec_id)
+          return row ? [specRow(row)] : []
+        })
+        const title = [await phaseName(phase.phase, phase.branch), phase.phase?.title].filter(Boolean).join(' ')
+        const usage = await conversationUsage(ctx, root, snapshot, overrides()).then(result => result.phaseRuns[phase.id]).catch(() => undefined)
+        const number = new Intl.NumberFormat('en-US')
+        const cost = (total: NonNullable<typeof usage>) => usageLine(tokenFields.reduce((sum, field) => sum + total[field], 0), total.estimated)
+        const cells = (total: NonNullable<typeof usage> | NonNullable<typeof usage>['byRoleModel'][number]) =>
+          [...tokenFields.map(field => number.format(total[field])), usageAmount(total.estimated)]
+        return { title, specs, state: phase.state === 'kept' ? 'Done' : 'Running', actions: phase.state === 'kept' && !phase.merged && !phase.left,
+          cost: usage && cost(usage), costs: usage && [...usage.byRoleModel.map(row => [row.role, row.model, ...cells(row)]),
+            ['Total', '', ...cells(usage)]] } satisfies PhaseDetail
       }
       if (area === 'decisions' && path.length === 1) {
         const rows = await summaries(signal)
@@ -241,12 +361,12 @@ export function mobileData(ctx: Context, previews: () => Promise<Preview[]>, dec
           const roots = new Set(rows.filter(row => row.origin === 'subagent' && ctx.agents.get(row.sessionId)?.status === 'running')
             .map(row => owner(row.sessionId)).filter(id => !hidden.has(conversation(id))))
           return { agents: (await Promise.all([...roots].map(async root =>
-            (await agentRows(root)).agents.filter(agent => agent.state === 'running').map(agent => ({ ...agent, parent: root }))
+            (await agentRows(root, signal)).agents.filter(agent => agent.id !== root && agent.state === 'running').map(agent => ({ ...agent, parent: root }))
           ))).flat(), phaseRuns: [] } satisfies Agents
         }
         const root = query.get('conversation')
         if (!root || !/^[a-zA-Z0-9_-]{1,200}$/.test(root)) throw new MobileError(400, 'Choose a conversation.')
-        return agentRows(root)
+        return agentRows(root, signal)
       }
       if (area === 'previews' && path.length === 1) return { previews: await previews() }
     } else {
@@ -263,6 +383,17 @@ export function mobileData(ctx: Context, previews: () => Promise<Preview[]>, dec
       }
       if (area === 'conversations' && path.length === 3 && action === 'messages') return prompt(conversation(target), body, signal)
       if (area === 'conversations' && path.length === 3 && action === 'stop') return ctx.sessionController.cancel({ sessionId: conversation(target) })
+      if (area === 'memory' && path.length === 2) {
+        const { result } = await boardResponse<MemoryView>(memory, '/symphonai/memory', { ...body, session: conversation(target) })
+        return result
+      }
+      if (area === 'phases' && path.length === 3 && (body.kind === 'merge' || body.kind === 'leave')) {
+        const { result } = await boardResponse(decisionHandler(ctx, () => undefined), '/symphonai/decide', {
+          kind: body.kind, session: conversation(target), phaseRun: path[2],
+        })
+        emit({ type: 'agents.changed' })
+        return result
+      }
       if (area === 'decisions' && path.length === 2) {
         if (await decisions.answer(target, body.answer)) return { ok: true }
         const found = (await pending(signal)).find(row => row.item.key === target)
@@ -274,29 +405,64 @@ export function mobileData(ctx: Context, previews: () => Promise<Preview[]>, dec
     }
     throw new MobileError(404, 'Route not found.')
   }
+  function rememberQuestions() {
+    const live = decisions.list()
+    for (const [session, turn] of turns) {
+      if (turn.question) continue
+      if (pendingFor(session).length || live.some(item => item.session === session)) turn.question = true
+    }
+  }
+
   async function pushEvents(signal: AbortSignal): Promise<PushEvent[]> {
+    rememberQuestions()
     const archived = new Set(registry.archivedSessionIds)
-    const rows = (await summaries(signal)).filter(row => !archived.has(row.sessionId))
+    const cutoff = Date.now() - pushLifetime
+    for (const [session, items] of replies) {
+      const recent = items.filter(item => item.end >= cutoff)
+      if (recent.length) replies.set(session, recent)
+      else replies.delete(session)
+    }
+    const rows = (await summaries(signal)).filter(row => row.origin !== 'subagent' && !archived.has(row.sessionId) &&
+      (turns.has(row.sessionId) || replies.has(row.sessionId)))
     const live = decisions.list()
     return (await Promise.all(rows.map(async row => {
       const session = row.sessionId
       const title = row.projections?.values.title ?? 'Conversation'
-      const event = (key: string, state: PushEvent['state'], reveal?: string, question?: string): PushEvent =>
-        ({ key: `${computer}:${session}:${key}`, title, state, question, computer, session, reveal })
-      const events = pendingFor(session).map(item => event(item.key, 'Question', item.item, item.question))
-      events.push(...live.filter(item => item.session === session).map(item => event(item.id, 'Question', undefined, item.title)))
-      const snapshot = await board.store.read(session)
-      for (const phase of snapshot.phaseRuns ?? []) {
-        if (phase.state === 'needs_attention') events.push(event(`problem:${phase.id}`, 'Problem', phase.id))
-        if (phase.state === 'kept' && (phase.finished_at ?? 0) >= Date.now() - 86_400_000)
-          events.push(event(`done:${phase.id}`, 'Done', phase.id))
+      const event = (turn: Turn, reply: string, state?: PushEvent['state'], reveal?: string): PushEvent =>
+        ({ key: `${computer}:${session}:turn:${turn.seq}`, title, state, reply: reply.slice(0, 4000), computer, session, reveal })
+      const events: PushEvent[] = []
+      const turn = turns.get(session)
+      if (turn?.question) {
+        const boardQuestion = pendingFor(session)[0]
+        const question = boardQuestion?.question ?? live.find(item => item.session === session)?.title
+        if (question) events.push(event(turn, question, 'Question', boardQuestion?.item))
+      }
+      const completed = replies.get(session)
+      if (completed?.length) {
+        const { phaseRuns = [] } = await board.store.read(session)
+        for (const item of completed) {
+          if (!item.outcome) {
+            const problem = phaseRuns.find(phase => phase.state === 'needs_attention')
+            const done = phaseRuns.find(phase => phase.state === 'kept' && phase.finished_at !== undefined &&
+              phase.finished_at >= Math.max(firstTurn, cutoff) && phase.finished_at <= item.end &&
+              !completed.some(other => other.outcome?.reveal === phase.id && other.outcome.state === 'Done'))
+            item.outcome = { state: problem ? 'Problem' : done ? 'Done' : undefined, reveal: (problem ?? done)?.id }
+          }
+          const { state, reveal } = item.outcome
+          if (state !== 'Problem' || phaseRuns.some(phase => phase.id === reveal && phase.state === 'needs_attention'))
+            events.push(event(item, item.reply, state, reveal))
+        }
       }
       return events
     }))).flat()
   }
   return { request, pushEvents, subscribe(listener) {
     listeners.add(listener)
-    const dispose = [decisions.subscribe(() => { emit({ type: 'decision.changed' }) }),
+    const dispose = [decisions.subscribe(() => { rememberQuestions(); emit({ type: 'decision.changed' }) }),
+      ctx.on('user-questions/request', (_request, next) => {
+        rememberQuestions()
+        return next()
+      }, { prepend: true }),
       ctx.on('symphonai/board-changed', session => { emit({ type: 'decision.changed', session }); emit({ type: 'agents.changed', session }) }), ctx.on('agent/assistant-stream', ({ agent, frame }) => {
       const id = agent.session.id
       if (frame.type === 'start') {
@@ -318,6 +484,25 @@ export function mobileData(ctx: Context, previews: () => Promise<Preview[]>, dec
         emit({ type: 'conversation.changed', session: id })
       }, 150))
     }, { global: true }), ctx.on('session/event', (session, event) => {
+      if (event.type === 'turn/start' && session.header.origin !== 'subagent') {
+        const agent = ctx.agents.get(session.id)
+        if (agent && ctx.agentPresets.composedPreset(agent.ctx) === 'leader') {
+          turns.set(session.id, { seq: event.seq, reply: '' })
+        }
+      }
+      const turn = turns.get(session.id)
+      if (turn && event.type === 'assistant/message') {
+        const text = messageText(dict(dict(event.data).message).content).trim()
+        if (text) turn.reply = (turn.reply ? turn.reply + '\n\n' + text : text).slice(0, 4000)
+      }
+      if (turn && event.type === 'turn/end') {
+        turns.delete(session.id)
+        if (!turn.question) {
+          const items = replies.get(session.id) ?? []
+          items.push({ ...turn, end: event.time })
+          replies.set(session.id, items)
+        }
+      }
       if (['user/message', 'assistant/message', 'tool/call', 'tool/result', 'turn/end'].includes(event.type)) {
         emit({ type: 'conversation.changed', session: session.id })
       }
@@ -338,6 +523,8 @@ export function mobileData(ctx: Context, previews: () => Promise<Preview[]>, dec
         for (const timer of streamNotices.values()) clearTimeout(timer)
         streamNotices.clear()
         streaming.clear()
+        turns.clear()
+        replies.clear()
       }
     }
   } }
