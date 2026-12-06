@@ -23,6 +23,7 @@ export function planDocument(entry: Entry, where: string): string {
   return `**${inline(plan.summary)}**\n\n${plan.outcome ? inline(plan.outcome) + '\n\n' : ''}` +
     `**Steps**\n${plan.drafts.map((draft, index) => `${index + 1}. ${inline(draft.description)}${draft.after?.length ? ` *(after ${draft.after.join(', ')})*` : ''}`).join('\n')}\n\n` +
     (plan.drafts.filter(draft => !draft.after?.length).length >= 2 ? 'Steps without "after" run at the same time.\n\n' : '') +
+    (plan.setup ? `**Setup**\n\n${plan.setup.split('\n').map(line => '    ' + line).join('\n')}\n\n` : '') +
     (plan.verification ? `**How it will be checked:** ${inline(plan.verification)}\n\n` : '') +
     (plan.assumptions?.length ? `**Assumptions:** ${plan.assumptions.map(inline).join('; ')}\n\n` : '') + where
 }
@@ -35,6 +36,7 @@ export function registerProposals(ctx: Context): void {
       summary: { ...field(true), description: 'The plan\'s title: one short sentence naming what will be built, such as "A small Node web app with login, a dashboard and a JSON API".' },
       outcome: { ...field(true), description: 'One or two sentences on what the person will have when this is done, in their terms.' },
       verification: { ...field(true), description: 'One or two sentences on how the finished work is checked end to end, such as starting the app and logging in.' },
+      setup: { ...field(), description: 'One shell command to install dependencies in each fresh worktree, such as npm ci.' },
       assumptions: { ...strings(), items: { type: 'string', description: 'One short phrase, such as "Plain Node.js, no dependencies".' } },
       drafts: { type: 'array', required: true, items: { type: 'object', additionalProperties: false, properties: {
         description: { ...field(true), description: 'A few words naming what it builds; the person sees it as a step title.' }, goal: field(true), edit: field(true), acceptance_criteria: strings(true), checks: strings(), no_checks: field(), context: field(), contract: field(), do_not_touch: field(), cwd: field(), agent_id: field(),

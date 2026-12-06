@@ -1,6 +1,6 @@
 import { createWorkspaces } from './workspaces.js'
 import { createRecovery } from './recovery.js'
-import { createDecisions } from './decisions.js'
+import { createDecisions, createPhaseCheckAgent, runPhaseSetup } from './decisions.js'
 import { resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
@@ -123,7 +123,7 @@ export function createPhaseRuns(ctx: Context, store: WorkStore) {
           }
           if (!(await exists(phaseRun.integration_path))) await checked(phaseRun.repo, 'worktree', 'add', phaseRun.integration_path, phaseRun.branch)
           if (stopped()) return
-          const warnings = await prepare(phaseRun.repo, phaseRun.integration_path)
+          const warnings = await prepare(phaseRun.repo, phaseRun.integration_path, planEntry.plan!.setup === undefined)
           await update(leader.id, phaseRun.id, value => ({ ...value, creation_pending: false, warnings }))
         }
       })
@@ -157,11 +157,12 @@ export function createPhaseRuns(ctx: Context, store: WorkStore) {
     starting.set(key, pending)
     return pending
   }
-  const beforeDelivery = async (root: string, child: string, entry: Entry, parent?: Entry): Promise<string | undefined> => {
+  const beforeDelivery = async (root: string, child: string, entry: Entry, parent: Entry | undefined, signal: AbortSignal):
+    Promise<{ workspace?: string; setupFailure?: string }> => {
     if (ctx.symphonaiBoard.stops.isHeld(root)) throw new Error('Work is stopped.')
     if (!isPhaseSpec(entry)) {
       const leader = ctx.agents.get(root as Agent['id'])
-      if (!leader) return undefined
+      if (!leader) return {}
       const project = await directory().ensure(leader),
         cwd = entry.spec?.cwd ?? parent?.spec?.cwd
       let path = cwd ? resolve(project, cwd) : project
@@ -170,18 +171,21 @@ export function createPhaseRuns(ctx: Context, store: WorkStore) {
           path = await directory().ensure(ctx.agents.get(child as Agent['id'])!)
         } catch {}
       workspaces.set(child, path)
-      return path
+      return { workspace: path }
     }
-    const phaseRun = phaseRunFor(await store.read(root), entry)
+    const snapshot = await store.read(root)
+    const phaseRun = phaseRunFor(snapshot, entry)
     if (!phaseRun) throw new Error('Phase work is unavailable.')
     if (entry.review) {
       workspaces.set(child, phaseRun.integration_path)
       await entryUpdate(root, entry.id, value => ({ ...value, worktree: phaseRun.integration_path }))
-      return phaseRun.integration_path
+      return { workspace: phaseRun.integration_path }
     }
-    if (!entry.spec) return undefined
+    if (!entry.spec) return {}
+    const setup = snapshot.agents.flatMap(agent => agent.entries).find(value => value.plan_id === phaseRun.plan_id)?.plan?.setup
     let path = parent?.worktree,
-      branch = parent?.work_branch
+      branch = parent?.work_branch,
+      setupResult = setup ? parent?.setup_result : undefined
     await serial(phaseRun.repo, async () => {
       if (!path || !(await exists(path))) {
         path = path && !(await exists(path)) ? path : await uniquePath(phaseRun.repo, entry.spec_id!)
@@ -192,8 +196,9 @@ export function createPhaseRuns(ctx: Context, store: WorkStore) {
           await git(phaseRun.repo, 'branch', branch, phaseRun.branch)
         }
         await git(phaseRun.repo, 'worktree', 'add', path, branch)
+        setupResult = undefined
       }
-      const warnings = await prepare(phaseRun.repo, path!)
+      const warnings = await prepare(phaseRun.repo, path!, setup === undefined)
       if (warnings.length) await update(root, phaseRun.id, value => ({ ...value, warnings: [...(value.warnings ?? []), ...warnings] }))
       await entryUpdate(root, entry.id, value => ({
         ...value,
@@ -201,6 +206,7 @@ export function createPhaseRuns(ctx: Context, store: WorkStore) {
         work_branch: branch,
         worktree_removed: false,
         integration: 'pending',
+        setup_result: setupResult,
       }))
       if (entry.resolving && !(await exists(await git(path!, 'rev-parse', '--git-path', 'rebase-merge'))))
         try {
@@ -209,8 +215,21 @@ export function createPhaseRuns(ctx: Context, store: WorkStore) {
           if (!(await git(path!, 'diff', '--name-only', '--diff-filter=U'))) throw error
         }
     })
+    if (setup && !setupResult) {
+      signal.throwIfAborted()
+      const handle = await createPhaseCheckAgent(ctx, root as Agent['id'], path!, signal).catch(() => undefined)
+      let failure: string | undefined = 'Setup could not start.'
+      if (handle) {
+        try {
+          failure = await runPhaseSetup(ctx, handle.agent, setup, path!, signal)
+        } finally { await handle.dispose() }
+      }
+      signal.throwIfAborted()
+      setupResult = { failure }
+      await entryUpdate(root, entry.id, value => ({ ...value, setup_result: setupResult }))
+    }
     workspaces.set(child, path!)
-    return path
+    return { workspace: path, setupFailure: setupResult?.failure }
   }
   const complete = async (root: string, id: string) => {
     if (ctx.symphonaiBoard.stops.isHeld(root)) return

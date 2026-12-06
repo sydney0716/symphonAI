@@ -561,14 +561,15 @@ export function apply(ctx: Context, config: Config): void {
         const currentEntry = (await ctx.symphonaiBoard.store.read(root.id)).agents
           .find(agent => agent.id === childId)!
           .entries.find(value => value.id === entry.id)!
-        const workspace = await ctx.symphonaiBoard.phaseRuns.beforeDelivery(root.id, childId, currentEntry, parent)
+        const { workspace, setupFailure } = await ctx.symphonaiBoard.phaseRuns.beforeDelivery(root.id, childId, currentEntry, parent, deliverySignal)
         const phaseRun =
           workspace && review
             ? phaseRunFor(await ctx.symphonaiBoard.store.read(root.id), currentEntry)
             : undefined
         const message =
           initialMessage +
-          (phaseRun ? `\nPhase branch: ${phaseRun.branch}; base: ${phaseRun.base}. Read git diff ${phaseRun.base}..HEAD in ${workspace}.` : '')
+          (phaseRun ? `\nPhase branch: ${phaseRun.branch}; base: ${phaseRun.base}. Read git diff ${phaseRun.base}..HEAD in ${workspace}.` : '') +
+          (setupFailure ? `\n\nSetup failed in this worktree. End of output:\n${setupFailure}` : '')
         const stopLateDelivery = async () => {
           if (!ctx.symphonaiBoard.stops.isHeld(root.id)) return false
           ctx.subagents.interrupt(childId, { kind: 'ancestor', agent: root.agent })

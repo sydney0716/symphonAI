@@ -16,6 +16,39 @@ const failedCheckText = (phaseRun: PhaseRun) =>
   shorten(failedChecks(phaseRun).map(check => `${check.spec_id} · ${check.command}${check.output ? ` (${check.output.trim()})` : ''}`).join('; '), 1000)
 const missingFix = (phaseRun: PhaseRun, work: Entry[]) => failedChecks(phaseRun).some(check => !work.some(entry => entry.spec && entry.follows === check.spec_id))
 
+export function createPhaseCheckAgent(ctx: Context, parentSession: Agent['id'], cwd: string, signal?: AbortSignal) {
+  return ctx.agents.create({
+    sessionId: `phaseRun-check-${randomUUID()}` as Agent['id'],
+    meta: { cwd, agentPreset: 'implementer', parentSession, origin: 'subagent', delegationDepth: 1 },
+    signal,
+    setup: async scope => { await ctx.agentPresets.mount(scope, 'implementer') },
+  })
+}
+
+function runPhaseCommand(ctx: Context, agent: Agent, command: string, workdir: string, cancellation: AbortSignal) {
+  const shell = ctx.get('shell') as CheckShell
+  const environment = ctx.get('shellEnv') as { collect(exec: unknown): unknown }
+  const policy = ctx.get('sandboxPolicy') as { resolve(request: { session: Agent['session'] }): unknown } | undefined
+  const timeoutMs = 120000
+  const signal = AbortSignal.any([cancellation, AbortSignal.timeout(timeoutMs)])
+  return runCheck(shell, {
+    command, workdir, timeoutMs, signal,
+    dshEnv: environment.collect({ agent, signal, name: 'symphonai_final_check' }),
+    ...(shell.sandboxMode === undefined ? {} : { sandboxPolicy: policy?.resolve({ session: agent.session }) }),
+  }, 500)
+}
+
+export async function runPhaseSetup(ctx: Context, agent: Agent, command: string, workdir: string, signal: AbortSignal) {
+  try {
+    const { result, output } = await runPhaseCommand(ctx, agent, command, workdir, signal)
+    if (result?.exitCode === 0 && !result.timedOut && !result.aborted) return undefined
+    return output.trimEnd() || (result?.timedOut ? 'Setup timed out.' : result?.aborted ? 'Setup was cancelled.' :
+      result?.exitCode == null ? 'Setup could not execute.' : `Setup exited with code ${result.exitCode}.`)
+  } catch {
+    return 'Setup could not execute.'
+  }
+}
+
 export function createDecisions(ctx: Context, store: WorkStore) {
   const checkAgents = new Set<string>(),
     checkFinished = new Map<string, { promise: Promise<void>; resolve: () => void }>()
@@ -147,19 +180,7 @@ export function createDecisions(ctx: Context, store: WorkStore) {
       const owner = snapshot.agents.find(owner => owner.entries.some(entry => entry.batch_id === phaseRun.batch_id && entry.spec))
       checkAgent = owner ? ctx.agents.get(owner.id as Agent['id']) : undefined
       if (!checkAgent) {
-        const handle = await ctx.agents.create({
-          sessionId: `phaseRun-check-${randomUUID()}` as Agent['id'],
-          meta: {
-            cwd: phaseRun.integration_path,
-            agentPreset: 'implementer',
-            parentSession: leader.id,
-            origin: 'subagent',
-            delegationDepth: 1,
-          },
-          setup: async scope => {
-            await ctx.agentPresets.mount(scope, 'implementer')
-          },
-        })
+        const handle = await createPhaseCheckAgent(ctx, leader.id, phaseRun.integration_path)
         checkAgent = handle.agent
         disposeCheck = handle.dispose
       }
@@ -171,10 +192,11 @@ export function createDecisions(ctx: Context, store: WorkStore) {
       }
       ctx.symphonaiBoard.phaseRuns.workspaces.set(checkAgent.id, phaseRun.integration_path)
       await ctx.symphonaiBoard.phaseRuns.directory().set(checkAgent, phaseRun.integration_path)
-      const records: NonNullable<PhaseRun['final_checks']> = [],
-        shell = ctx.get('shell') as CheckShell
-      const environment = ctx.get('shellEnv') as { collect(exec: unknown): unknown },
-        policy = ctx.get('sandboxPolicy') as { resolve(request: { session: Agent['session'] }): unknown } | undefined
+      const records: NonNullable<PhaseRun['final_checks']> = []
+      const signal = AbortSignal.any([lifetime.signal, controller.signal])
+      if (signal.aborted || ctx.symphonaiBoard.stops.isHeld(leader.id)) return
+      const setupFailure = plan?.setup && await runPhaseSetup(ctx, checkAgent, plan.setup, phaseRun.integration_path, signal)
+      if (signal.aborted) return
       const latest = new Map<string, string>()
       for (const { spec_id: id } of work) {
         const [base, follow] = id!.split('F')
@@ -186,38 +208,32 @@ export function createDecisions(ctx: Context, store: WorkStore) {
         for (const command of checksFor(entry.spec!)) {
           if (records.some(record => record.spec_id === spec_id && record.command === command)) continue
           if (ctx.symphonaiBoard.stops.isHeld(leader.id) || controller.signal.aborted) return
-          let output = '',
-            exit_code: number | null = null,
-            passed = false
+          if (setupFailure) {
+            records.push({ spec_id, command, exit_code: null, passed: false, output: setupFailure })
+            continue
+          }
+          let output = '', exit_code: number | null = null
           try {
-            const signal = AbortSignal.any([lifetime.signal, controller.signal, AbortSignal.timeout(120000)])
-            const check = await runCheck(
-              shell,
-              {
-                command,
-                workdir: phaseRun.integration_path,
-                timeoutMs: 120000,
-                signal,
-                dshEnv: environment.collect({ agent: checkAgent, signal, name: 'symphonai_final_check' }),
-                ...(shell.sandboxMode === undefined ? {} : { sandboxPolicy: policy?.resolve({ session: checkAgent.session }) }),
-              },
-              500,
-            )
+            const check = await runPhaseCommand(ctx, checkAgent, command, phaseRun.integration_path, signal)
             output = check.output
             if (!check.result) throw new Error('Final check execution failed.')
             if (!check.result.timedOut && !check.result.aborted) exit_code = check.result.exitCode
-            passed = exit_code === 0
           } catch {
             output = output || 'Final check could not execute.'
           }
           if (lifetime.signal.aborted || controller.signal.aborted) return
-          records.push({ spec_id, command, exit_code, passed, output })
+          records.push({ spec_id, command, exit_code, passed: exit_code === 0, output })
         }
+      }
+      if (!records.length && setupFailure && plan?.setup) {
+        records.push({ spec_id: work[0]?.spec_id ?? phaseRun.plan_id, command: plan.setup, exit_code: null, passed: false, output: setupFailure })
       }
       if (!controller.signal.aborted && !ctx.symphonaiBoard.stops.isHeld(leader.id)) {
         const result = { ...phaseRun, final_checks: records }
         const failed = failedChecks(result)
-        const reason = failed.some(check => check.exit_code === null)
+        const reason = setupFailure
+          ? `Setup failed before final checks: ${shorten(setupFailure, 500)}`
+          : failed.some(check => check.exit_code === null)
           ? `Final checks could not run: ${failedCheckText(result)}`
           : failed.length && failedChecks(phaseRun).length
             ? `Final checks still fail after follow-up work: ${failedCheckText(result)}. Ask the person what to change before continuing.`

@@ -96,9 +96,9 @@ async function ignored(repo: string, path: string) {
     return false
   }
 }
-export async function prepare(repo: string, path: string): Promise<string[]> {
+export async function prepare(repo: string, path: string, linkDependencies = true): Promise<string[]> {
   const warnings: string[] = []
-  for (const name of ['node_modules', '.venv', 'venv'])
+  for (const name of linkDependencies ? ['node_modules', '.venv', 'venv'] : [])
     try {
       if ((await exists(join(repo, name))) && (await ignored(repo, name + '/'))) {
         await ignore(repo, '/' + name)

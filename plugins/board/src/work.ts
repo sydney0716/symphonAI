@@ -28,7 +28,7 @@ export function parseSpec(raw: unknown, parent?: Spec): z.infer<typeof specSchem
   return result.data
 }
 export const draftSchema = specSchema.and(z.object({ after: z.array(z.number().int().min(1).max(256)).max(256).transform(values => [...new Set(values)]).optional(), agent_id: z.string().min(1).max(200).optional() }))
-export const planInputSchema = z.object({ summary: text, outcome: text, verification: text, assumptions: list.optional(), drafts: z.array(draftSchema).min(1).max(256) }).superRefine((plan, ctx) => {
+export const planInputSchema = z.object({ summary: text, outcome: text, verification: text, setup: text.optional(), assumptions: list.optional(), drafts: z.array(draftSchema).min(1).max(256) }).superRefine((plan, ctx) => {
   for (const [index, draft] of plan.drafts.entries()) {
     const after = draft.after ?? []
     if (after.some(number => number > plan.drafts.length || number === index + 1)) ctx.addIssue({ code: 'custom', message: `Draft ${index + 1} has invalid dependencies.` })
@@ -48,6 +48,7 @@ const savedPlanSchema = z.object({
   summary: text,
   outcome: optionalText,
   verification: optionalText,
+  setup: text.optional(),
   shared: optionalText,
   assumptions: list.optional(),
   drafts: z
@@ -106,6 +107,7 @@ export const entrySchema = z.preprocess(
       integrating: z.boolean().optional(),
       request_source: z.string().optional(),
       worktree: z.string().optional(),
+      setup_result: z.object({ failure: z.string().max(500).optional() }).optional(),
       work_branch: z.string().optional(),
       worktree_removed: z.boolean().optional(),
       commit: z.string().optional(),
