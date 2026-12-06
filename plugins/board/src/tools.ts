@@ -19,10 +19,12 @@ import { resolveDraft } from './plans.js'
 import { registerReviews } from './reviewer.js'
 import { batchFor } from './reviews.js'
 import { registerAnswers } from './explorer.js'
+import { completedCompaction } from './compaction.js'
 import { reviewRequestSchema, nextReviewId, reviewPrompt, questionSchema, nextQuestionId, questionPrompt, parseSpec, completeReport, createCheckRunner, withChecks, checkText, nextSpecId, firstLine, isPhaseSpec, phaseRunFor, workAgents, type Entry } from './work.js'
 
 declare module '@deepseek-ai/dsh-llm/message' {
   interface MessageSourceMap { 'symphonai-report-nudge': { kind: 'symphonai-report-nudge' } }
+  interface MessageSourceMap { 'symphonai-spec-restored': { kind: 'symphonai-spec-restored' } }
 }
 export const name = 'symphonai-work-tools'
 export const inject = ['tools', 'agentPresets', 'symphonaiBoard', 'subagents', 'symphonaiRouting', 'agents', 'shell', 'workingDirectory', 'shellEnv', 'sessionQuery']
@@ -89,11 +91,39 @@ export function apply(ctx: Context, config: Config): void {
     })
     const runChecks = createCheckRunner(ctx)
     const turns = new WeakMap<Agent['session'], { turn: number; nudged: boolean; concluded: boolean }>()
+    const specs = new WeakMap<Agent['session'], { turn?: number; text?: string }>()
+    const rememberSpec = async (agent: Agent, turn?: number) => {
+      const parent = agent.session.header.parentSession
+      if (!parent || ctx.agentPresets.composedPreset(agent.ctx) !== 'implementer') return
+      const { agents } = await ctx.symphonaiBoard.store.read(parent)
+      const entry = latestSpec(agents.find(value => value.id === agent.id)?.entries ?? [])
+      specs.set(agent.session, { turn, text: entry && specMessageText(entry, agents.flatMap(value => value.entries)) })
+    }
+    ctx.on('agent/created', async ({ agent }) => {
+      await rememberSpec(agent)
+      return undefined
+    })
+    ctx.on('agent/pre-step', async ({ agent, turn }, next) => {
+      if (specs.get(agent.session)?.turn !== turn) await rememberSpec(agent, turn)
+      return next()
+    }, { prepend: true })
     ctx.tools.guard(exec => {
       if (exec.agent !== undefined && turns.get(exec.agent.session)?.concluded) return 'submit_report has ended this turn. Wait for the next spec.'
     })
     ctx.on('session/event', (session, event) => {
       if (event.type === 'turn/start') turns.set(session, { turn: event.data.turn, nudged: false, concluded: false })
+      if (!completedCompaction(event)) return
+      const text = specs.get(session)?.text
+      if (!text) return
+      // Session observers cannot append while the compaction event is being published.
+      queueMicrotask(() => {
+        if (ctx.agents.get(session.id)?.session !== session) return
+        session.append('user/message', {
+          id: randomUUID() as Parameters<Agent['steer']>[0]['id'],
+          role: 'user', source: { kind: 'symphonai-spec-restored' },
+          content: [{ type: 'text', text: 'Current spec restored after the context was condensed.\n\n' + text }],
+        }, { surfaceOp: 'append' })
+      })
     })
     ctx.on('agent/turn-stopping', async ({ agent, turn, signal }) => {
       if (signal.aborted) return

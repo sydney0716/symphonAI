@@ -9,6 +9,7 @@ import { checksFor, type PhaseRun, type Entry, type BoardSnapshot } from './work
 import { git, gitOutput, serial, exists } from './git.js'
 import { reviewPending } from './phase-work.js'
 import { shorten } from './limits.js'
+import { completedCompaction } from './compaction.js'
 import type {} from './index.js'
 const failedChecks = (phaseRun: PhaseRun) => (phaseRun.final_checks ?? []).filter(check => !check.passed)
 const failedCheckText = (phaseRun: PhaseRun) =>
@@ -370,8 +371,45 @@ export function createDecisions(ctx: Context, store: WorkStore) {
       await advance(leader, phaseRun.id)
     }
   }
+  const pendingCompaction = new Set<string>()
+  const compacting = new Set<string>()
+  const scheduleCompaction = (root: string) => {
+    if (!pendingCompaction.has(root) || compacting.has(root) || lifetime.signal.aborted) return
+    const leader = ctx.agents.get(root as Agent['id'])
+    if (!leader || ctx.agentPresets.composedPreset(leader.ctx) !== 'leader') return
+    pendingCompaction.delete(root)
+    compacting.add(root)
+    void (async () => {
+      const { phaseRuns } = await store.read(root)
+      const merged = phaseRuns?.flatMap(phase => phase.merged ? [phase.merged.time] : []) ?? []
+      if (merged.length < 2) return
+      await leader.whenIdle()
+      if (lifetime.signal.aborted) return
+      if (ctx.agents.get(leader.id) !== leader) {
+        pendingCompaction.add(root)
+        return
+      }
+      const since = leader.session.snapshotEvents().findLast(completedCompaction)?.time ?? -Infinity
+      if (merged.filter(time => time > since).length < 2) return
+      const compaction = ctx.agentPresets.serviceFor(leader, 'compaction' as keyof Context & string) as {
+        compactNow(agent: Agent, signal: AbortSignal): Promise<unknown>
+      } | undefined
+      await compaction?.compactNow(leader, lifetime.signal)
+    })().catch(() => {}).finally(() => {
+      compacting.delete(root)
+      scheduleCompaction(root)
+    })
+  }
+  ctx.on('agent/created', ({ agent }) => {
+    scheduleCompaction(agent.id)
+    return undefined
+  })
   ctx.effect(() => () => lifetime.abort())
   return {
+    afterMerge(root: string) {
+      pendingCompaction.add(root)
+      scheduleCompaction(root)
+    },
     pauseChecks(root: string) {
       const pending: Promise<void>[] = []
       for (const [key, controller] of checkControllers)
@@ -507,14 +545,17 @@ export async function mergeWork(ctx: Context, session: string, branch: string, s
           throw gitFailure(error)
         }
       }
-      const saveMerge = (into: string, commit: string) =>
-        store.transact(session, current => ({
+      const saveMerge = async (into: string, commit: string) => {
+        await store.transact(session, current => ({
           data: {
             ...current,
-            phaseRuns: current.phaseRuns?.map(value => (value.id === phaseRun.id ? { ...value, merged: { into, commit, time: Date.now() } } : value)),
+            phaseRuns: current.phaseRuns?.map(value => value.id === phaseRun.id
+              ? { ...value, merged: { into, commit, time: value.merged?.time ?? Date.now() } } : value),
           },
           result: undefined,
         }))
+        if (!phaseRun.merged) board.phaseRuns.decisions.afterMerge(session)
+      }
       const removeBranch = async () => {
         try {
           await run('branch', '-d', '--', phaseRun.branch)
