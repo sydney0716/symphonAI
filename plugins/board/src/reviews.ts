@@ -55,6 +55,7 @@ export function createReviewCoordinator(ctx: Context, store: WorkStore) {
         }
         continue
       }
+      if (ctx.symphonaiBoard.roles.settings().reviewer.limit === 0) return
       const callId = randomUUID()
       automatic.set(callId, batch)
       try {

@@ -302,7 +302,7 @@ function RolesSettings({ form }: { form: RolesForm }) {
                     value: selected ? { provider: selected.provider, model: selected.model } : '' })
                 }}/>{result(modelControl)}</div></td>
               <td><div className="symphonai-settings-cell"><SettingsSelect label={label + ' limit'} disabled={disabled} value={String(values[role].limit)}
-                reason={reason} items={['1', '2', '3'].map(id => ({ id, label: id }))}
+                reason={reason} items={(role === 'reviewer' ? ['0', '1', '2', '3'] : ['1', '2', '3']).map(id => ({ id, label: id }))}
                 onSelect={id => { void save(limitControl, { op: 'set', path: ['roles', role, 'limit'], value: Number(id) }) }}/>
                 {result(limitControl)}</div></td>
             </tr>

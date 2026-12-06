@@ -405,10 +405,10 @@ export function nextReviewId(agents: readonly WorkAgent[]): string {
 export const firstLine = shorten
 export function reviewPrompt(entry: Entry, agents: readonly WorkAgent[]): string {
   const entries = agents.flatMap(agent => agent.entries)
-  return `Review ${entry.review_id} · round ${entry.review!.round}/2\nRead full specs/reports with read_spec and read_report; read files, git diff and git status with your read-only tools.\n` + entry.review!.spec_ids.map(id => {
+  return `Review ${entry.review_id} · round ${entry.review!.round}/2\nRead each full spec with read_spec. The reports are included below. Read files, git diff and git status with your read-only tools.\n\n` + entry.review!.spec_ids.map(id => {
     const work = entries.find(entry => entry.spec_id === id)!
-    return `${id} · ${firstLine(work.spec!.goal, 80)} · ${work.report!.outcome} · ${work.report!.changed_files.join(', ') || 'no changed files'}`
-  }).join('\n') + (entry.review!.context ? `\nContext: ${firstLine(entry.review!.context)}` : '')
+    return `# ${id} · ${work.spec!.description}\n\n${reportText(work.report!)}`
+  }).join('\n\n') + (entry.review!.context ? `\n\nContext: ${firstLine(entry.review!.context)}` : '')
 }
 export function reviewText(entry: Entry): string {
   return (
