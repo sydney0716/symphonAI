@@ -6,26 +6,13 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { git, serial, repository, branchName, uniquePath, exclude, prepare, exists } from './git.js'
 import type { WorkStore } from './store.js'
-import { isPhaseSpec, phaseRunFor, type BoardSnapshot, type Entry, type PhaseRun } from './work.js'
+import { isPhaseSpec, phaseRunFor, type Entry, type PhaseRun } from './work.js'
 import type {} from './index.js'
 import { phaseName, resolvePhase } from './roadmap.js'
+import { reviewPending } from './reviews.js'
 interface Directory {
   ensure(agent: Agent, signal?: AbortSignal): Promise<string>
   set(agent: Agent, path: string, signal?: AbortSignal): Promise<string>
-}
-export function reviewPending(snapshot: BoardSnapshot, batch: string): boolean {
-  if (snapshot.queue?.some(item => item.state === 'queued' && item.entry.batch_id === batch)) return true
-  const entries = snapshot.agents.flatMap(agent => agent.entries).filter(entry => entry.batch_id === batch),
-    reviews = entries.filter(entry => entry.review),
-    last = reviews.sort((a, b) => a.review!.round - b.review!.round).at(-1)
-  if (last && !last.error && !last.stop_reason && last.findings === undefined) return true
-  const fresh = entries.filter(entry => entry.spec && entry.report && !last?.review?.spec_ids.includes(entry.spec_id!))
-  return (
-    reviews.length < 2 &&
-    (fresh.filter(entry => entry.report!.changed_files.some(path => !/\.(md|txt|rst)$/i.test(path))).length >= 2 ||
-      (!!last?.findings?.some(item => item.severity === 'must_fix') &&
-        fresh.some(entry => entry.follows && last.review!.spec_ids.includes(entry.follows))))
-  )
 }
 export function createPhaseRuns(ctx: Context, store: WorkStore) {
   const workspaces = createWorkspaces(ctx),
@@ -331,7 +318,7 @@ export function createPhaseRuns(ctx: Context, store: WorkStore) {
     for (const phaseRun of snapshot.phaseRuns ?? []) {
       if (
         phaseRun.state !== 'running' ||
-        reviewPending(snapshot, phaseRun.batch_id) ||
+        reviewPending(snapshot, phaseRun.batch_id, ctx.symphonaiBoard.roles.settings().reviewer.limit) ||
         snapshot.agents.some(
           agent => agent.entries.some(entry => entry.batch_id === phaseRun.batch_id) && ctx.agents.get(agent.id as Agent['id'])?.status === 'running',
         )

@@ -9,7 +9,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { z } from 'zod'
 import { validateSessionId } from './store.js'
 import { readSavedWork, roadmapWork, workspaceLeaders, type RoadmapWork } from './read-work.js'
-import type { BoardSnapshot, PhaseLink } from './work.js'
+import { setupCommandSchema, type BoardSnapshot, type PhaseLink } from './work.js'
 import type {} from './index.js'
 
 const id = z.number().int().positive().max(Number.MAX_SAFE_INTEGER)
@@ -36,7 +36,7 @@ const phaseSchema = z.object({
 })
 const common = { project: z.string(), next: id }
 const roadmapSchema = z.object({
-  version: z.literal(2), ...common, phases: z.array(phaseSchema).max(100),
+  version: z.literal(2), ...common, setup: setupCommandSchema.optional(), phases: z.array(phaseSchema).max(100),
 }).refine(data => new Set(data.phases.map(phase => phase.key)).size === data.phases.length &&
   data.phases.every(phase => phase.key < data.next))
 const legacySchema = z.object({
@@ -50,6 +50,7 @@ const legacySchema = z.object({
 })
 const actionSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('list') }),
+  z.object({ action: z.literal('setup'), setup: setupCommandSchema.nullable() }),
   z.object({ action: z.literal('add'), title, gives, check, position: position.optional() }),
   z.object({ action: z.literal('update'), phase: id, title: title.optional(), gives: gives.optional(), check: check.optional(), done: z.boolean().optional(), done_note: note.optional(), blocked: reason.nullable().optional() }),
   z.object({ action: z.literal('move'), phase: id, position }),
@@ -61,7 +62,7 @@ type Roadmap = z.infer<typeof roadmapSchema>
 type Phase = z.infer<typeof phaseSchema>
 type State = 'Planned' | 'Blocked' | 'Done' | 'Planning' | 'Question' | 'Problem' | 'Running' | 'Ready to merge'
 type Progress = { state: State; note?: string; phaseRun?: { id: string; branch: string } }
-export type RoadmapView = { project: string; phases: (Phase & Progress & { position: number })[] }
+export type RoadmapView = { project: string; setup?: string; phases: (Phase & Progress & { position: number })[] }
 export type RoadmapWorkView = RoadmapView & { work: Record<number, RoadmapWork[]>; other: RoadmapWork[]; skipped: number }
 
 function currentWork(phase: Phase, snapshot?: BoardSnapshot) {
@@ -200,6 +201,10 @@ async function load(file: string, project?: string): Promise<Roadmap> {
 
 function edit(data: Roadmap, action: Exclude<Action, {action:'start'}>, now: number) {
   if (action.action === 'list') return
+  if (action.action === 'setup') {
+    data.setup = action.setup ?? undefined
+    return
+  }
   if (action.action === 'add') {
     if (data.next >= Number.MAX_SAFE_INTEGER) throw new Error('The roadmap has no remaining phase IDs.')
     if (data.phases.length >= 100) throw new Error('A roadmap can have at most 100 phases.')
@@ -241,6 +246,11 @@ async function saveRoadmap(file: string, data: Roadmap) {
   } finally {
     await rm(temporary, { force: true })
   }
+}
+
+export async function projectSetup(ctx: Context, session: string) {
+  const project = await projectFor(ctx, session)
+  return (await load(roadmapFile(project.id), project.path)).setup
 }
 
 export async function phaseFromPlan(ctx: Context, session: string, entryId: string, plan: {
@@ -334,7 +344,7 @@ export async function roadmap(ctx: Context, session: string, action: Action, lea
     }))
     if (dirty) await saveRoadmap(file, data)
     if (mode && leader) mode.set(leader,true)
-    return {project:project.path,phases}
+    return {project:project.path,setup:data.setup,phases}
   })
 }
 
@@ -420,7 +430,8 @@ export function apply(ctx: Context) {
     name:'roadmap',
     description:"Read or change this project's roadmap of phases. Change it only after the person agrees. Start a phase only when the person asks. Phase numbers are positions and change when phases are moved or removed.",
     parameters:{
-      action:{type:'string',enum:['list','add','update','move','remove','start']},
+      action:{type:'string',enum:['list','add','update','move','remove','start','setup']},
+      setup:{oneOf:[{type:'string'},{type:'null'}],description:'With action setup, save one setup command for this project or use null to clear it. Change it only when the person asks.'},
       phase:{type:'integer'},title:{type:'string'},gives:{type:'string'},check:{type:'string'},position:{type:'integer'},
       done:{type:'boolean'},done_note:{type:'string'},
       blocked:{oneOf:[{type:'string'},{type:'null'}],description:'Block with a reason, or use null to unblock.'},
@@ -431,11 +442,14 @@ export function apply(ctx: Context) {
         if (!exec.agent || ctx.agentPresets.composedPreset(exec.agent.ctx) !== 'leader') throw new Error('Only the Leader uses the roadmap tool.')
         const action = actionSchema.parse({ ...args,action:args.action ?? 'list' })
         const view = await roadmap(ctx,exec.agent.id,action,exec.agent)
+        const setup = view.setup ? `Saved project setup: ${view.setup}` : 'No saved project setup.'
+        if (action.action === 'setup') return setup
         if (action.action === 'start') {
           const phase = view.phases[action.phase - 1]
-          return `Phase ${phase.position} started in plan mode. Plan it now: read the code, ask the person the big choices, then call propose_plan with this phase's specs only. The phase gives: ${phase.gives}. Its check: ${phase.check}.`
+          return `Phase ${phase.position} started in plan mode. Plan it now: read the code, ask the person the big choices, then call propose_plan with this phase's specs only. The phase gives: ${phase.gives}. Its check: ${phase.check}. ${setup}`
         }
-        return view.phases.map(phase => `Phase ${phase.position} · ${phase.state} · ${phase.title}\n  Gives: ${phase.gives}\n  Check: ${phase.check}`).join('\n\n')
+        const phases = view.phases.map(phase => `Phase ${phase.position} · ${phase.state} · ${phase.title}\n  Gives: ${phase.gives}\n  Check: ${phase.check}`)
+        return (action.action === 'list' ? [setup, ...phases] : phases).join('\n\n')
       } catch (error) {
         const guidance = args.action === 'start' ? ' Tell the person why; do not start this work another way.' : ''
         throw new Error(messageOf(error) + guidance)

@@ -7,7 +7,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { WorkStore } from './store.js'
 import { checksFor, type PhaseRun, type Entry, type BoardSnapshot } from './work.js'
 import { git, gitOutput, serial, exists } from './git.js'
-import { reviewPending } from './phase-work.js'
+import { reviewPending, reviewRound } from './reviews.js'
 import { shorten } from './limits.js'
 import { completedCompaction } from './compaction.js'
 import type {} from './index.js'
@@ -77,6 +77,8 @@ export function createDecisions(ctx: Context, store: WorkStore) {
   }
   const entries = (snapshot: BoardSnapshot, phaseRun: PhaseRun) =>
     snapshot.agents.flatMap(agent => agent.entries).filter(entry => entry.batch_id === phaseRun.batch_id)
+  const waitingForReview = (snapshot: BoardSnapshot, phaseRun: PhaseRun) =>
+    reviewPending(snapshot, phaseRun.batch_id, ctx.symphonaiBoard.roles.settings().reviewer.limit)
   const removeQueue = async (root: string, phaseRun: PhaseRun) =>
     store.transact(root, current => ({
       data: {
@@ -291,6 +293,11 @@ export function createDecisions(ctx: Context, store: WorkStore) {
       if (phaseRun.state === 'awaiting_decision') {
         const failed = failedChecks(phaseRun)
         if (!failed.length) {
+          if (waitingForReview(snapshot, phaseRun) || !done(snapshot, phaseRun)) {
+            await update(leader.id, id, value => ({ ...value, state: 'running', question_id: undefined }))
+            ctx.symphonaiBoard.reviews.schedule(leader.id)
+            return
+          }
           await finish(leader, phaseRun, 'Keep')
           announced.delete(key)
           return
@@ -346,7 +353,7 @@ export function createDecisions(ctx: Context, store: WorkStore) {
     return pending
   }
   const done = (snapshot: BoardSnapshot, phaseRun: PhaseRun) => {
-    if (snapshot.queue?.some(item => item.state === 'queued' && item.entry.batch_id === phaseRun.batch_id) || reviewPending(snapshot, phaseRun.batch_id))
+    if (snapshot.queue?.some(item => item.state === 'queued' && item.entry.batch_id === phaseRun.batch_id))
       return false
     const work = entries(snapshot, phaseRun)
     if (!work.some(entry => entry.spec) || missingFix(phaseRun, work)) return false
@@ -383,7 +390,20 @@ export function createDecisions(ctx: Context, store: WorkStore) {
     const snapshot = await store.read(root)
     for (const phaseRun of snapshot.phaseRuns ?? []) {
       if (phaseRun.cancel_requested || !['running', 'awaiting_decision', 'needs_attention'].includes(phaseRun.state)) continue
-      if (phaseRun.state === 'running' && done(snapshot, phaseRun)) await finalChecks(leader, phaseRun)
+      if (phaseRun.state === 'running') {
+        const { last, mustFix } = reviewRound(entries(snapshot, phaseRun))
+        const passed = phaseRun.final_checks !== undefined && !failedChecks(phaseRun).length
+        if (passed && last?.review?.round === 1 && mustFix) {
+          await update(root, phaseRun.id, value => ({ ...value, final_checks: undefined }))
+          ctx.symphonaiBoard.reviews.schedule(root)
+        } else if (done(snapshot, phaseRun) && ((!passed && !last) || !waitingForReview(snapshot, phaseRun))) {
+          if (passed) await update(root, phaseRun.id, value => ({ ...value, state: 'awaiting_decision' }))
+          else {
+            await finalChecks(leader, phaseRun)
+            ctx.symphonaiBoard.reviews.schedule(root)
+          }
+        }
+      }
       await advance(leader, phaseRun.id)
     }
   }

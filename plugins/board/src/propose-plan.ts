@@ -1,4 +1,4 @@
-import { phaseFromPlan, planningPhase } from './roadmap.js'
+import { phaseFromPlan, planningPhase, projectSetup, roadmap } from './roadmap.js'
 import { askWithPanel } from './decide.js'
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
@@ -36,7 +36,7 @@ export function registerProposals(ctx: Context): void {
       summary: { ...field(true), description: 'The plan\'s title: one short sentence naming what will be built, such as "A small Node web app with login, a dashboard and a JSON API".' },
       outcome: { ...field(true), description: 'One or two sentences on what the person will have when this is done, in their terms.' },
       verification: { ...field(true), description: 'One or two sentences on how the finished work is checked end to end, such as starting the app and logging in.' },
-      setup: { ...field(), description: 'One shell command to install dependencies in each fresh worktree, such as npm ci.' },
+      setup: { ...field(), description: 'One shell command to install dependencies in each fresh worktree, such as npm ci. On approval this becomes the project setup. Omit to reuse the saved setup.' },
       assumptions: { ...strings(), items: { type: 'string', description: 'One short phrase, such as "Plain Node.js, no dependencies".' } },
       drafts: { type: 'array', required: true, items: { type: 'object', additionalProperties: false, properties: {
         description: { ...field(true), description: 'A few words naming what it builds; the person sees it as a step title.' }, goal: field(true), edit: field(true), acceptance_criteria: strings(true), checks: strings(), no_checks: field(), context: field(), contract: field(), do_not_touch: field(), cwd: field(), agent_id: field(),
@@ -55,7 +55,8 @@ export function registerProposals(ctx: Context): void {
         const questions = ctx.get('userQuestions') as Questions | undefined
         if (!questions) throw new Error('The question service is unavailable, so the plan cannot be shown. Try again later.')
         validateSizes(args)
-        const plan = planInputSchema.parse(args), store = ctx.symphonaiBoard.store
+        const input = planInputSchema.parse(args), store = ctx.symphonaiBoard.store
+        const plan = { ...input, setup: input.setup ?? await projectSetup(ctx, leader.id) }
         const phase = await planningPhase(ctx, leader.id)
         let approvedPhase = phase
         const entry = await store.mutate(leader.id, agents => {
@@ -96,6 +97,7 @@ export function registerProposals(ctx: Context): void {
           if (answer.selected.length !== 1 || answer.selected[0] !== 'Start the work') throw new Error('No explicit approval was received; the plan remains unapproved.')
           approvedPhase ??= await phaseFromPlan(ctx, leader.id, entry.id, plan)
           await save({ state: 'approved', question_id: id, selected: ['Start the work'] })
+          if (input.setup !== undefined) await roadmap(ctx, leader.id, { action: 'setup', setup: input.setup })
         } catch (error) {
           // rc.5 closes generic cards with ASK_CANCELLED; a stop must not become a revision.
           if (ctx.symphonaiBoard.stops.isHeld(leader.id) || (error as { code?: string } | null)?.code !== 'ASK_CANCELLED') throw error

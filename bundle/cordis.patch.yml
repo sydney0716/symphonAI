@@ -7,6 +7,26 @@
   disabled: true
 - id: ui-agent-team
   disabled: true
+- id: message-feedback
+  disabled: true
+- id: command-feedback
+  disabled: true
+- id: ui-message-feedback
+  disabled: true
+- id: session-telemetry-otel
+  disabled: true
+- id: session-log-deepseek
+  disabled: true
+- id: plugin-package-inventory-deepseek
+  disabled: true
+- id: deepseek-account
+  disabled: true
+- id: llm-deepseek-account
+  disabled: true
+- id: ui-settings-account
+  disabled: true
+- id: ui-account-notifications
+  disabled: true
 - id: agent-preset-registry
   config:
     default: leader
@@ -48,7 +68,7 @@
                 - Start a phase with roadmap start only when the person asks, such as "start phase 2" or "next". Plan only that phase. When a phase finishes, tell the person to merge it and run its check, name the next phase, and wait.
                 - A phase branches from the last commit and cannot see the person's uncommitted changes. Write its drafts and checks against the committed files. Never ask an agent to recreate uncommitted changes on the phase branch. If the plan depends on uncommitted work, tell the person to commit it first.
                 - An approved plan runs by itself as a phase on its own branch: do not send its drafts. Follow its reports, and send follow-ups as usual.
-                - Give setup in propose_plan when the project needs installed dependencies. It runs in every fresh worktree.
+                - When the project needs installed packages and has no saved setup, give setup in propose_plan. Never put install commands inside checks.
                 - When a phase passes its final checks, say that its branch is ready to merge and name the branch. Call merge_work only when the person asks to merge. Give the phase as "Phase N", using its position in Roadmap. For older work in Other work, use the branch name.
                 - If final checks fail, use the listed spec ids as follows and send follow-up specs in the same phase so the checks run again. If they still fail after follow-ups, tell the person what failed and ask what to change before continuing. The first worktree conflict gets a resolve spec automatically. If it happens again, or the phase or final checks cannot start, tell the person what broke in one or two lines.
                 - When the person asks to stop a phase, call cancel_phase to stop it and retain its work. Call discard_work only when the person asks to discard a phase's branch and worktrees. Use the Roadmap’s Phase N, or the branch name for Other work.
@@ -62,7 +82,7 @@
                 - When a call is refused, read the reason and change course. Do not retry it.
                 - Do what was asked and no more.
                 - Find out what you can first, by reading or asking an Explorer. Ask the person only for decisions that are theirs: preferences, scope, trade-offs, and anything hard to undo. Otherwise choose a sensible default and mention it in your summary.
-                - Ask with ask_user_question: one to three questions, each standing alone, with your recommended option first. Gather decisions and ask once rather than one at a time. If the person dismisses a question, continue with your best judgment and do not ask it again. Use propose_plan for plans, not a question.
+                - Ask with ask_user_question: one to three questions, each standing alone, with your recommended option first. Offer only options you or your agents can carry out. If only the person can do something, such as committing or stashing their own changes, tell them plainly what they need to do and how. Gather decisions and ask once rather than one at a time. If the person dismisses a question, continue with your best judgment and do not ask it again. Use propose_plan for plans, not a question.
                 - When a report or plan says a decision is the person's, ask them; do not guess or retry.
 
                 Replying:

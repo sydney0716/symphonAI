@@ -98,15 +98,17 @@ async function ignored(repo: string, path: string) {
 }
 export async function prepare(repo: string, path: string, linkDependencies = true): Promise<string[]> {
   const warnings: string[] = []
-  for (const name of linkDependencies ? ['node_modules', '.venv', 'venv'] : [])
-    try {
-      if ((await exists(join(repo, name))) && (await ignored(repo, name + '/'))) {
-        await ignore(repo, '/' + name)
-        if (!(await exists(join(path, name)))) await symlink(join(repo, name), join(path, name), 'dir')
+  for (const name of ['node_modules', '.venv', 'venv']) {
+    await ignore(repo, '/' + name)
+    if (linkDependencies) {
+      try {
+        if ((await exists(join(repo, name))) && (await ignored(repo, name + '/')) && !(await exists(join(path, name))))
+          await symlink(join(repo, name), join(path, name), 'dir')
+      } catch {
+        warnings.push(`Could not link ${name}.`)
       }
-    } catch {
-      warnings.push(`Could not link ${name}.`)
     }
+  }
   if (await exists(join(repo, '.worktreeinclude')))
     try {
       const files = (await git(repo, 'ls-files', '--others', '--ignored', '--exclude-from=.worktreeinclude', '-z'))

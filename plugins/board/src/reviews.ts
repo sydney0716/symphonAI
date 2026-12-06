@@ -5,7 +5,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ToolExecution } from '@deepseek-ai/dsh-tools'
 import type {} from './index.js'
 import type { WorkStore } from './store.js'
-import type { Entry } from './work.js'
+import type { BoardSnapshot, Entry } from './work.js'
 
 declare module '@deepseek-ai/dsh-llm/message' {
   interface MessageSourceMap { 'symphonai-review': { kind: 'symphonai-review' } }
@@ -18,6 +18,30 @@ export function batchFor(agent: Agent): string {
 // directory named docs, extensionless files and unknown extensions count as code.
 export const changesCode = (entry: Entry): boolean => entry.report?.changed_files.some(path => !/\.(?:md|txt|rst)$/i.test(path)) === true
 const finished = (entry: Entry) => Boolean(entry.error || entry.stop_reason || entry.report || entry.plan || entry.answer || entry.findings !== undefined)
+
+export function reviewRound(entries: Entry[]) {
+  const specs = entries.filter(entry => entry.spec_id && entry.report)
+  const reviews = entries.filter(entry => entry.review).sort((a, b) => a.review!.round - b.review!.round)
+  const last = reviews.at(-1)
+  const fresh = specs.filter(entry => !last?.review?.spec_ids.includes(entry.spec_id!))
+  const mustFix = last?.findings?.some(finding => finding.severity === 'must_fix')
+  const fixes = fresh.filter(entry => entry.follows && last?.review?.spec_ids.includes(entry.follows))
+  const eligible = fresh.filter(changesCode).length >= 2 || Boolean(mustFix && fixes.length)
+  return { specs, reviews, last, mustFix, fixes, eligible }
+}
+
+export function reviewPending(snapshot: BoardSnapshot, batch: string, limit: number): boolean {
+  if (snapshot.queue?.some(item => item.state === 'queued' && item.entry.batch_id === batch)) return true
+  const { reviews, last, mustFix, fixes, eligible } = reviewRound(snapshot.agents.flatMap(agent => agent.entries).filter(entry => entry.batch_id === batch))
+  if (last && !last.error && !last.stop_reason && last.findings === undefined) return true
+  if (reviews.length >= 2) return false
+  if (mustFix && last?.findings?.some(finding =>
+    finding.severity === 'must_fix' && !fixes.some(entry =>
+      entry.follows === finding.spec_id && entry.report?.outcome === 'completed' && entry.integration === 'done',
+    ),
+  )) return true
+  return limit > 0 && eligible
+}
 
 /** Host-owned coordinator: observes every child, including non-resident scopes. */
 export function createReviewCoordinator(ctx: Context, store: WorkStore) {
@@ -41,13 +65,8 @@ export function createReviewCoordinator(ctx: Context, store: WorkStore) {
     for (const batch of batches) {
       const phaseRun=snapshot.phaseRuns?.find(phaseRun=>phaseRun.batch_id===batch)
       if(phaseRun&&phaseRun.state!=='running')continue
-      const specs = entries.filter(entry => entry.batch_id === batch && entry.spec_id && entry.report)
-      const reviews = entries.filter(entry => entry.batch_id === batch && entry.review).sort((a, b) => a.review!.round - b.review!.round)
-      const last = reviews.at(-1)
-      const fresh = specs.filter(entry => !last?.review?.spec_ids.includes(entry.spec_id!))
-      const code = fresh.filter(changesCode)
-      const needsFixReview = last?.findings?.some(finding => finding.severity === 'must_fix') && fresh.some(entry => entry.follows && last.review!.spec_ids.includes(entry.follows))
-      if (code.length < 2 && !needsFixReview) continue
+      const { specs, reviews, last, mustFix, eligible } = reviewRound(entries.filter(entry => entry.batch_id === batch))
+      if (!eligible) continue
       if (reviews.length >= 2) {
         if (!last!.cap_notice) {
           await store.mutate(root, agents => ({ agents: agents.map(agent => ({ ...agent, entries: agent.entries.map(entry => entry.id === last!.id ? { ...entry, cap_notice: true } : entry) })), result: undefined }))
@@ -55,6 +74,10 @@ export function createReviewCoordinator(ctx: Context, store: WorkStore) {
         }
         continue
       }
+      if (phaseRun && (
+        (!last && phaseRun.final_checks === undefined && specs.every(entry => entry.integration === 'done')) ||
+        (mustFix && phaseRun.final_checks?.every(record => record.passed))
+      )) continue
       if (ctx.symphonaiBoard.roles.settings().reviewer.limit === 0) return
       const callId = randomUUID()
       automatic.set(callId, batch)
