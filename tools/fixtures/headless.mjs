@@ -6,6 +6,7 @@ export async function headless(run, host, executable) {
   const profile = join(run.dir, 'headless')
   const task = track(run, resolve(executable), [
     '--headless', '--force-dark-mode', '--window-size=1400,900', '--no-first-run', '--no-proxy-server',
+    '--use-mock-keychain', '--password-store=basic',
     '--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost',
     '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0', '--user-data-dir=' + profile, 'about:blank',
   ], { env: fixtureEnv(run.dir), stdio: 'ignore' })
