@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto'
+import { lstatSync, realpathSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { basename, dirname, join, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool, type ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { Agent } from '@deepseek-ai/dsh-agent'
@@ -70,6 +73,20 @@ export function apply(ctx: Context, config: Config): void {
   if (config.role === 'reviewer') { registerReviews(ctx); return }
   if (config.role === 'explorer') { registerAnswers(ctx); return }
   if (config.role === 'implementer') {
+    ctx.inject(['sandboxPolicy'], scope => {
+      scope.on('agent/created', ({ agent }) => {
+        if (scope.agentPresets.composedPreset(agent.ctx) !== 'implementer') return
+        const cache = resolve(process.env.npm_config_cache || join(homedir(), '.npm'))
+        let directory: string
+        try {
+          directory = join(realpathSync(dirname(cache)), basename(cache))
+          if (!lstatSync(directory).isDirectory()) return
+        } catch { return }
+        const policy = scope.get('sandboxPolicy') as { registerWritableRoot(session: Agent['session'], directory: string): () => void }
+        agent.ctx.effect(() => policy.registerWritableRoot(agent.session, directory))
+        return undefined
+      })
+    })
     const runChecks = createCheckRunner(ctx)
     const turns = new WeakMap<Agent['session'], { turn: number; nudged: boolean; concluded: boolean }>()
     ctx.tools.guard(exec => {
