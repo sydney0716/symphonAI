@@ -1,6 +1,12 @@
 # Applied after the stock Web layers in any profile, including Desktop.
 - id: ui-brand-official
   disabled: true
+- id: agent-team
+  disabled: true
+- id: tool-agent-team
+  disabled: true
+- id: ui-agent-team
+  disabled: true
 - id: agent-preset-registry
   config:
     default: leader
