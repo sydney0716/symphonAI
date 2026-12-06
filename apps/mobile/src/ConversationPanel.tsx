@@ -6,8 +6,6 @@ import type { Mobile, Route } from './model'
 import { Action, Bar, Body, useTheme } from './ui'
 import Markdown from './Markdown'
 
-const role = (value: string) => value[0]?.toUpperCase() + value.slice(1)
-
 export default function ConversationPanel({ route, model, close, open, toggle, preview }: {
   route: Route; model: Mobile; close(): void; open(member: Agent): void; toggle: ReactNode; preview?(): void
 }) {
@@ -16,6 +14,7 @@ export default function ConversationPanel({ route, model, close, open, toggle, p
   const panelWidth = Math.min(width * 0.91, 480)
   const offset = useRef(new Animated.Value(panelWidth)).current
   const [tab, setTab] = useState<'Agents' | 'Roadmap'>('Agents')
+  const [teamSpec, setTeamSpec] = useState<string>()
   const [data, setData] = useState<PanelData>()
   const [memoryItem, setMemoryItem] = useState<string>()
   const root = route.parent ?? route.id
@@ -38,7 +37,12 @@ export default function ConversationPanel({ route, model, close, open, toggle, p
       setData(previous => ({ ...previous, memory }))
     }).catch(() => {})
   }
-  const workColor = (member: Agent) => member.state === 'finished' ? theme.success
+  const selectTab = (next: typeof tab) => {
+    if (next === tab) return
+    setTeamSpec(undefined)
+    setTab(next)
+  }
+  const workColor = (member: Agent) => (member.state === 'completed' || member.state === 'finished') ? theme.success
     : member.state === 'failed' ? theme.problem : member.state === 'waiting' ? theme.warning : theme.text
   return <View style={{ position: 'absolute', inset: 0, zIndex: 12, alignItems: 'flex-end' }}>
     <Pressable accessibilityRole="button" accessibilityLabel="Close panel" onPress={close}
@@ -48,7 +52,7 @@ export default function ConversationPanel({ route, model, close, open, toggle, p
       <Bar title={route.title} trailing={toggle} />
       <View accessibilityRole="tablist" style={{ flexDirection: 'row', padding: theme.spacing.sm, gap: theme.spacing.sm }}>
         {(['Agents', 'Roadmap'] as const).map(label => <Pressable key={label} accessibilityRole="tab"
-          accessibilityState={{ selected: tab === label }} onPress={() => setTab(label)}
+          accessibilityState={{ selected: tab === label }} onPress={() => selectTab(label)}
           style={{ flex: 1, alignItems: 'center', padding: theme.spacing.md, borderRadius: theme.radius.sm,
             backgroundColor: tab === label ? theme.selected : theme.sidebar }}>
           <Body weight="600">{label}</Body>
@@ -56,18 +60,27 @@ export default function ConversationPanel({ route, model, close, open, toggle, p
       </View>
       {tab === 'Agents' && online ? <ScrollView contentContainerStyle={{ padding: theme.spacing.lg, gap: theme.spacing.md }}>
         <Body weight="bold">Team</Body>
-        {model.team?.agents.map(member => <Pressable key={member.id} accessibilityRole="button" onPress={() => open(member)}
-          style={({ pressed }) => ({ backgroundColor: pressed ? theme.selected : theme.surface, borderWidth: 1,
-            borderColor: theme.border, borderRadius: theme.radius.md, padding: theme.spacing.md, gap: theme.spacing.xs })}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.spacing.sm }}>
-            <Body weight="bold" lines={1} style={{ flex: 1 }}>{member.title}</Body>
-            {member.role ? <Body small>{role(member.role)}</Body> : null}
-            {member.running ? <ActivityIndicator size="small" color={theme.text} /> : null}
+        {model.team?.agents.map(member => {
+          const workId = member.workId ?? member.specId
+          const color = workColor(member)
+          const work = member.spec !== undefined && member.state !== 'idle' ? <Body color={color} lines={1}>
+            {workId ? <><Body weight="bold" color={color}>{workId}</Body> </> : null}{member.spec}
+          </Body> : null
+          return <View key={member.id} style={{ backgroundColor: theme.surface, borderWidth: 1,
+            borderColor: theme.border, borderRadius: theme.radius.md, padding: theme.spacing.md, gap: theme.spacing.xs }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.spacing.sm }}>
+              <Pressable accessibilityRole="button" accessibilityLabel={[member.title, member.label].filter(Boolean).join(', ')}
+                onPress={() => open(member)} style={{ minHeight: 28, justifyContent: 'center' }}>
+                <Body weight="bold" lines={1}>{member.title}</Body>
+              </Pressable>
+              {member.state === 'running' ? <ActivityIndicator size="small" color={theme.text} /> : null}
+            </View>
+            {work && member.specId ? <Pressable accessibilityRole="button"
+              accessibilityLabel={[workId, member.spec, member.label].filter(Boolean).join(', ')}
+              onPress={() => { setTeamSpec(member.specId); setTab('Roadmap') }}
+              style={{ minHeight: 28, justifyContent: 'center' }}>{work}</Pressable> : work}
           </View>
-          {member.spec && member.state !== 'idle' ? <Body color={workColor(member)} lines={1}>
-            {member.specId ? member.specId + ' ' : ''}{member.spec}
-          </Body> : null}
-        </Pressable>)}
+        })}
         <Body weight="bold">Memory</Body>
         {data?.memory ? (['person', 'project'] as const).map(scope => data.memory?.[scope].length
           ? <View key={scope} style={{ gap: theme.spacing.xs }}>
@@ -87,17 +100,22 @@ export default function ConversationPanel({ route, model, close, open, toggle, p
             })}
           </View> : null) : null}
         {data?.cost ? <Body>{data.cost}</Body> : null}
-      </ScrollView> : tab === 'Roadmap' && online ? <RoadmapTab computer={route.computer} root={root} revision={model.revision} /> : null}
+      </ScrollView> : tab === 'Roadmap' && online ? <RoadmapTab key={route.computer + ':' + root}
+        computer={route.computer} root={root} revision={model.revision} teamSpec={teamSpec} backToAgents={() => selectTab('Agents')} /> : null}
       {preview ? <View style={{ marginTop: 'auto', alignItems: 'flex-start', borderTopWidth: 1, borderColor: theme.border,
         paddingHorizontal: theme.spacing.sm }}><Action label="Preview" onPress={preview} /></View> : null}
     </Animated.View>
   </View>
 }
 
-function RoadmapTab({ computer, root, revision }: { computer: Route['computer']; root: string; revision: number }) {
+function RoadmapTab({ computer, root, revision, teamSpec, backToAgents }: {
+  computer: Route['computer']; root: string; revision: number; teamSpec?: string; backToAgents(): void
+}) {
   const theme = useTheme()
   const [roadmap, setRoadmap] = useState<Roadmap>()
   const [phase, setPhase] = useState<{ row: RoadmapPhase; detail?: PhaseDetail }>()
+  const [selection, setSelection] = useState<{ owner: string; id: string; fromTeam?: boolean } | undefined>(
+    () => teamSpec ? { owner: root, id: teamSpec, fromTeam: true } : undefined)
   const [spec, setSpec] = useState<SpecDetail>()
   const [costs, setCosts] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -117,11 +135,25 @@ function RoadmapTab({ computer, root, revision }: { computer: Route['computer'];
     }).catch(() => {})
     return () => { active = false }
   }, [computer, phaseId, owner, revision])
-  const openSpec = (row: RoadmapSpec) => {
-    void get(ownerPath(computer, `specs/${row.owner}/${row.id}`)).then(setSpec).catch(() => {})
+  useEffect(() => {
+    if (!selection) return
+    let active = true
+    void get(ownerPath(computer, `specs/${selection.owner}/${selection.id}`)).then(value => {
+      if (active) setSpec(value)
+    }).catch(() => {
+      if (active && !selection.fromTeam) setSelection(undefined)
+    })
+    return () => { active = false }
+  }, [computer, selection])
+  const backFromSpec = () => {
+    if (selection?.fromTeam) backToAgents()
+    else {
+      setSpec(undefined)
+      setSelection(undefined)
+    }
   }
   const rows = (specs: RoadmapSpec[]) => specs.map(row => <Pressable key={row.owner + '/' + row.id}
-    accessibilityRole="button" onPress={() => openSpec(row)} style={{ paddingVertical: theme.spacing.sm }}>
+    accessibilityRole="button" onPress={() => setSelection(row)} style={{ paddingVertical: theme.spacing.sm }}>
     <Body color={color(row.state)}><Body weight="bold" color={color(row.state)}>{row.id}</Body> {row.title}</Body>
   </Pressable>)
   const decide = (kind: 'merge' | 'leave') => {
@@ -132,20 +164,22 @@ function RoadmapTab({ computer, root, revision }: { computer: Route['computer'];
       setPhase(current => current && { ...current, detail })
     }).catch(() => {}).finally(() => setSaving(false))
   }
-  return <ScrollView key={spec?.id ?? phaseId ?? (phase ? phase.row.title : 'roadmap')}
+  return <ScrollView key={selection?.id ?? phaseId ?? (phase ? phase.row.title : 'roadmap')}
     contentContainerStyle={{ padding: theme.spacing.lg, gap: theme.spacing.md }}>
-    {spec ? <>
-      <Action label="Back" onPress={() => setSpec(undefined)} />
-      <Body weight="bold">{spec.id} {spec.name}</Body>
-      {spec.followUp ? <Body>{spec.followUp}</Body> : null}
-      {spec.sections.map(section => <View key={section.title} style={{ gap: theme.spacing.sm }}>
-        <Body weight="bold">{section.title}</Body>
-        {typeof section.body === 'string' ? <Markdown text={section.body} /> : section.body.map((line, index) => {
-          const met = spec.criteria?.find(criterion => criterion.number === index + 1)?.met
-          return <Body key={index}>{index + 1}. {line}{met === undefined ? '' : met ? ' ✓' : ' ✗'}</Body>
-        })}
-      </View>)}
-      {spec.summary ? <><Body weight="bold">Summary</Body><Body>{spec.summary}</Body></> : null}
+    {selection ? <>
+      <Action label="Back" onPress={backFromSpec} />
+      {spec ? <>
+        <Body weight="bold">{spec.id} {spec.name}</Body>
+        {spec.followUp ? <Body>{spec.followUp}</Body> : null}
+        {spec.sections.map(section => <View key={section.title} style={{ gap: theme.spacing.sm }}>
+          <Body weight="bold">{section.title}</Body>
+          {typeof section.body === 'string' ? <Markdown text={section.body} /> : section.body.map((line, index) => {
+            const met = spec.criteria?.find(criterion => criterion.number === index + 1)?.met
+            return <Body key={index}>{index + 1}. {line}{met === undefined ? '' : met ? ' ✓' : ' ✗'}</Body>
+          })}
+        </View>)}
+        {spec.summary ? <><Body weight="bold">Summary</Body><Body>{spec.summary}</Body></> : null}
+      </> : null}
     </> : phase ? <>
       <Action label="Back" onPress={() => { setPhase(undefined); setCosts(false) }} />
       <Body weight="bold" color={color(phase.detail?.state ?? phase.row.state)}>{phase.row.title}</Body>

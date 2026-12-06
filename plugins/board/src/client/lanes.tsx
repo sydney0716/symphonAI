@@ -1,3 +1,4 @@
+import { entryId, entryTitle } from '../work-card.js'
 import { costLabel, useUsage } from './usage.js'
 import type { UsageResponse } from '../usage.js'
 import type { RoadmapView, RoadmapWorkView } from '../roadmap.js'
@@ -21,9 +22,6 @@ export type Card = {
   queue?: QueueItem
   overview?: 'Planned' | 'Running' | 'Done'
 }
-
-export const entryId = (entry: Entry) => entry.spec_id ?? entry.question_id ?? entry.review_id ?? entry.plan_id ?? entry.id
-export const entryTitle = (entry: Entry) => entry.plan?.summary ?? entry.planning?.goal ?? entry.spec?.description ?? entry.question?.question ?? (entry.review ? 'Review ' + entry.review.spec_ids.join(', ') : entry.follow_up ?? 'Work')
 
 function phaseLabel(roadmap: RoadmapView | undefined, link: Entry['phase']) {
   if (!link) return undefined
@@ -96,11 +94,13 @@ function cardsFor(snapshot: WorkResponse | undefined, session: SessionId, runnin
   return cards
 }
 
-export function useWorkDetails({ snapshot, running, session, conversation, openConversation, usage, view, panel }: {
+export const teamWorkHash = '#symphonai-agents/'
+
+export function useWorkDetails({ snapshot, running, session, conversation, openConversation, usage, view, panel, backToAgents }: {
   snapshot?: WorkResponse; usage?: UsageResponse; running: Set<string>; session: SessionId; conversation(id: string): void
-  openConversation(id: string): void; view?: RoadmapWorkView; panel: RefObject<HTMLElement | null>
+  openConversation(id: string): void; view?: RoadmapWorkView; panel: RefObject<HTMLElement | null>; backToAgents(): void
 }) {
-  const [stack, setStack] = useState<{ id: string; session: SessionId; scroll: number }[]>([])
+  const [stack, setStack] = useState<{ id: string; session: SessionId; scroll: number; fromTeam: boolean }[]>([])
   const restore = useRef(0)
   const selection = stack.at(-1)
   const owner = selection?.session ?? session
@@ -111,21 +111,27 @@ export function useWorkDetails({ snapshot, running, session, conversation, openC
   const activeUsage = remote ? remoteUsage : usage
   const cards = cardsFor(activeSnapshot, owner, remote ? new Set() : running, view, activeUsage)
   const selected = cards.find(card => card.id === selection?.id)
-  const open = (id: string, sessionId = session) => {
+  const open = (id: string, sessionId = session, fromTeam = false) => {
     const scroll = panel.current?.scrollTop ?? 0
     restore.current = 0
-    setStack(previous => [...previous, { id, session: sessionId, scroll }])
+    setStack(previous => {
+      const next = { id, session: sessionId, scroll, fromTeam }
+      return fromTeam || previous.at(-1)?.fromTeam ? [next] : [...previous, next]
+    })
   }
   const back = () => {
-    restore.current = stack.at(-1)?.scroll ?? 0
+    restore.current = selection?.scroll ?? 0
     setStack(previous => previous.slice(0,-1))
+    if (selection?.fromTeam) backToAgents()
   }
   useEffect(() => {
     const fromHash = () => {
       const hash = window.location.hash
       if (hash.startsWith('#symphonai-')) {
+        const fromTeam = hash.startsWith(teamWorkHash)
         history.replaceState(history.state, '', location.pathname + location.search)
-        open(hash.slice('#symphonai-'.length))
+        const id = hash.slice(fromTeam ? teamWorkHash.length : '#symphonai-'.length)
+        open(id, session, fromTeam)
       }
     }
     fromHash()

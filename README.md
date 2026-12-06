@@ -164,7 +164,7 @@ Run `pnpm run android:clean` to remove generated Android folders before a fresh 
 
 The first release build creates `release.p12` and `password` in `~/.symphonai-app/android-signing/`. Back up both together and restore both before building updates on a different machine. Updating with the same signing identity preserves pairing.
 
-Choose **Scan pairing code** to connect to Home. Use the drawer to switch devices and workspaces, answer decisions under **Question**, and see running agents in **Agents**. The conversation menu opens its agents and available previews. In **Settings**, use **Re-pair** or **Remove pairing** to manage the connection. For a local browser preview with sample data, run `pnpm run mobile:web` in the checkout.
+Choose **Scan pairing code**, scan the code from the Mac, and confirm the address to pair with Home. Open the drawer for **New Session**, the same session tree as on the Mac, and **Settings**. Use the conversation’s panel button to open **Agents**, **Roadmap**, or **Preview**. In **Settings**, you can change **Notifications**, choose **Remove pairing**, or check **Version**. For a browser preview with sample data, run `pnpm run mobile:web` in the checkout.
 
 ## Notch island
 

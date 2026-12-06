@@ -11,6 +11,7 @@ import { specMessage } from '../messages.js'
 import { directChildren } from '../children.js'
 import { memoryHandler, type MemoryView } from '../memory.js'
 import { conversationUsage, type PriceOverride } from '../usage.js'
+import { entryId, entryTitle, workCard } from '../work-card.js'
 import { tokenFields } from '../prices.js'
 import { decisionHandler, pendingFor } from '../decide.js'
 import type { PendingDecision } from '../work.js'
@@ -205,33 +206,41 @@ export function mobileData(ctx: Context, previews: () => Promise<Preview[]>, dec
       board.store.read(root),
       directChildren(ctx, root, signal).catch(() => []),
     ])
-    const saved = snapshot.agents.filter(agent => agent.id !== root && agent.role !== 'planner')
+    const saved = snapshot.agents
     const children = catalog.filter(child => child.mode === 'continuable').sort((left, right) => left.createdAt - right.createdAt)
-    const members = new Set<string>([...children.map(child => child.id), ...saved.map(agent => agent.id)])
-    const state = (agent: typeof snapshot.agents[number], entry: typeof snapshot.agents[number]['entries'][number]) =>
-      entry.stopped ? 'stopped' : entry.error ? 'failed' : entry.report ? 'finished'
-        : ctx.agents.get(agent.id as SessionId)?.status === 'running' ? 'running' : 'waiting'
-    const specTitle = (entry: typeof snapshot.agents[number]['entries'][number] | undefined) => entry?.spec?.description ?? entry?.plan?.summary
-    const leaderRunning = ctx.agents.get(conversation(root))?.status === 'running'
-    return { stopped: snapshot.stop?.active, agents: [{ id: root, title: 'Leader', state: leaderRunning ? 'running' : 'idle',
-      running: leaderRunning }, ...[...members].map((id, index) => {
+    const members = new Set<string>([...children.map(child => child.id),
+      ...saved.filter(agent => agent.id !== root && agent.role !== 'planner').map(agent => agent.id)])
+    const offered = new Set(decisions.list().map(item => item.session))
+    const live = new Map(await Promise.all([root, ...members].map(async id => {
+      const sessionId = conversation(id)
+      const active = ctx.agents.get(sessionId)
+      const status = active && await ctx.sessionController.state({ sessionId }, signal).catch(() => undefined)
+      return [id, { running: status?.running ?? active?.status === 'running',
+        waiting: Boolean(status?.pendingInput.length || offered.has(id) || (id === root && pendingFor(sessionId).length)) }] as const
+    })))
+    const leader = live.get(root)!
+    const agents = [...members].map((id, index) => {
       const agent = saved.find(member => member.id === id)
-      const running = ctx.agents.get(conversation(id))?.status === 'running'
-      if (!agent) {
-        const label = children.find(child => child.id === id)?.label?.split(/\s+\u00b7\s+/u)[0]
-        return { id, title: label ?? `Agent ${index + 1}`, state: running ? 'running' : 'idle', running }
-      }
-      const entry = agent.entries.at(-1)
-      return { id: agent.id, title: agentName(agent, index), role: agent.role, model: agent.model?.name,
-        state: entry ? state(agent, entry) : 'idle', spec: specTitle(entry), specId: entry?.spec_id, running }
-    })], phaseRuns: await Promise.all((snapshot.phaseRuns ?? []).map(async phaseRun => {
+      const child = children.find(child => child.id === id)
+      const entry = agent?.entries.at(-1)
+      const { running, waiting } = live.get(id)!
+      const { state, label, work } = workCard(entry, running, waiting)
+      return { id, title: agent ? agentName(agent, index) : child?.label?.split(/\s+\u00b7\s+/u)[0] ?? `Agent ${index + 1}`,
+        role: agent?.role, model: agent?.model?.name, state, label, spec: work?.title, workId: work?.id,
+        specId: work && entry?.spec_id, running }
+    })
+    return { stopped: snapshot.stop?.active, agents: [{ id: root, title: 'Leader', ...workCard(undefined, leader.running, leader.waiting),
+      running: leader.running }, ...agents], phaseRuns: await Promise.all((snapshot.phaseRuns ?? []).map(async phaseRun => {
       const plan = snapshot.agents.flatMap(agent => agent.entries).find(entry => entry.plan_id === phaseRun.plan_id)
       const name = await phaseName(phaseRun.phase, phaseRun.branch)
       const title = name === phaseRun.branch ? plan?.plan?.summary ?? name : [name, phaseRun.phase?.title].filter(Boolean).join(' ')
       return { id: phaseRun.id, title, state: phaseRun.state,
-      specs: snapshot.agents.flatMap(agent => agent.entries.filter(entry => entry.batch_id === phaseRun.batch_id).map(entry => ({
-        id: entry.spec_id ?? entry.id, title: specTitle(entry) ?? entry.id, state: state(agent, entry),
-      }))) }
+        specs: saved.flatMap(agent => agent.entries.filter(entry => entry.batch_id === phaseRun.batch_id).map(entry => {
+          const status = live.get(agent.id)
+          const current = entry === agent.entries.at(-1)
+          const { state } = workCard(entry, current && Boolean(status?.running), current && Boolean(status?.waiting))
+          return { id: entryId(entry), title: entryTitle(entry), state }
+        })) }
     })) } satisfies Agents
   }
   async function request(input: MobileRequest, catalog?: Awaited<ReturnType<typeof summaries>>): Promise<unknown> {
@@ -361,7 +370,7 @@ export function mobileData(ctx: Context, previews: () => Promise<Preview[]>, dec
           const roots = new Set(rows.filter(row => row.origin === 'subagent' && ctx.agents.get(row.sessionId)?.status === 'running')
             .map(row => owner(row.sessionId)).filter(id => !hidden.has(conversation(id))))
           return { agents: (await Promise.all([...roots].map(async root =>
-            (await agentRows(root, signal)).agents.filter(agent => agent.id !== root && agent.state === 'running').map(agent => ({ ...agent, parent: root }))
+            (await agentRows(root, signal)).agents.filter(agent => agent.id !== root && agent.running).map(agent => ({ ...agent, parent: root }))
           ))).flat(), phaseRuns: [] } satisfies Agents
         }
         const root = query.get('conversation')

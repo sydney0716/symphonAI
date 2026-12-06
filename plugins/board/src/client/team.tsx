@@ -3,8 +3,8 @@ import { IconLoadingOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives
 import type { ScopeStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { Entry, PendingDecision, WorkResponse } from '../work.js'
-import { entryId, entryTitle } from './lanes.js'
-import { agentName, agentStateLabel, entryStatus, workStateColor } from './presentation.js'
+import { workCard, workCardLabel } from '../work-card.js'
+import { agentName, agentStateLabel, workStateColor } from './presentation.js'
 import type { Actions } from './index.js'
 
 type State = keyof typeof agentStateLabel
@@ -14,38 +14,28 @@ type Member = {
   state: State
   label: string
   entry?: Entry
+  work?: ReturnType<typeof workCard>['work']
   since?: number
   queued?: number
-}
-
-function resultLabel(entry: Entry, status: 'completed' | 'failed') {
-  const checks = entry.check_results ?? (entry.report && 'checks' in entry.report ? entry.report.checks : undefined)
-  const failed = checks?.filter(check => !check.passed).length
-  if (failed) return `${failed} of ${checks!.length} checks failed`
-  return agentStateLabel[status]
 }
 
 export function useTeam(props: ScopeStandardProps<'session'>, root: SessionId, snapshot?: WorkResponse) {
   const projections = props.useSessions(state => state.projectionsBySession)
   const statuses = props.useSessionStatus(value => value)
   const catalog = (projections[root]?.values.subagentCatalog ?? []).filter(agent => agent.mode === 'continuable')
-  const saved = snapshot?.agents.filter(agent => agent.id !== root && agent.role !== 'planner') ?? []
+  const saved = snapshot?.agents ?? []
   const ids = [...new Set([...catalog].sort((a, b) => a.createdAt - b.createdAt).map(agent => agent.id)
-    .concat(saved.map(agent => agent.id as SessionId)))]
+    .concat(saved.filter(agent => agent.id !== root && agent.role !== 'planner').map(agent => agent.id as SessionId)))]
   const agents: Member[] = ids.map((id, index) => {
     const agent = saved.find(agent => agent.id === id)
     const child = catalog.find(agent => agent.id === id)
     const entry = agent?.entries.at(-1)
     const status = statuses.get(id)
     const name = agent ? agentName(agent, index) : child?.label.split(/\s+\u00b7\s+/u)[0] ?? `Agent ${index + 1}`
-    if (status?.pendingInteraction) return { id, name, entry, state: 'waiting', label: 'Question' }
-    if (status?.running) {
-      const values = projections[id]?.values as { subagentTiming?: { active?: { since: number } } } | undefined
-      return { id, name, entry, state: 'running', label: 'Running', since: values?.subagentTiming?.active?.since ?? entry?.created_at }
-    }
-    const result = entryStatus(entry, false)
-    if (entry && (result === 'completed' || result === 'failed')) return { id, name, entry, state: result, label: resultLabel(entry, result) }
-    return { id, name, entry, state: 'idle', label: 'Idle' }
+    const card = workCard(entry, Boolean(status?.running), Boolean(status?.pendingInteraction))
+    const values = projections[id]?.values as { subagentTiming?: { active?: { since: number } } } | undefined
+    return { id, name, entry, ...card,
+      since: card.state === 'running' ? values?.subagentTiming?.active?.since ?? entry?.created_at : undefined }
   })
   const running = new Set(agents.filter(agent => statuses.get(agent.id)?.running).map(agent => String(agent.id)))
   const leaderRunning = statuses.get(root)?.running
@@ -86,11 +76,11 @@ export function Team({ members, decision, root, openAgent, openWork }: {
     <div className="symphonai-team">
       {members.map(member => {
         const leader = member.id === root
-        const work = member.state !== 'idle' && member.entry
+        const work = member.work
         const state = agentStateLabel[member.state]
-        const tooltip = [member.name, state, member.label !== state && member.label, leader && decision?.question].filter(Boolean).join('\n')
+        const tooltip = [member.name, state, member.label !== workCardLabel[member.state] && member.label, leader && decision?.question].filter(Boolean).join('\n')
         const elapsed = member.since === undefined ? undefined : Math.max(0, Math.floor((now - member.since) / 1000))
-        const workLabel = work && `${entryId(work)} ${entryTitle(work)} (${state})`
+        const workLabel = work && `${work.id} ${work.title} (${state})`
         return <div key={member.id} className="symphonai-team-card">
           <div className="symphonai-team-line">
             <button type="button" className="symphonai-team-member" title={tooltip} aria-label={`${member.name} (${state})`}
@@ -100,8 +90,8 @@ export function Team({ members, decision, root, openAgent, openWork }: {
             {!!member.queued && <span>{member.queued} queued</span>}
           </div>
           {work && workLabel ? <button type="button" className="symphonai-team-work" style={{ color: workStateColor(state) }}
-            title={workLabel} aria-label={workLabel} onClick={() => openWork(entryId(work))}>
-            <strong>{entryId(work)}</strong><span className="symphonai-team-label">{entryTitle(work)}</span>
+            title={workLabel} aria-label={workLabel} onClick={() => openWork(work.id)}>
+            <strong>{work.id}</strong><span className="symphonai-team-label">{work.title}</span>
           </button> : null}
         </div>
       })}

@@ -10,6 +10,7 @@ import { registerPreviewChips } from './preview-chips.js'
 import { MemoryPanel } from './memory.js'
 import { UsageHeader, useUsage } from './usage.js'
 import { RoadmapTab } from './roadmap.js'
+import { teamWorkHash } from './lanes.js'
 import { registerSettings } from './settings.js'
 import { useEffect } from 'react'
 import { useWork } from './use-work.js'
@@ -91,7 +92,7 @@ export function apply(ctx: Context): void {
   const actions: Actions = {
     openAgents: () => ctx.sidebarRight.openTab(KIND),
     openWork: id => {
-      history.replaceState(history.state, '', '#symphonai-' + id)
+      history.replaceState(history.state, '', teamWorkHash + id)
       ctx.sidebarRight.openTab(roadmapId)
       window.dispatchEvent(new HashChangeEvent('hashchange'))
     },
@@ -139,7 +140,7 @@ export function apply(ctx: Context): void {
     const usage = useUsage(root, snapshot)
     const { running } = useTeam(props, root, snapshot)
     return <RoadmapTab key={root} sessionId={root} open={props.open} snapshot={snapshot} running={running} usage={usage}
-      conversation={id => id !== root && ctx.uiWorkspace.openSession({ parentSessionId: root, childSessionId: id as SessionId, mode: 'continuable' })}/>
+      backToAgents={actions.openAgents} conversation={id => id !== root && ctx.uiWorkspace.openSession({ parentSessionId: root, childSessionId: id as SessionId, mode: 'continuable' })}/>
   }))
   ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
     name: 'conversation.session.header.actions', id: 'subagent-catalog', priority: -10, order: 10,

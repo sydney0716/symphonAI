@@ -72,6 +72,8 @@ function TranscriptRow({ item }: { item: TranscriptItem }) {
   </View>
 }
 
+const shortRole: Record<string, string> = { Implementer: 'Imp.', Reviewer: 'Rev.', Explorer: 'Exp.' }
+
 export default function Chat({ model, route, running, openAgent }: {
   model: Mobile; route: Route; running: boolean; openAgent(agent: Agent): void
 }) {
@@ -115,7 +117,7 @@ export default function Chat({ model, route, running, openAgent }: {
         {members.map(member => <Pressable key={member.id} accessibilityRole="button"
           accessibilityLabel={member.title} onPress={() => openAgent(member)}
           style={{ flexDirection: 'row', alignItems: 'center', minHeight: 44, gap: theme.spacing.xs }}>
-          <Body lines={1}>{member.title}</Body>
+          <Body lines={1}>{member.title.replace(/^(Implementer|Reviewer|Explorer)(?= )/, role => shortRole[role])}</Body>
           {member.id !== leader && member.state !== 'idle' && member.specId ? <Body small>{member.specId}</Body> : null}
           {member.running && <ActivityIndicator size="small" color={theme.text} />}
         </Pressable>)}

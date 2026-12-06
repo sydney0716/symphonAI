@@ -111,18 +111,6 @@ function Drawer({ model, close, open, chosen, navigate }: {
   </View>
 }
 
-function waitingRoutes(model: Mobile): Route[] {
-  const result = new Map<string, Route>()
-  for (const item of [...model.decisions].sort((a, b) => b.time - a.time)) {
-    if (item.status || !model.isOnline(item.computer)) continue
-    const id = item.session
-    const catalog = model.trees[item.computer]?.flatMap(workspace => workspace.conversations).find(row => row.id === id)
-    const route = { id, computer: item.computer, title: catalog?.title ?? item.conversation ?? 'Conversation' }
-    result.set(routeKey(route), route)
-  }
-  return [...result.values()]
-}
-
 function PanelToggle({ expanded, onPress }: { expanded: boolean; onPress(): void }) {
   const theme = useTheme()
   return <Pressable accessibilityRole="button" accessibilityLabel={expanded ? 'Close right sidebar' : 'Open right sidebar'}
@@ -294,7 +282,6 @@ function PairedApp({ address, onAddress, background }: { address?: string; onAdd
   }, [route, screen.kind, drawer, panel])
   const selected = route && model.trees[route.computer]?.flatMap(tree => tree.conversations).find(row => row.id === route.id)
   const running = model.transcript?.running ?? selected?.running ?? false
-  const waiting = waitingRoutes(model).length
   const port = screen.kind === 'preview' ? model.previews[screen.computer]?.find(row => row.id === screen.target.id) : undefined
   const panelToggle = <PanelToggle expanded={panel} onPress={() => setPanel(!panel)} />
   const settings = !address || screen.kind === 'settings'
@@ -304,29 +291,26 @@ function PairedApp({ address, onAddress, background }: { address?: string; onAdd
       <View style={{ flex: 1 }} {...(address && !drawer && !panel && screen.kind === 'chat' ? swipe.panHandlers : {})}>
         <View style={{ flex: 1 }} importantForAccessibility={drawer || panel ? 'no-hide-descendants' : 'auto'}
           accessibilityElementsHidden={drawer || panel} aria-hidden={drawer || panel || undefined} pointerEvents={drawer || panel ? 'none' : 'auto'}>
-          {settings ? <>
-            <Bar leading={address ? <Action label="Back" onPress={back} /> : undefined} title={address ? 'Settings' : 'Connect to SymphonAI'} />
+          {!address ? <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
+            <View style={{ position: 'absolute', top: 0, left: 0, right: 0 }}><Bar title="Connect to SymphonAI" /></View>
+            <Action label={pairing ? 'Pairing…' : 'Scan pairing code'} onPress={() => void scan()} disabled={pairing} primary />
+          </View> : settings ? <>
+            <Bar leading={<Action label="Back" onPress={back} />} title="Settings" />
             <View style={{ padding: theme.spacing.md }}>
-              {address ? <>
-                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
-                  minHeight: 44, paddingHorizontal: theme.spacing.md }}>
-                  <Body>Notifications</Body>
-                  <Switch accessibilityLabel="Notifications" value={notifications ?? false}
-                    disabled={notifications === undefined || notificationSaving || !model.connected} onValueChange={changeNotifications}
-                    trackColor={{ false: theme.border, true: theme.success }} />
-                </View>
-                <Row title="Remove pairing" onPress={() => setRemoving(true)} disabled={pairing} />
-                <Row title="Version" value={version} />
-              </> : <Row title={pairing ? 'Pairing…' : 'Scan pairing code'} onPress={() => void scan()} disabled={pairing} />}
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
+                minHeight: 44, paddingHorizontal: theme.spacing.md }}>
+                <Body>Notifications</Body>
+                <Switch accessibilityLabel="Notifications" value={notifications ?? false}
+                  disabled={notifications === undefined || notificationSaving || !model.connected} onValueChange={changeNotifications}
+                  trackColor={{ false: theme.border, true: theme.success }} />
+              </View>
+              <Row title="Remove pairing" onPress={() => setRemoving(true)} disabled={pairing} />
+              <Row title="Version" value={version} />
             </View>
           </> : null}
           {!settings && screen.kind === 'chat' ? <>
-            <Bar leading={panelReturn ? <Action label="Back" onPress={back} /> : <View>
-              <Action label="☰" name={waiting ? `Open drawer, ${waiting} ${waiting === 1 ? 'question' : 'questions'}` : 'Open drawer'} onPress={() => setDrawer(true)} />
-              {waiting > 0 ? <View pointerEvents="none" style={{ position: 'absolute', right: 0, top: 0,
-                backgroundColor: theme.button, minWidth: 17, alignItems: 'center', borderRadius: theme.radius.md, paddingHorizontal: theme.spacing.xs }}>
-                <Body small color={theme.buttonText}>{waiting}</Body></View> : null}
-            </View>} title={selected?.title ?? route?.title ?? 'SymphonAI'}
+            <Bar leading={panelReturn ? <Action label="Back" onPress={back} /> :
+              <Action label="☰" name="Open drawer" onPress={() => setDrawer(true)} />} title={selected?.title ?? route?.title ?? 'SymphonAI'}
               trailing={route && !route.workspace ? (panel ? <View style={{ width: 44 }} /> : panelToggle) : undefined} />
             {route ? <Chat key={routeKey(route)} model={model} route={route} running={running} openAgent={openAgent} /> :
               <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: theme.spacing.sm }}>
