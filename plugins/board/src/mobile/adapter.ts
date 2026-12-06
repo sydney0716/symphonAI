@@ -260,7 +260,7 @@ export function mobileData(ctx: Context, previews: () => Promise<Preview[]>, dec
         const hidden = new Set(registry.archivedSessionIds)
         const all = catalog ?? await summaries(signal)
         const owner = conversationOwner(all, hidden)
-        const rows = all.filter(row => row.origin !== 'subagent' && !hidden.has(row.sessionId) &&
+        const rows = all.filter(row => !row.blank && row.origin !== 'subagent' && !hidden.has(row.sessionId) &&
           (workspace ? assigned.has(row.sessionId) : !assigned.has(row.sessionId)))
         const visible = new Set<string>(rows.map(row => row.sessionId))
         const related = all.map(row => ({ row, owner: owner(row.sessionId) })).filter(row => visible.has(row.owner))
@@ -271,7 +271,7 @@ export function mobileData(ctx: Context, previews: () => Promise<Preview[]>, dec
           return [row.sessionId, state?.running ?? row.running] as const
         })))
         return { conversations: rows.map(row => ({
-          id: row.sessionId, title: row.blank ? 'New conversation' : string(row.projections?.values.title) ?? (row.cwd ? basename(row.cwd) : 'Conversation'),
+          id: row.sessionId, title: string(row.projections?.values.title) ?? (row.cwd ? basename(row.cwd) : 'Conversation'),
           running: running.get(row.sessionId) ?? row.running, waiting: waiting.has(row.sessionId), updatedAt: row.updatedAt,
         } satisfies Conversation)) }
       }

@@ -45,13 +45,6 @@ export function useMobile(address: string | undefined) {
   const [draft, setDraft] = useState(() => route ? transport.loadDraft(routeKey(route)) : '')
   const [submitting, setSubmitting] = useState(false)
   const [loadingOlder, setLoadingOlder] = useState(false)
-  const [shownActivity, setShownActivity] = useState<Record<string, boolean>>({})
-  const showActivity = route ? !!shownActivity[routeKey(route)] : false
-  const toggleActivity = () => {
-    if (!route) return
-    const key = routeKey(route)
-    setShownActivity(old => ({ ...old, [key]: !old[key] }))
-  }
   const current = useRef(route)
   const alive = useRef(true)
   const refresh = useRef<(force?: boolean) => void>(() => {})
@@ -277,6 +270,6 @@ export function useMobile(address: string | undefined) {
   }
   const team = route ? teams[`${route.computer}:${route.parent ?? route.id}`] : undefined
   return { route, select, devices, trees, catalogErrors, decisions: Object.values(decisions), previews, transcript, team, failed: route ? failed[routeKey(route)] : '', revision,
-    connected, isOnline, error, draft, edit, submitting, send, stop, older, loadingOlder, answer, showActivity, toggleActivity }
+    connected, isOnline, error, draft, edit, submitting, send, stop, older, loadingOlder, answer }
 }
 export type Mobile = ReturnType<typeof useMobile>

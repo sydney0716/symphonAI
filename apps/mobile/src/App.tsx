@@ -18,9 +18,18 @@ type Screen =
 
 const stateLabel = (state: string) => state.replace(/_/g, ' ').replace(/^./, char => char.toUpperCase())
 
-function ColumnRow({ title, columns, onPress, disabled, offline, selected, indent = 0 }: {
+function timeLabel(time: number) {
+  if (!Number.isFinite(time) || time <= 0) return ''
+  const elapsed = Math.max(0, Math.floor((Date.now() - time) / 60_000))
+  if (elapsed < 1) return 'now'
+  if (elapsed < 60) return elapsed + 'm'
+  if (elapsed < 1440) return Math.floor(elapsed / 60) + 'h'
+  return Math.floor(elapsed / 1440) + 'd'
+}
+
+function ColumnRow({ title, columns, onPress, disabled, offline, selected, compact, indent = 0 }: {
   title: string; columns: [string | undefined, string | undefined]; onPress(): void
-  disabled?: boolean; offline?: boolean; selected?: boolean; indent?: number
+  disabled?: boolean; offline?: boolean; selected?: boolean; compact?: boolean; indent?: number
 }) {
   const theme = useTheme()
   const color = offline ? theme.offline : undefined
@@ -32,7 +41,8 @@ function ColumnRow({ title, columns, onPress, disabled, offline, selected, inden
     })}>
     <Body color={color} lines={1} style={{ flex: 1 }}>{title}</Body>
     {columns.map((text, index) => <Body key={index} small color={color} lines={1}
-      style={{ width: '24%', minWidth: index === 0 ? theme.spacing.xxl + theme.spacing.xl : undefined, textAlign: 'right' }}>{text}</Body>)}
+      style={compact ? { minWidth: index === 1 ? theme.spacing.xl : undefined, textAlign: 'right' }
+        : { width: '24%', minWidth: index === 0 ? theme.spacing.xxl + theme.spacing.xl : undefined, textAlign: 'right' }}>{text}</Body>)}
   </Pressable>
 }
 
@@ -63,7 +73,15 @@ function Drawer({ model, close, open, chosen, navigate }: {
         {model.devices.map(device => {
           const offline = !model.isOnline(device.id)
           const title = device.id === 'ubuntu' ? 'Home' : device.title
-          const workspaces = model.trees[device.id] ?? []
+          const catalog = model.trees[device.id] ?? []
+          const ungrouped = catalog.find(tree => tree.workspace.id === 'ungrouped')
+          const workspaces = catalog.filter(tree => tree !== ungrouped && tree.conversations.length > 0)
+          const renderRows = (conversations: typeof catalog[number]['conversations'], indent: number) =>
+            [...conversations].sort((a, b) => b.updatedAt - a.updatedAt).map(row => <ColumnRow key={row.id} title={row.title}
+              columns={[offline ? undefined : row.waiting ? 'Question' : row.running ? 'Running' : undefined, timeLabel(row.updatedAt)]}
+              compact indent={indent} offline={offline || row.available === false}
+              selected={chosen?.computer === device.id && chosen.id === row.id}
+              onPress={() => open({ id: row.id, title: row.title, computer: device.id })} />)
           return <View key={device.id}>
             <Pressable accessibilityRole="button" accessibilityLabel={title + (offline ? ', Offline' : ', Online')}
               accessibilityState={{ expanded: !isFolded(device.id) }} onPress={() => fold(device.id)}
@@ -74,16 +92,15 @@ function Drawer({ model, close, open, chosen, navigate }: {
               <Body color={offline ? theme.offline : undefined} style={{ flex: 1 }}>{title}</Body>
               <Body color={offline ? theme.offline : undefined}>{isFolded(device.id) ? '›' : '⌄'}</Body>
             </Pressable>
-            {!isFolded(device.id) ? workspaces.map(({ workspace, conversations }) => {
+            {!isFolded(device.id) ? <>{workspaces.map(({ workspace, conversations }) => {
               const key = `${device.id}:${workspace.id}`
               return <View key={key}>
                 <Row title={workspace.title} value={isFolded(key) ? '›' : '⌄'} indent={theme.spacing.md} offline={offline || workspace.available === false} onPress={() => fold(key)} />
-                {!isFolded(key) ? [...conversations].sort((a, b) => b.updatedAt - a.updatedAt).map(row => <Row key={row.id} title={row.title}
-                  value={offline ? undefined : row.waiting ? 'Question' : row.running ? 'Running' : undefined} indent={theme.spacing.lg} offline={offline || row.available === false}
-                  selected={chosen?.computer === device.id && chosen.id === row.id}
-                  onPress={() => open({ id: row.id, title: row.title, computer: device.id })} />) : null}
+                {!isFolded(key) ? renderRows(conversations, theme.spacing.lg) : null}
               </View>
-            }) : null}
+            })}
+              {ungrouped && renderRows(ungrouped.conversations, theme.spacing.md)}
+            </> : null}
           </View>
         })}
       </ScrollView>
@@ -106,6 +123,18 @@ function waitingRoutes(model: Mobile): Route[] {
   return [...result.values()]
 }
 
+function PanelToggle({ expanded, onPress }: { expanded: boolean; onPress(): void }) {
+  const theme = useTheme()
+  return <Pressable accessibilityRole="button" accessibilityLabel={expanded ? 'Close right sidebar' : 'Open right sidebar'}
+    accessibilityState={{ expanded }} onPress={onPress}
+    style={({ pressed }) => ({ minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center',
+      borderRadius: theme.radius.sm, backgroundColor: pressed ? theme.selected : undefined })}>
+    <View style={{ width: 14, height: 14, borderWidth: 1, borderRadius: 2, borderColor: theme.text }}>
+      <View style={{ position: 'absolute', top: 0, bottom: 0, right: 3, width: 1, backgroundColor: theme.text }} />
+    </View>
+  </Pressable>
+}
+
 function MobileApp() {
   const theme = useTheme()
   const [address, setAddress] = useState<string | undefined>(() => transport.settings().address ?? undefined)
@@ -118,7 +147,6 @@ function PairedApp({ address, onAddress, background }: { address?: string; onAdd
   const model = useMobile(address)
   const [screen, navigate] = useState<Screen>({ kind: 'chat' })
   const [drawer, setDrawer] = useState(() => Boolean(address && !transport.settings().lastConversation))
-  const [menu, setMenu] = useState(false)
   const [panel, setPanel] = useState(false)
   const [panelReturn, setPanelReturn] = useState<Route>()
   const { width } = useWindowDimensions()
@@ -184,7 +212,7 @@ function PairedApp({ address, onAddress, background }: { address?: string; onAdd
     try { await transport.removePairing(); onAddress(undefined) }
     catch { setPairing(false) }
   }
-  const go = (next: Screen) => { setMenu(false); setDrawer(false); setPanel(false); setPanelReturn(undefined); navigate(next) }
+  const go = (next: Screen) => { setDrawer(false); setPanel(false); setPanelReturn(undefined); navigate(next) }
   const open = (route: Route) => { model.select(route); go({ kind: 'chat' }) }
   const openAgent = (member: Agent, fromPanel = false) => {
     const current = model.route
@@ -199,7 +227,6 @@ function PairedApp({ address, onAddress, background }: { address?: string; onAdd
   const back = () => {
     if (removing) setRemoving(false)
     else if (confirmation) setConfirmation(undefined)
-    else if (menu) setMenu(false)
     else if (drawer) setDrawer(false)
     else if (screen.kind === 'workspace') go({ kind: 'device' })
     else if (screen.kind === 'preview') go({ kind: 'previews', computer: screen.computer })
@@ -269,6 +296,7 @@ function PairedApp({ address, onAddress, background }: { address?: string; onAdd
   const running = model.transcript?.running ?? selected?.running ?? false
   const waiting = waitingRoutes(model).length
   const port = screen.kind === 'preview' ? model.previews[screen.computer]?.find(row => row.id === screen.target.id) : undefined
+  const panelToggle = <PanelToggle expanded={panel} onPress={() => setPanel(!panel)} />
   const settings = !address || screen.kind === 'settings'
   return <SafeAreaView style={{ flex: 1, backgroundColor: background }}>
     <StatusBar barStyle={background === themes.dark.background ? 'light-content' : 'dark-content'} />
@@ -294,28 +322,17 @@ function PairedApp({ address, onAddress, background }: { address?: string; onAdd
           </> : null}
           {!settings && screen.kind === 'chat' ? <>
             <Bar leading={panelReturn ? <Action label="Back" onPress={back} /> : <View>
-              <Action label="☰" name={waiting ? `Open drawer, ${waiting} ${waiting === 1 ? 'question' : 'questions'}` : 'Open drawer'} onPress={() => { setMenu(false); setDrawer(true) }} />
+              <Action label="☰" name={waiting ? `Open drawer, ${waiting} ${waiting === 1 ? 'question' : 'questions'}` : 'Open drawer'} onPress={() => setDrawer(true)} />
               {waiting > 0 ? <View pointerEvents="none" style={{ position: 'absolute', right: 0, top: 0,
                 backgroundColor: theme.button, minWidth: 17, alignItems: 'center', borderRadius: theme.radius.md, paddingHorizontal: theme.spacing.xs }}>
                 <Body small color={theme.buttonText}>{waiting}</Body></View> : null}
             </View>} title={selected?.title ?? route?.title ?? 'SymphonAI'}
-              trailing={route && !route.workspace ? <View style={{ flexDirection: 'row' }}>
-                <Action label="Agents" onPress={() => { setMenu(false); setPanel(true) }} />
-                <Action label="⋯" name="Conversation menu" onPress={() => setMenu(value => !value)} />
-              </View> : undefined} />
+              trailing={route && !route.workspace ? (panel ? <View style={{ width: 44 }} /> : panelToggle) : undefined} />
             {route ? <Chat key={routeKey(route)} model={model} route={route} running={running} openAgent={openAgent} /> :
               <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: theme.spacing.sm }}>
                 <Body>Choose a conversation</Body>
                 <Action label="New Session" primary disabled={!model.devices.some(device => model.isOnline(device.id))} onPress={() => go({ kind: 'device' })} />
               </View>}
-            {menu && route ? <View style={{ position: 'absolute', inset: 0, zIndex: 5 }}>
-              <Pressable accessibilityLabel="Dismiss menu" onPress={() => setMenu(false)} style={{ position: 'absolute', inset: 0 }} />
-              <View style={{ position: 'absolute', top: model.connected ? 50 : 73, right: theme.spacing.sm, minWidth: 182,
-                backgroundColor: theme.surface, borderWidth: 1, borderColor: theme.border, borderRadius: theme.radius.sm, padding: theme.spacing.xs }}>
-                {model.previews[route.computer]?.length ? <Row title="Preview" onPress={() => go({ kind: 'previews', computer: route.computer })} /> : null}
-                {running ? <Row title="Stop" disabled={!model.isOnline(route.computer)} onPress={() => { setMenu(false); model.stop() }} /> : null}
-              </View>
-            </View> : null}
           </> : null}
           {!settings && screen.kind === 'device' ? <>
             <Bar leading={<Action label="Back" onPress={back} />} title="Choose a device" />
@@ -347,7 +364,8 @@ function PairedApp({ address, onAddress, background }: { address?: string; onAdd
           {!settings && screen.kind === 'preview' ? <PreviewPage target={port ?? screen.target} offline={!model.isOnline(screen.computer)}
             back={back} close={() => go({ kind: 'chat' })} /> : null}
         </View>
-        {panel && route ? <ConversationPanel route={route} model={model} close={() => setPanel(false)}
+        {panel && route ? <ConversationPanel route={route} model={model} close={() => setPanel(false)} toggle={panelToggle}
+          preview={model.previews[route.computer]?.length ? () => go({ kind: 'previews', computer: route.computer }) : undefined}
           open={member => openAgent(member, true)} /> : null}
         {drawer ? <Drawer model={model} chosen={route} close={() => setDrawer(false)} open={open} navigate={go} /> : null}
         {confirmation || removing ? <Modal visible transparent animationType="fade" onRequestClose={() => { back() }}>

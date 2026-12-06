@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ActivityIndicator, Animated, Platform, Pressable, ScrollView, View, useWindowDimensions } from 'react-native'
 import type { Agent, ConversationPanel as PanelData, MemoryRows, PhaseDetail, Roadmap, RoadmapPhase, RoadmapSpec, SpecDetail, WorkState } from '../../../plugins/board/src/mobile/protocol'
 import { get, ownerPath, post } from './api'
@@ -8,8 +8,8 @@ import Markdown from './Markdown'
 
 const role = (value: string) => value[0]?.toUpperCase() + value.slice(1)
 
-export default function ConversationPanel({ route, model, close, open }: {
-  route: Route; model: Mobile; close(): void; open(member: Agent): void
+export default function ConversationPanel({ route, model, close, open, toggle, preview }: {
+  route: Route; model: Mobile; close(): void; open(member: Agent): void; toggle: ReactNode; preview?(): void
 }) {
   const theme = useTheme()
   const { width } = useWindowDimensions()
@@ -45,7 +45,7 @@ export default function ConversationPanel({ route, model, close, open }: {
       style={{ position: 'absolute', inset: 0, backgroundColor: theme.backdrop }} />
     <Animated.View accessibilityViewIsModal style={{ flex: 1, width: panelWidth, backgroundColor: theme.sidebar,
       borderLeftWidth: 1, borderColor: theme.border, transform: [{ translateX: offset }] }}>
-      <Bar title={route.title} trailing={<Action label="Close" onPress={close} />} />
+      <Bar title={route.title} trailing={toggle} />
       <View accessibilityRole="tablist" style={{ flexDirection: 'row', padding: theme.spacing.sm, gap: theme.spacing.sm }}>
         {(['Agents', 'Roadmap'] as const).map(label => <Pressable key={label} accessibilityRole="tab"
           accessibilityState={{ selected: tab === label }} onPress={() => setTab(label)}
@@ -88,6 +88,8 @@ export default function ConversationPanel({ route, model, close, open }: {
           </View> : null) : null}
         {data?.cost ? <Body>{data.cost}</Body> : null}
       </ScrollView> : tab === 'Roadmap' && online ? <RoadmapTab computer={route.computer} root={root} revision={model.revision} /> : null}
+      {preview ? <View style={{ marginTop: 'auto', alignItems: 'flex-start', borderTopWidth: 1, borderColor: theme.border,
+        paddingHorizontal: theme.spacing.sm }}><Action label="Preview" onPress={preview} /></View> : null}
     </Animated.View>
   </View>
 }

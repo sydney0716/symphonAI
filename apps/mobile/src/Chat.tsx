@@ -85,9 +85,9 @@ export default function Chat({ model, route, running, openAgent }: {
   const cards = route.parent ? [] : model.decisions.filter(item => item.computer === route.computer && item.session === route.id)
   const leader = route.parent ?? route.id
   const members = model.team?.agents ?? []
-  const hidden = new Set(hiddenTurns(current?.activity ?? [], members.some(member => member.id !== leader && member.running), model.showActivity))
+  const hidden = new Set(hiddenTurns(current?.activity ?? [], members.some(member => member.id !== leader && member.running), false))
   const visible = (current?.items ?? []).filter(item => item.kind !== 'error' && (
-    item.kind === 'tool' ? item.name !== 'agent' && item.name !== 'wait_agent' && (!!route.parent || model.showActivity) :
+    item.kind === 'tool' ? item.name !== 'agent' && item.name !== 'wait_agent' && !!route.parent :
     item.kind !== 'assistant' || !!route.parent || item.turn === undefined || !hidden.has(item.turn)))
   const timeline = [...visible.map(item => ({ time: item.time, item })),
     ...cards.map(decision => ({ time: decision.time, decision }))].sort((a, b) => a.time - b.time)
@@ -121,7 +121,6 @@ export default function Chat({ model, route, running, openAgent }: {
         </Pressable>)}
       </ScrollView>
       {model.team?.stopped && <View accessible accessibilityLabel="Work stopped" style={{ marginHorizontal: theme.spacing.xs }}><Body>■</Body></View>}
-      {!route.parent && <Action label={model.showActivity ? 'Hide activity' : 'Show activity'} onPress={model.toggleActivity} />}
     </View>}
     {!route.parent ? <View style={{ borderTopWidth: 1, borderColor: theme.border, padding: theme.spacing.md,
       flexDirection: 'row', alignItems: 'flex-end', gap: theme.spacing.sm }}>
