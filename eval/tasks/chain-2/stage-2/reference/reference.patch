@@ -1,0 +1,1759 @@
+diff --git a/api/coach/core/payload.js b/api/coach/core/payload.js
+index bfe7128..4c10510 100644
+--- a/api/coach/core/payload.js
++++ b/api/coach/core/payload.js
+@@ -85,7 +85,7 @@ const weekday = d => (typeof d === 'number' ? d : typeof d === 'string' && /^\d$
+ // The app's own ids are uid() (13 characters) or a four-digit catalogue number; 64 is room for
+ // any id an import or an older build ever wrote, and no room for a paragraph.
+ export const ID_MAX = 64;
+-// The progression engine's policies (frontend/src/lib/progression.js POLICIES, validate.js).
++// The progression engine's policies (frontend/src/lib/progression.ts POLICIES, validate.js).
+ const POLICIES = ['off', 'linear', 'greyskull', 'double', 'steady', 'triple', 'undulating', 'density', 'ladder', 'time'];
+ const ident = v => (typeof v === 'string' ? v.slice(0, ID_MAX) : typeof v === 'number' && Number.isFinite(v) ? v : null);
+ const policy = v => (POLICIES.includes(v) ? v : null);
+@@ -171,7 +171,7 @@ export const isBw = (cfg, ex) =>
+ export const isPerSide = cfg => !!(cfg && cfg.side);
+ // Mirror of frontend/src/lib/workout-model.js isWarmupRow: an explicit phase wins, else the
+ // legacy boolean. A warm-up row is prep, not the session: it is filtered out of the stall
+-// count exactly as progression.js filters it, it never counts as a done set or a top set,
++// count exactly as progression.ts filters it, it never counts as a done set or a top set,
+ // and where it does travel (the last few sessions in full) it is flagged so the model reads
+ // "0x12 warm-up" as what it is rather than as a failed set.
+ export const isWarmupSet = s => {
+@@ -191,7 +191,7 @@ function readSession(entry, fallback) {
+   const planned = rowGoals ? rowGoals.length : (target.sets || logged.length);
+   const enough = logged.length >= planned;
+   // Only the sets the plan asked for decide whether the session was hit, exactly as
+-  // frontend/src/lib/progression.js readSession has done since issue #233. This copy graded
++  // frontend/src/lib/progression.ts readSession has done since issue #233. This copy graded
+   // every logged set, so a fourth set taken short of the goal on a clean 3x10 was a hit in the
+   // app and a miss here — and stallCount, reading only this copy, reported a stall the athlete
+   // never had. `count` below stays the real total: extra sets are exactly how bodyweight work
+diff --git a/api/coach/core/validate.js b/api/coach/core/validate.js
+index 7de0838..ebd0003 100644
+--- a/api/coach/core/validate.js
++++ b/api/coach/core/validate.js
+@@ -260,7 +260,7 @@ export function validatePlan(data, ctx = {}) {
+       // adds a set and restarts the reps. Without it the Coach can neither see nor prescribe
+       // how a push-up is meant to get harder.
+       if (isInt(e.repsMax, 1, 100)) clean.repsMax = e.repsMax;
+-      // Triple progression's set ceiling (frontend/src/lib/progression.js tripleSetsOf).
++      // Triple progression's set ceiling (frontend/src/lib/progression.ts tripleSetsOf).
+       if (isInt(e.setsMax, 1, 10)) clean.setsMax = e.setsMax;
+       if (clean.repsMax != null && clean.repsMin != null && clean.repsMax < clean.repsMin) {
+         errors.push(INVERTED_RANGE(where)); return;
+diff --git a/api/test/payload-parity.test.js b/api/test/payload-parity.test.js
+index 3a2ae9c..7807e77 100644
+--- a/api/test/payload-parity.test.js
++++ b/api/test/payload-parity.test.js
+@@ -7,13 +7,13 @@
+    is not exported from payload.js (only isWarmupSet is), so the only way to observe it from
+    outside is through payload.build()'s aggregates, which needs a real DATA_DIR and the rest of the
+    coach module graph — the same setup payload.test.js already uses under node:test. The frontend
+-   imports below are safe under plain node: workout-model.js and progression.js have no Vite- or
++   imports below are safe under plain node: workout-model.js and progression.ts have no Vite- or
+    React-only syntax, the same reason mcp/'s own tests import frontend/src/lib directly. */
+ import { test } from 'node:test';
+ import assert from 'node:assert/strict';
+ import { tempData, sampleState } from './helpers.mjs';
+ import { isWarmupRow } from '../../frontend/src/lib/workout-model.js';
+-import { readSession as frontendReadSession } from '../../frontend/src/lib/progression.js';
++import { readSession as frontendReadSession } from '../../frontend/src/lib/progression.ts';
+ import { NOTE_MAX as frontendNoteMax } from '../../frontend/src/lib/history.js';
+ 
+ tempData();
+@@ -66,7 +66,7 @@ test('readSession agrees with the frontend on an ordinary session', () => {
+ });
+ 
+ // Exact inputs: a session logged with a fourth set beyond the planned three, whose reps fall
+-// short of the goal. frontend/src/lib/progression.js readSession grades only the first
++// short of the goal. frontend/src/lib/progression.ts readSession grades only the first
+ // `target.sets` sets (issue #233: "a hard [extra set] taken short of the target reps reported
+ // the whole session as missed") and calls this a hit. payload.js's copy graded every logged
+ // set and called the same session a miss, so stallCount reported a stall the athlete never
+diff --git a/frontend/src/App.jsx b/frontend/src/App.jsx
+index 46819a9..5604612 100644
+--- a/frontend/src/App.jsx
++++ b/frontend/src/App.jsx
+@@ -24,7 +24,7 @@ import { autoGymHere } from './lib/gym-auto.js'
+ import { workoutVolume, pickedExerciseConfig } from './lib/history.js'
+ import { setSystemAccent, setSystemBarsLight } from './lib/system-bars.js'
+ import { applyProfileSteps, profileStep } from './lib/weight-step.js'
+-import { stepPlaces } from './lib/progression.js'
++import { stepPlaces } from './lib/progression.ts'
+ import { applyOrientation } from './lib/orientation.js'
+ import { initBackButton } from './lib/back.js'
+ import { installEdgeSwipeBack, BACK_PREVIEW_EVENT } from './lib/edge-swipe-back.js'
+diff --git a/frontend/src/components/Ladders.jsx b/frontend/src/components/Ladders.jsx
+index 375e848..e4348ad 100644
+--- a/frontend/src/components/Ladders.jsx
++++ b/frontend/src/components/Ladders.jsx
+@@ -6,7 +6,7 @@ import { nameIn, said } from '../lib/a11y-name.js'
+ import { uid, exerciseNameText } from '../lib/format.js'
+ import { exOr } from '../lib/exercises.js'
+ import { allLadders, reachedRung, saveLadder, deleteLadder, STEPS_MAX, NAME_MAX } from '../lib/ladders.js'
+-import { LADDER_TOP, LADDER_BOTTOM } from '../lib/progression.js'
++import { LADDER_TOP, LADDER_BOTTOM } from '../lib/progression.ts'
+ import { exerciseDetailSheet, exercisePicker, confirmSheet } from '../sheets.jsx'
+ import { useListReorder, moved } from '../lib/use-list-reorder.js'
+ import { DEFAULT_GLYPH, glyphOf } from '../lib/glyphs.js'
+@@ -15,7 +15,7 @@ import { Button, TextField } from './ui.jsx'
+ 
+ /* Skill ladders (lib/ladders.js): bodyweight chains from easier to harder. Exercises → Ladders
+    lists each one with the rungs you reached, and Train it puts the next rung into a routine on
+-   the Skill ladder rule (lib/progression.js), which names the rung after it once every set hits
++   the Skill ladder rule (lib/progression.ts), which names the rung after it once every set hits
+    the top. Your own chains are made and edited here too. */
+ 
+ // The built-in chains' names, here inside t() so every language has them (check-source-strings).
+diff --git a/frontend/src/lib/assisted.test.js b/frontend/src/lib/assisted.test.js
+index bf0147c..204497e 100644
+--- a/frontend/src/lib/assisted.test.js
++++ b/frontend/src/lib/assisted.test.js
+@@ -4,7 +4,7 @@
+ import { describe, it, expect } from 'vitest'
+ import { isAssisted, betterWeight, beatsWeight, EXIDX } from './exercises.js'
+ import { bestWeightFor, bestWeightForEntry } from './history.js'
+-import { readSession, nextPrescription } from './progression.js'
++import { readSession, nextPrescription } from './progression.ts'
+ import { bestSetOf, e1rmSeries, is1RMRecord } from './onerm.js'
+ 
+ const ASSISTED = '0017'          // assisted pull-up, leverage machine
+diff --git a/frontend/src/lib/backoff.js b/frontend/src/lib/backoff.js
+index db45e5c..4387ea3 100644
+--- a/frontend/src/lib/backoff.js
++++ b/frontend/src/lib/backoff.js
+@@ -8,7 +8,7 @@
+ // (26/24/22 → 28/26/24). Whether it is raised is the ordinary policy's call, which already
+ // reads every planned set: one back-off set short of its reps holds the whole sequence.
+ //
+-// Imports nothing from history.js or progression.js — both import this module.
++// Imports nothing from history.js or progression.ts — both import this module.
+ import { isWarmupRow, isSideSet, syncSideAggregate } from './workout-model.js'
+ import { defaultIncrement, isAssisted } from './exercises.js'
+ 
+@@ -40,7 +40,7 @@ export function backoffAt(top, k, step) {
+ }
+ 
+ /** The step back-off sets use: the exercise's own (cfg.inc), else its default — the same
+- *  number progression.js's weightIncrement gives, and 0 where back-off sets do not apply. An
++ *  number progression.ts's weightIncrement gives, and 0 where back-off sets do not apply. An
+  *  assistance machine is left out: less load is harder there, so "lighter" is the wrong way. */
+ export function backoffStepOf(cfg, unit) {
+   if (!isBackoff(cfg) || isAssisted(cfg)) return 0
+diff --git a/frontend/src/lib/backoff.test.js b/frontend/src/lib/backoff.test.js
+index d564565..e21c653 100644
+--- a/frontend/src/lib/backoff.test.js
++++ b/frontend/src/lib/backoff.test.js
+@@ -3,7 +3,7 @@
+ import { describe, it, expect } from 'vitest'
+ import { isBackoff, backoffAt, backoffWeights, applyBackoff } from './backoff.js'
+ import { buildSessionEntries } from './session-start.js'
+-import { readSession, nextPrescription } from './progression.js'
++import { readSession, nextPrescription } from './progression.ts'
+ import { cascadeWeight } from './history.js'
+ import { isWarmupRow, makeSideSet } from './workout-model.js'
+ 
+diff --git a/frontend/src/lib/coach.js b/frontend/src/lib/coach.js
+index db3a321..ad2db50 100644
+--- a/frontend/src/lib/coach.js
++++ b/frontend/src/lib/coach.js
+@@ -18,7 +18,7 @@ import { modeOf, isBw, isPerSide, cleanupSg } from './history.js'
+ import { uid, todayISO, DAYN } from './format.js'
+ import { mergePlan } from './plan-share.js'
+ import { deleteRoutine } from './routines.js'
+-import { POLICIES, POLICY_NAME, POLICY_DESC } from './progression.js'
++import { POLICIES, POLICY_NAME, POLICY_DESC } from './progression.ts'
+ import { newProgramme, programmeById, saveProgramme, normalizeProgramme } from './programmes.js'
+ import { ownRowsOf, cleanOwnRow, ownRowsLine } from './warmup-ramp.js'
+ import { fmtSpeed, speedUnitOf } from './speed.js'
+diff --git a/frontend/src/lib/dumbbell-inventory.test.js b/frontend/src/lib/dumbbell-inventory.test.js
+index 9af7f63..c797cd2 100644
+--- a/frontend/src/lib/dumbbell-inventory.test.js
++++ b/frontend/src/lib/dumbbell-inventory.test.js
+@@ -5,7 +5,7 @@ import {
+   presetWeights, cleanWeights, dumbbellsOf, ownsDumbbells, withDumbbells, ownedWeightsFor,
+   ownedUp, ownedDown, ownedFloor, stepOwned, ownedDeload, ownedAround, withDbLoad,
+ } from './dumbbells.js'
+-import { nextPrescription, selectDeloadCandidate } from './progression.js'
++import { nextPrescription, selectDeloadCandidate } from './progression.ts'
+ import { buildPlannedEntry } from './session-start.js'
+ import { dropGrid } from './plates.js'
+ import { nextDropWeight } from './workout-model.js'
+diff --git a/frontend/src/lib/dumbbells.js b/frontend/src/lib/dumbbells.js
+index 7d4eeb9..61f4d3e 100644
+--- a/frontend/src/lib/dumbbells.js
++++ b/frontend/src/lib/dumbbells.js
+@@ -30,7 +30,7 @@
+ // LifeFitness fly really has (5, 11.3, 18.1 …), as S.stackWeights[exId] = { unit, weights, _ts }.
+ // It wins over the rack on that one exercise, since it is what that machine really has.
+ //
+-// Only lib/exercises.js is imported, so history.js, progression.js and plates.js can all use
++// Only lib/exercises.js is imported, so history.js, progression.ts and plates.js can all use
+ // this file without a cycle.
+ 
+ import { exerciseOf as exOf, isBodyweightEq, isAssisted } from './exercises.js'
+@@ -340,7 +340,7 @@ export function ownedDeload(ws, w, factor) {
+   return below.reduce((best, x) => (Math.abs(x - ideal) < Math.abs(best - ideal) - EPS || (Math.abs(x - ideal) <= Math.abs(best - ideal) + EPS && x > best) ? x : best), below[0])
+ }
+ /**
+- * The owned weights either side of an ideal load, for the Epley deload (progression.js
++ * The owned weights either side of an ideal load, for the Epley deload (progression.ts
+  * selectDeloadCandidate): the nearest at or under it and the nearest at or over it, never above
+  * `max` (or at it, when `strict`).
+  */
+diff --git a/frontend/src/lib/ex-unit.test.js b/frontend/src/lib/ex-unit.test.js
+index d505d49..05d3f1c 100644
+--- a/frontend/src/lib/ex-unit.test.js
++++ b/frontend/src/lib/ex-unit.test.js
+@@ -8,7 +8,7 @@ import { convertStateUnit, convertExact, convertStep } from './units.js'
+ import { buildPlannedEntry, buildSessionEntry } from './session-start.js'
+ import { inventoryFor, baseWeightFor, rowLoad } from './plates.js'
+ import { ownedWeightsFor, stepOwned, withStack, stackOf } from './dumbbells.js'
+-import { weightIncrement, stepWeight } from './progression.js'
++import { weightIncrement, stepWeight } from './progression.ts'
+ import { pctWeight } from './programmes.js'
+ import { mergeStates, STAMPED_MAPS } from './sync-merge.js'
+ import { STAMPED_MAPS as API_STAMPED_MAPS } from '../../../api/sync-stamps.js'
+diff --git a/frontend/src/lib/exercise-history.test.js b/frontend/src/lib/exercise-history.test.js
+index 8871d0d..743a1b4 100644
+--- a/frontend/src/lib/exercise-history.test.js
++++ b/frontend/src/lib/exercise-history.test.js
+@@ -3,7 +3,7 @@ import { exerciseHistory, HISTORY_SESSIONS, bestSetFor } from './exercise-histor
+ import { EXDB } from './exercises-data.js'
+ import { estimate1RM, e1rmSeries } from './onerm.js'
+ import { lastEntryFor } from './history.js'
+-import { nextPrescription } from './progression.js'
++import { nextPrescription } from './progression.ts'
+ 
+ const DAY = 86400000
+ const T0 = Date.UTC(2026, 0, 5, 10)
+diff --git a/frontend/src/lib/exercises.js b/frontend/src/lib/exercises.js
+index 6fe960c..940405a 100644
+--- a/frontend/src/lib/exercises.js
++++ b/frontend/src/lib/exercises.js
+@@ -268,7 +268,7 @@ export const isBodyweightEq = idOrEx =>
+ // one of these logged at 0 kg is a number nobody typed in. The rest of the catalogue that is not
+ // bodyweight — an ab wheel, a stability ball, a bosu, a rope, a roller, the "assisted" straps —
+ // often has no load to enter at all, so 0 there is the honest number and progression moves the
+-// reps instead (lib/progression.js).
++// reps instead (lib/progression.ts).
+ const LOADED_EQ = new Set(['barbell', 'ez barbell', 'olympic barbell', 'trap bar', 'dumbbell', 'kettlebell', 'clubbell', 'macebell', 'cable', 'leverage machine', 'smith machine', 'sled machine', 'weighted'])
+ export const isLoadedEq = idOrEx =>
+   LOADED_EQ.has(exerciseOf(idOrEx)?.eq)
+@@ -300,7 +300,7 @@ const HEAVY_BP = ['upper legs', 'lower legs', 'back', 'hips', 'glutes']
+ 
+ // Default load step. Lower-body lifts take the bigger jump — that is the "lift-specific
+ // increment" a linear program lives on; an exercise can override it with cfg.inc.
+-// (progression.js re-exports this; it lives here so history.js can reach it without a cycle.)
++// (progression.ts re-exports this; it lives here so history.js can reach it without a cycle.)
+ // The profile's own default step (Settings → Weight step, lib/weight-step.js), one per unit, read
+ // here rather than passed through every caller, the way format.js reads the weight decimals;
+ // App.jsx pushes it whenever `S.wstep` changes. Nothing set keeps the per-lift default below.
+diff --git a/frontend/src/lib/failure-sets.test.js b/frontend/src/lib/failure-sets.test.js
+index f82dc07..a63783b 100644
+--- a/frontend/src/lib/failure-sets.test.js
++++ b/frontend/src/lib/failure-sets.test.js
+@@ -4,7 +4,7 @@ import { rirOf, effortSummary, effortHistogram, isHardSet, hasEffort } from './e
+ import { resolveSetRir, anchorsByWorkout } from './recovery.js'
+ import { setLabel, workoutVolume, applyFailurePlan, applyIntensifierPlan, copyRowAt, makeWarmupAt } from './history.js'
+ import { buildSessionEntries } from './session-start.js'
+-import { readSession, nextPrescription } from './progression.js'
++import { readSession, nextPrescription } from './progression.ts'
+ import { workoutText } from './workout-text.js'
+ import { finishCompare } from './finish-compare.js'
+ import { buildPlanBundle, parsePlan, planPrintHTML } from './plan-share.js'
+diff --git a/frontend/src/lib/gym-split.test.js b/frontend/src/lib/gym-split.test.js
+index ea5b821..a8584ce 100644
+--- a/frontend/src/lib/gym-split.test.js
++++ b/frontend/src/lib/gym-split.test.js
+@@ -1,7 +1,7 @@
+ import { describe, it, expect } from 'vitest'
+ import { isGymSplit, brandAt, withExGym, gymSplitView, matchesContext, splitLabel, placesOf, onlyPlace, cleanBrand, currentGymId } from './gym-split.js'
+ import { lastEntryFor } from './history.js'
+-import { nextPrescription } from './progression.js'
++import { nextPrescription } from './progression.ts'
+ import { buildCompletedWorkout } from './finish-workout.js'
+ import { mergeStates, STAMPED_MAPS } from './sync-merge.js'
+ import { STAMPED_MAPS as API_STAMPED_MAPS } from '../../../api/sync-stamps.js'
+diff --git a/frontend/src/lib/history.js b/frontend/src/lib/history.js
+index b9a2e57..7a6079f 100644
+--- a/frontend/src/lib/history.js
++++ b/frontend/src/lib/history.js
+@@ -687,7 +687,7 @@ function bandSeed(S, cfg, options = {}) {
+ 
+ /**
+  * The reps a session restarts at because its bands go up (seedBands), else 0. The prescription
+- * that runs after the rows are built (progression.js applyPrescription) would otherwise hand
++ * that runs after the rows are built (progression.ts applyPrescription) would otherwise hand
+  * out one rep more on top of the heavier band (night QA 146).
+  */
+ export function bandClimbReps(S, cfg, options = {}) {
+@@ -1220,7 +1220,7 @@ export function cascadeWeight(rows, from, value, side, backoffStep = 0, opts = {
+  * Each added row halves what is left between the last warm-up and the first work set, so the
+  * first one lands at half the working weight, a second at three quarters, and so on — and a
+  * row you edited by hand is what the next one ramps from. `step` is the exercise's own loading
+- * step (progression.js's defaultIncrement, passed in by the caller so this module keeps no
++ * step (progression.ts's defaultIncrement, passed in by the caller so this module keeps no
+  * dependency on progression — that one already imports from here): a warm-up you cannot
+  * actually load onto the bar is noise.
+  *
+diff --git a/frontend/src/lib/ladders.js b/frontend/src/lib/ladders.js
+index 5d4c2ee..2931dbf 100644
+--- a/frontend/src/lib/ladders.js
++++ b/frontend/src/lib/ladders.js
+@@ -1,5 +1,5 @@
+ // Calisthenics ladders (1.4.5, gm-builder): chains of bodyweight exercises from easier to harder,
+-// so "harder variation" (lib/progression.js) has a name. The `ladder` progression rule climbs the
++// so "harder variation" (lib/progression.ts) has a name. The `ladder` progression rule climbs the
+ // reps of a rung to the top of its range, then names the next rung; the workout offers to swap it
+ // into the routine with one tap.
+ //
+diff --git a/frontend/src/lib/ladders.test.js b/frontend/src/lib/ladders.test.js
+index 8fbf50e..56e78e2 100644
+--- a/frontend/src/lib/ladders.test.js
++++ b/frontend/src/lib/ladders.test.js
+@@ -1,6 +1,6 @@
+ import { describe, expect, it } from 'vitest'
+ import { LADDERS, allLadders, ladderOf, nextRung, prevRung, reachedRung, saveLadder, deleteLadder, ownLadders } from './ladders.js'
+-import { nextPrescription, POLICIES_FOR, LADDER_TOP } from './progression.js'
++import { nextPrescription, POLICIES_FOR, LADDER_TOP } from './progression.ts'
+ import { EXIDX } from './exercises.js'
+ import { buildPlannedEntry } from './session-start.js'
+ 
+diff --git a/frontend/src/lib/live-adjust.js b/frontend/src/lib/live-adjust.js
+index 15bf92e..412b634 100644
+--- a/frontend/src/lib/live-adjust.js
++++ b/frontend/src/lib/live-adjust.js
+@@ -9,7 +9,7 @@
+ // For effort, -1 stands for "not rated" (the lists are numbers only, for Swift and Java).
+ import { fmtNum, cleanNum } from './format.js'
+ import { modeOf, repStep, EFFORT, effortOf } from './history.js'
+-import { weightIncrement, stepWeight } from './progression.js'
++import { weightIncrement, stepWeight } from './progression.ts'
+ import { ownedWeightsFor, stepOwned } from './dumbbells.js'
+ import { shownWeight, exUnitOf } from './ex-unit.js'
+ import { isSideSet, syncSideAggregate } from './workout-model.js'
+diff --git a/frontend/src/lib/machine-stack.test.js b/frontend/src/lib/machine-stack.test.js
+index 8084e88..fa7bda2 100644
+--- a/frontend/src/lib/machine-stack.test.js
++++ b/frontend/src/lib/machine-stack.test.js
+@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
+ import {
+   stackOf, withStack, canHaveStack, ownedWeightsFor, ownedKindFor, stackFromStep, stackCountTo, cleanWeights,
+ } from './dumbbells.js'
+-import { nextPrescription } from './progression.js'
++import { nextPrescription } from './progression.ts'
+ import { buildPlannedEntry } from './session-start.js'
+ import { dropGrid } from './plates.js'
+ import { nextDropWeight } from './workout-model.js'
+diff --git a/frontend/src/lib/plan-share.js b/frontend/src/lib/plan-share.js
+index e83fb28..d82d2c1 100644
+--- a/frontend/src/lib/plan-share.js
++++ b/frontend/src/lib/plan-share.js
+@@ -19,7 +19,7 @@ import { deriveSessionName } from './session-merge.js'
+ import { isPyramid, normalizePyramid, normalizePyramidRest, normalizePyramidWeight } from './pyramid.js'
+ import { isBackoff } from './backoff.js'
+ import { dbLoadOf } from './dumbbells.js'
+-import { MAX_TRIPLE_SETS } from './progression.js'
++import { MAX_TRIPLE_SETS } from './progression.ts'
+ import { uid, todayISO, DAYN, weekOrder, weekStartOf, exCount, routineCount } from './format.js'
+ import { t, exerciseNameFor, exerciseNameClass } from './i18n-core.js'
+ import { convertStep, convertWeight } from './units.js'
+@@ -136,10 +136,10 @@ function cleanEx(e) {
+   // as a bare 20 and the other end counts half the volume.
+   if (dbLoadOf(e.dbLoad)) o.dbLoad = dbLoadOf(e.dbLoad)
+   if (e.repsMin != null) o.repsMin = e.repsMin
+-  // Triple progression's set ceiling (progression.js tripleSetsOf), rep work only.
++  // Triple progression's set ceiling (progression.ts tripleSetsOf), rep work only.
+   if (mode === 'reps' && e.setsMax > 0) o.setsMax = Math.min(MAX_TRIPLE_SETS, Math.round(e.setsMax))
+   if (e.repsMax != null) o.repsMax = e.repsMax
+-  // Shorter rests' floor (progression.js densityRestOf), rep work only.
++  // Shorter rests' floor (progression.ts densityRestOf), rep work only.
+   if (mode === 'reps' && e.restMin > 0) o.restMin = Math.round(e.restMin)
+   // The exercise's own rest (issue #10) is part of how it is prescribed, so it travels too —
+   // only when set, so a plan that never asked for one leaves the recipient's own default
+diff --git a/frontend/src/lib/plates.js b/frontend/src/lib/plates.js
+index e18d99a..7a5de48 100644
+--- a/frontend/src/lib/plates.js
++++ b/frontend/src/lib/plates.js
+@@ -12,7 +12,7 @@
+ import { exerciseOf as exOf } from './exercises.js'
+ import { usesBar, barTypeWeight } from './bar.js'
+ import { isBw } from './history.js'
+-import { weightIncrement } from './progression.js'
++import { weightIncrement } from './progression.ts'
+ import { ownedWeightsFor, ownedFloor } from './dumbbells.js'
+ 
+ /** The plate sizes the inventory editor lists, heaviest first, per unit. The kg list has the
+diff --git a/frontend/src/lib/progression-copy.js b/frontend/src/lib/progression-copy.js
+index e053170..3f1aca2 100644
+--- a/frontend/src/lib/progression-copy.js
++++ b/frontend/src/lib/progression-copy.js
+@@ -1,4 +1,4 @@
+-import { POLICY_NAME } from './progression.js'
++import { POLICY_NAME } from './progression.ts'
+ 
+ /**
+  * Presentation-only view of a progression result. The engine remains the source of truth for
+diff --git a/frontend/src/lib/progression-why-locales.test.js b/frontend/src/lib/progression-why-locales.test.js
+index 88b5e42..73c851a 100644
+--- a/frontend/src/lib/progression-why-locales.test.js
++++ b/frontend/src/lib/progression-why-locales.test.js
+@@ -1,16 +1,16 @@
+-// The progression line's reasons (`why: ['Stuck for {0} sessions. …', …]` in progression.js) reach
++// The progression line's reasons (`why: ['Stuck for {0} sessions. …', …]` in progression.ts) reach
+ // t() as a variable, so check-source-strings.mjs, which collects only t('literal'), cannot see
+ // them: two of them rendered in English in every language until this test. Every such reason
+ // must be in every locale pack.
+ import { readdirSync, readFileSync } from 'node:fs'
+ import { describe, expect, it } from 'vitest'
+ 
+-const src = readFileSync(new URL('./progression.js', import.meta.url), 'utf8')
++const src = readFileSync(new URL('./progression.ts', import.meta.url), 'utf8')
+ // A reason is the first string of an array literal that also holds a placeholder value: ['…', x]
+ const reasons = [...new Set([...src.matchAll(/\[\s*'([^'\n]*\{0\}[^'\n]*)'\s*,/g)].map(m => m[1]))]
+ 
+ describe('progression reasons', () => {
+-  it('are found in progression.js', () => {
++  it('are found in progression.ts', () => {
+     expect(reasons.length).toBeGreaterThan(5)
+     expect(reasons).toContain('Stuck for {0} sessions. Deload to {1} {2}.')
+   })
+diff --git a/frontend/src/lib/progression.carry-plan.test.js b/frontend/src/lib/progression.carry-plan.test.js
+index ed77910..c345f57 100644
+--- a/frontend/src/lib/progression.carry-plan.test.js
++++ b/frontend/src/lib/progression.carry-plan.test.js
+@@ -1,7 +1,7 @@
+ // QA66: a carry's plan line read "Plan: 2 × 20 m" for a 40 m carry. The plan stamped on the
+ // session (plannedOf) now keeps the metres; an older stamp without them changes no plan.
+ import { describe, it, expect } from 'vitest'
+-import { plannedOf, planChanged } from './progression.js'
++import { plannedOf, planChanged } from './progression.ts'
+ import { setsRepsOf } from './history.js'
+ 
+ describe('a carry\'s planned distance', () => {
+diff --git a/frontend/src/lib/progression.default.test.js b/frontend/src/lib/progression.default.test.js
+index a7535ca..3198039 100644
+--- a/frontend/src/lib/progression.default.test.js
++++ b/frontend/src/lib/progression.default.test.js
+@@ -1,5 +1,5 @@
+ import { describe, it, expect } from 'vitest'
+-import { policyFor, profileRule, nextPrescription } from './progression.js'
++import { policyFor, profileRule, nextPrescription } from './progression.ts'
+ import { EXDB, isAssisted } from './exercises.js'
+ 
+ // A plainly loaded lift, as in progression.test.js.
+diff --git a/frontend/src/lib/progression.distance-plan.test.js b/frontend/src/lib/progression.distance-plan.test.js
+index 80f75b8..e2df983 100644
+--- a/frontend/src/lib/progression.distance-plan.test.js
++++ b/frontend/src/lib/progression.distance-plan.test.js
+@@ -1,7 +1,7 @@
+ // A carry planned at 40 m read "Plan: 2 × 20 m" on the workout screen: the plan stamped on the
+ // session (plannedOf) left the distance out, so the line fell back to the 20 m default (QA 1.4.5).
+ import { describe, expect, it } from 'vitest'
+-import { plannedOf, planChanged } from './progression.js'
++import { plannedOf, planChanged } from './progression.ts'
+ import { setsRepsOf } from './history.js'
+ 
+ const carry = { id: '2133', mode: 'distance', sets: 2, m: 40, weight: 24 }
+diff --git a/frontend/src/lib/progression.extra-sets.test.js b/frontend/src/lib/progression.extra-sets.test.js
+index bfa3a60..0999e78 100644
+--- a/frontend/src/lib/progression.extra-sets.test.js
++++ b/frontend/src/lib/progression.extra-sets.test.js
+@@ -2,7 +2,7 @@
+ // Before this, one heavier bonus set pulled the next session's weight up with it, and a bonus
+ // set taken short of the target reps reported the whole session as missed.
+ import { describe, it, expect } from 'vitest'
+-import { nextPrescription, readSession } from './progression.js'
++import { nextPrescription, readSession } from './progression.ts'
+ 
+ const set = (w, r, done = true) => ({ w, r, done })
+ const entry = (target, sets) => ({ id: '0025', target, sets })
+diff --git a/frontend/src/lib/progression.rules146.test.js b/frontend/src/lib/progression.rules146.test.js
+index 43a38a6..b6bd068 100644
+--- a/frontend/src/lib/progression.rules146.test.js
++++ b/frontend/src/lib/progression.rules146.test.js
+@@ -1,5 +1,5 @@
+ import { describe, it, expect } from 'vitest'
+-import { nextPrescription, POLICIES_FOR, POLICY_NAME, POLICY_DESC, DELOAD_AFTER, dupReps, dupDayIndex, recentEstimatedMax, densityRestOf, DENSITY_STEP, policyFor } from './progression.js'
++import { nextPrescription, POLICIES_FOR, POLICY_NAME, POLICY_DESC, DELOAD_AFTER, dupReps, dupDayIndex, recentEstimatedMax, densityRestOf, DENSITY_STEP, policyFor } from './progression.ts'
+ import { buildSessionEntries } from './session-start.js'
+ import { isWarmupRow } from './workout-model.js'
+ import { EXDB, isAssisted } from './exercises.js'
+diff --git a/frontend/src/lib/progression.test.js b/frontend/src/lib/progression.test.js
+index 45ac5f0..2a49970 100644
+--- a/frontend/src/lib/progression.test.js
++++ b/frontend/src/lib/progression.test.js
+@@ -3,7 +3,7 @@ import {
+   readSession, sessionsFor, stallCount, nextPrescription, applyPrescription, plannedOf, planChanged,
+   policyFor, defaultIncrement, weightIncrement, epley1RM, deloadTarget1RM,
+   deloadFactorOf, DELOAD_FACTOR, POLICIES_FOR, DELOAD_AFTER, MAX_BW_SETS
+-} from './progression.js'
++} from './progression.ts'
+ import { entryExcluded } from './history.js'
+ import { EXDB, isAssisted } from './exercises.js'
+ 
+diff --git a/frontend/src/lib/progression.triple.test.js b/frontend/src/lib/progression.triple.test.js
+index 62aac96..5a4bcb2 100644
+--- a/frontend/src/lib/progression.triple.test.js
++++ b/frontend/src/lib/progression.triple.test.js
+@@ -1,5 +1,5 @@
+ import { describe, it, expect } from 'vitest'
+-import { nextPrescription, readSession, stallCount, sessionsFor, tripleSetsOf, plannedOf, planChanged, applyPrescription, POLICIES_FOR, POLICY_NAME, POLICY_DESC, DELOAD_AFTER } from './progression.js'
++import { nextPrescription, readSession, stallCount, sessionsFor, tripleSetsOf, plannedOf, planChanged, applyPrescription, POLICIES_FOR, POLICY_NAME, POLICY_DESC, DELOAD_AFTER } from './progression.ts'
+ import { buildSessionEntries } from './session-start.js'
+ import { routineFromSession } from './session-routines.js'
+ import { isWarmupRow, makeSideSet } from './workout-model.js'
+diff --git a/frontend/src/lib/progression.js b/frontend/src/lib/progression.ts
+similarity index 84%
+rename from frontend/src/lib/progression.js
+rename to frontend/src/lib/progression.ts
+index 4b423f0..963083d 100644
+--- a/frontend/src/lib/progression.js
++++ b/frontend/src/lib/progression.ts
+@@ -16,6 +16,8 @@
+ //   · fewer sets than prescribed                       → miss
+ // So a session that fell apart can never advance the load as though it had succeeded.
+ 
++import type { Prescription, ProgressionEntry, ProgressionPlan as Plan, ProgressionRow as Row, ProgressionState as State } from '../types/model.ts'
++
+ import { modeOf, repStep, rerampWarmups, isBw, isPerSide, entryExcluded, entryRoutineId, lastAcrossRoutines, restPauseGoal } from './history.js'
+ import { EXIDX, isAssisted, isLoadedEq, defaultIncrement } from './exercises.js'
+ import { isWarmupRow, isSideSet, syncSideAggregate, makeSideSet, isRestPauseSet } from './workout-model.js'
+@@ -26,10 +28,27 @@ import { isPyramid } from './pyramid.js'
+ import { backoffAt } from './backoff.js'
+ import { ownedWeightsFor, ownedKindFor, ownedUp, ownedDeload, ownedAround } from './dumbbells.js'
+ 
++interface Session {
++  mode: string
++  target: Plan
++  goal: number
++  held?: number[]
++  reps?: number[]
++  weight: number
++  best?: number
++  count?: number
++  low?: number
++  amrap?: number
++  ok: boolean
++  d?: string
++  rid?: string
++  planned?: Plan
++}
++
+ export const POLICIES = ['off', 'linear', 'greyskull', 'double', 'steady', 'triple', 'undulating', 'density', 'ladder', 'time']
+ 
+ // Which policies can sensibly drive which logging mode.
+-export const POLICIES_FOR = {
++export const POLICIES_FOR: Record<string, string[]> = {
+   reps: ['off', 'linear', 'greyskull', 'double', 'steady', 'triple', 'undulating', 'density', 'ladder'],
+   time: ['off', 'time'],
+   cardio: ['off']
+@@ -63,28 +82,28 @@ export const POLICY_DESC = {
+ // The Epley target is a soft objective mapped onto the exercise's real load grid. Keep the
+ // default out of saved configs so plans written before this policy stays byte-for-byte compatible.
+ export const DELOAD_FACTOR = 0.9
+-export const DELOAD_AFTER = { linear: 3, greyskull: 1, double: 3, steady: 3, triple: 3, density: 3, time: 3 }
++export const DELOAD_AFTER: Record<string, number> = { linear: 3, greyskull: 1, double: 3, steady: 3, triple: 3, density: 3, time: 3 }
+ export const DELOAD_FACTOR_MIN = 0.5
+ export const DELOAD_FACTOR_MAX = 0.95
+ 
+-export function isValidDeloadFactor(value) {
++export function isValidDeloadFactor(value: unknown) {
+   const factor = Number(value)
+   return Number.isFinite(factor) && factor >= DELOAD_FACTOR_MIN && factor <= DELOAD_FACTOR_MAX
+ }
+-export function deloadFactorOf(cfg) {
+-  return isValidDeloadFactor(cfg?.deloadFactor) ? Number(cfg.deloadFactor) : DELOAD_FACTOR
++export function deloadFactorOf(cfg?: Plan | null) {
++  return isValidDeloadFactor(cfg?.deloadFactor) ? Number(cfg?.deloadFactor) : DELOAD_FACTOR
+ }
+ 
+ // Epley uses the reps performed by one side for unilateral work. Callers pass the stored total
+ // reps and this helper makes the split explicit rather than allowing a total to inflate the 1RM.
+-export function epley1RM(weight, reps) {
++export function epley1RM(weight: unknown, reps: unknown) {
+   const w = Number(weight)
+   const r = Number(reps)
+   if (!Number.isFinite(w) || !Number.isFinite(r) || w <= 0 || r < 1) return null
+   const result = w * (1 + r / 30)
+   return Number.isFinite(result) && result > 0 ? round1(result) : null
+ }
+-export function deloadTarget1RM(weight, reps, factor = DELOAD_FACTOR, perSide = false) {
++export function deloadTarget1RM(weight: unknown, reps: unknown, factor: unknown = DELOAD_FACTOR, perSide = false) {
+   const base = epley1RM(weight, perSide ? Number(reps) / 2 : reps)
+   const f = isValidDeloadFactor(factor) ? Number(factor) : DELOAD_FACTOR
+   return base == null ? null : round1(base * f)
+@@ -95,8 +114,8 @@ export function deloadTarget1RM(weight, reps, factor = DELOAD_FACTOR, perSide =
+ export { defaultIncrement }
+ // Resolve the load step for reps-mode weight controls and progression. Timed exercises use
+ // `inc` for seconds, so their optional weight column must not call this helper.
+-export function weightIncrement(cfg, unit) {
+-  return cfg && cfg.inc > 0 ? cfg.inc : defaultIncrement(cfg?.id, unit)
++export function weightIncrement(cfg: Plan | null | undefined, unit: string) {
++  return cfg?.inc && cfg.inc && cfg.inc > 0 ? cfg.inc : defaultIncrement(cfg?.id, unit)
+ }
+ export const DEFAULT_SEC_INCREMENT = 5
+ // Where adding another set of push-ups stops being progress and starts being a way to spend
+@@ -106,11 +125,11 @@ export const MAX_BW_SETS = 6
+ // The profile's rule for a reps exercise whose routine sets none (Settings → Fine-tuning,
+ // `S.progDefault`): linear, the way the app always behaved, unless the lifter picked another.
+ // Someone who sets every weight by hand picks Off once instead of in every routine.
+-export const profileRule = S => (POLICIES_FOR.reps.includes(S?.progDefault) ? S.progDefault : 'linear')
++export const profileRule = (S?: State) => (S?.progDefault && POLICIES_FOR.reps!.includes(S.progDefault) ? S.progDefault : 'linear')
+ 
+ // The policy in force for one exercise: its own override, else the routine's default, else
+ // the mode's default: for reps the profile's (`fallback`, profileRule above), linear without one.
+-export function policyFor(cfg, routine, mode, fallback = 'linear') {
++export function policyFor(cfg: Plan | null | undefined, routine: { prog?: string } | null | undefined, mode?: string, fallback = 'linear') {
+   // Pyramid sets are never progressed: the lifter picks every set's weight (CONTEXT.md).
+   if (isPyramid(cfg)) return 'off'
+   const m = mode || modeOf(cfg || {})
+@@ -119,19 +138,19 @@ export function policyFor(cfg, routine, mode, fallback = 'linear') {
+   return allowed.includes(pick) ? pick : 'off'
+ }
+ 
+-const round1 = v => Math.round(v * 10) / 10
++const round1 = (v: number) => Math.round(v * 10) / 10
+ // The places a step needs: one at least, three at most. A 0.25 kg step lands on .25 and .75,
+ // which one place stored as .3 and .8; a 0.1 step multiplied out leaves float dust
+ // (52.300000000000004) that this rounds away.
+-export const stepPlaces = step => {
++export const stepPlaces = (step: number) => {
+   const s = String(Number(step) || 0)
+   const i = s.indexOf('.')
+   return i < 0 || /e/i.test(s) ? 1 : Math.min(3, Math.max(1, s.length - i - 1))
+ }
+-export const roundToStep = (v, step) => { const p = 10 ** stepPlaces(step); return Math.round(v * p) / p + 0 }
++export const roundToStep = (v: number, step: number) => { const p = 10 ** stepPlaces(step); return Math.round(v * p) / p + 0 }
+ // Snap to a loadable multiple of the step. Manual weight controls use this same normalization
+ // so fractional increments produce the same number as automatic progression.
+-export function snapWeight(v, step) {
++export function snapWeight(v: number, step: number) {
+   if (!(step > 0)) return round1(v)
+   return roundToStep(Math.round(v / step) * step, step)
+ }
+@@ -142,7 +161,7 @@ export function snapWeight(v, step) {
+ // grid the sum is snapped to it, from one off the grid the step is simply added. Progression
+ // uses the same rule (issue #175): a sled logged as 397 lb — its own weight plus plates — with
+ // a 10 lb step goes to 407, not to the grid's 410.
+-export function addStep(w, step, inc) {
++export function addStep(w: number, step: number, inc: number) {
+   const v = +w || 0
+   // "On the grid" within a tenth (61.3 is 61.25 as one place stored it), or within a quarter of a
+   // step finer than 0.4: with a 0.1 step everything is within a tenth of the grid.
+@@ -150,19 +169,19 @@ export function addStep(w, step, inc) {
+   const next = v + step
+   return Math.max(0, onGrid ? snapWeight(next, inc) : roundToStep(next, Math.abs(step) || inc))
+ }
+-export function stepWeight(value, step, direction) {
++export function stepWeight(value: unknown, step: number, direction: number) {
+   const v = Number(value) || 0
+   return addStep(v, direction * step, step)
+ }
+ // Back off by a factor, landing on something you can actually load. This remains the old policy
+ // used by Greyskull and timed progression; linear/double loaded reps use the Epley selector below.
+-export function deloadTo(cur, step, factor = DELOAD_FACTOR) {
++export function deloadTo(cur: number, step: number, factor = DELOAD_FACTOR) {
+   let next = snapWeight(cur * factor, step)
+   if (next >= cur) next = snapWeight(cur - step, step)
+   return Math.max(step, next)
+ }
+ 
+-const positiveGridAround = (ideal, step, maxWeight, strictLower) => {
++const positiveGridAround = (ideal: number, step: number, maxWeight: number, strictLower: boolean) => {
+   if (!(ideal > 0) || !(step > 0) || !(maxWeight > 0)) return []
+   const low = Math.floor(ideal / step) * step
+   const high = Math.ceil(ideal / step) * step
+@@ -179,7 +198,7 @@ const positiveGridAround = (ideal, step, maxWeight, strictLower) => {
+  */
+ // `owned`, when given, is the sorted list of weights the lifter can load (a dumbbell inventory,
+ // lib/dumbbells.js): candidates come from it instead of from the step's grid.
+-export function selectDeloadCandidate({ currentWeight, targetWeight, targetReps, step, factor = DELOAD_FACTOR, reps, repsMin, perSide = false, owned = null }) {
++export function selectDeloadCandidate({ currentWeight, targetWeight, targetReps, step, factor = DELOAD_FACTOR, reps, repsMin, perSide = false, owned = null }: { currentWeight: number; targetWeight?: number | null; targetReps?: number; step: number; factor?: number; reps?: number; repsMin?: number; perSide?: boolean; owned?: number[] | null }) {
+   const current = Number(currentWeight)
+   const baseWeight = Number(targetWeight)
+   const baseReps = Number(targetReps)
+@@ -193,7 +212,7 @@ export function selectDeloadCandidate({ currentWeight, targetWeight, targetReps,
+   const target1RM = deloadTarget1RM(baseWeight, upper, factor, perSide)
+   if (!(current > 0) || target1RM == null || !repValues.length || !(step > 0)) return null
+ 
+-  const candidates = []
++  const candidates: { weight: number; reps: number; epley: number | null; error: number; repChange: number; fallback: boolean }[] = []
+   repValues.forEach(candidateReps => {
+     const ideal = target1RM / (1 + (perSide ? candidateReps / 2 : candidateReps) / 30)
+     const allowCurrent = repsMin != null && candidateReps < upper
+@@ -205,7 +224,7 @@ export function selectDeloadCandidate({ currentWeight, targetWeight, targetReps,
+         weight: candidateWeight,
+         reps: candidateReps,
+         epley,
+-        error: Math.abs(epley - target1RM),
++        error: Math.abs(Number(epley) - target1RM),
+         repChange: Math.abs(candidateReps - upper),
+         fallback: false
+       })
+@@ -221,7 +240,7 @@ export function selectDeloadCandidate({ currentWeight, targetWeight, targetReps,
+         weight: current,
+         reps: candidateReps,
+         epley,
+-        error: Math.abs(epley - target1RM),
++        error: Math.abs(Number(epley) - target1RM),
+         repChange: Math.abs(candidateReps - upper),
+         fallback: true
+       })
+@@ -229,7 +248,7 @@ export function selectDeloadCandidate({ currentWeight, targetWeight, targetReps,
+   }
+   if (!candidates.length) return null
+   candidates.sort((a, b) => a.error - b.error || a.repChange - b.repChange || b.weight - a.weight || b.reps - a.reps)
+-  return { ...candidates[0], target1RM, factor: deloadFactorOf({ deloadFactor: factor }), upper, bottom }
++  return { ...candidates[0]!, target1RM, factor: deloadFactorOf({ deloadFactor: factor }), upper, bottom }
+ }
+ 
+ /**
+@@ -240,18 +259,18 @@ export function selectDeloadCandidate({ currentWeight, targetWeight, targetReps,
+  * The weight never starts one on its own — history decides it — but once the sets or reps were
+  * edited, a weight edited with them is the one the new plan opens at (nextPrescription).
+  */
+-export function plannedOf(cfg) {
++export function plannedOf(cfg?: Plan | null): Plan {
+   const c = cfg || {}
+   const mode = modeOf(c)
+-  const out = { sets: Math.max(1, c.sets || 1) }
+-  if (mode === 'reps' && c.reps > 0) out.reps = c.reps
+-  if (mode === 'reps' && c.repsMin > 0) out.repsMin = c.repsMin
+-  if (mode === 'time' && c.sec > 0) out.sec = c.sec
++  const out: Plan = { sets: Math.max(1, c.sets || 1) }
++  if (mode === 'reps' && Number(c.reps) > 0) out.reps = c.reps
++  if (mode === 'reps' && Number(c.repsMin) > 0) out.repsMin = c.repsMin
++  if (mode === 'time' && Number(c.sec) > 0) out.sec = c.sec
+   // A carry or a sled is planned by its distance: without it the workout's plan line fell back to
+   // "2 × 20 m" for a routine asking for 40 (QA 1.4.5).
+-  if (mode === 'distance' && c.m > 0) out.m = c.m
++  if (mode === 'distance' && Number(c.m) > 0) out.m = c.m
+   // Triple progression's set ceiling is part of the plan: raising it changes where a cycle ends.
+-  if (mode === 'reps' && c.setsMax > 0) out.setsMax = c.setsMax
++  if (mode === 'reps' && Number(c.setsMax) > 0) out.setsMax = c.setsMax
+   if (c.weight != null) out.weight = c.weight
+   return out
+ }
+@@ -260,9 +279,9 @@ export function plannedOf(cfg) {
+ // bosu (isLoadedEq). Only a loaded implement logged at 0 is a weight nobody typed in. An
+ // assistance machine at 0 is the one exception on a stack: no help left is where its own
+ // progression leads (issue #232), and from there the work is a plain pull-up or dip.
+-const climbsReps = cfg => isBw(cfg) || !isLoadedEq(cfg.id) || isAssisted(cfg)
++const climbsReps = (cfg: Plan) => isBw(cfg) || !isLoadedEq(cfg.id) || isAssisted(cfg)
+ 
+-const PLAN_KEYS = ['sets', 'reps', 'repsMin', 'sec', 'm', 'setsMax']
++const PLAN_KEYS: (keyof Plan)[] = ['sets', 'reps', 'repsMin', 'sec', 'm', 'setsMax']
+ // A carry's distance joined the plan in 1.4.5: a session stamped before that has no `m`, and is not
+ // a changed plan for lacking it.
+ // Double and steady progression judge the reps reached at a weight, every set against the same
+@@ -272,9 +291,9 @@ const PLAN_KEYS = ['sets', 'reps', 'repsMin', 'sec', 'm', 'setsMax']
+ // them: linear and Greyskull grade the whole session against its rows, triple progression moves
+ // its own set count.
+ const SETS_FREE = new Set(['double', 'steady'])
+-const samePlan = (a, b, policy) => PLAN_KEYS.every(k => (k === 'm' && (a.m == null || b.m == null)) || (k === 'sets' && SETS_FREE.has(policy)) || (a[k] ?? null) === (b[k] ?? null))
++const samePlan = (a: Plan, b: Plan, policy: string) => PLAN_KEYS.every(k => (k === 'm' && (a.m == null || b.m == null)) || (k === 'sets' && SETS_FREE.has(policy)) || (a[k] ?? null) === (b[k] ?? null))
+ /** Did the routine's sets or reps change since the session that stamped `planned`? `policy`, when given, is the one the exercise progresses by: under double or steady progression a change of sets alone is not a change. */
+-export function planChanged(planned, cfg, policy) {
++export function planChanged(planned: Plan | null | undefined, cfg: Plan, policy = "") {
+   return !!planned && !samePlan(planned, plannedOf(cfg), policy)
+ }
+ 
+@@ -290,14 +309,14 @@ export function planChanged(planned, cfg, policy) {
+ // The load the session is judged by. On an assistance machine less is harder, so the set that
+ // counts is the one with the least help — and a 0 there means "no load logged", not "best ever"
+ // (issue #232).
+-function loadOf(entry, sets) {
++function loadOf(entry: ProgressionEntry | null | undefined, sets: Row[]) {
+   const done = sets.filter(s => s.done).map(s => s.w || 0)
+   if (!isAssisted(entry && entry.id ? { id: entry.id } : entry)) return Math.max(0, ...done)
+   const loaded = done.filter(w => w > 0)
+   return loaded.length ? Math.min(...loaded) : 0
+ }
+ 
+-export function readSession(entry, fallback) {
++export function readSession(entry: ProgressionEntry | null | undefined, fallback?: Plan): Session {
+   const target = (entry && entry.target) || fallback || {}
+   const mode = modeOf({ ...target, id: entry && entry.id })
+   // Warm-up rows are prep, not the session: one filtered read beats guarding every consumer
+@@ -345,18 +364,18 @@ export function readSession(entry, fallback) {
+     // `reps` is the activation set as done (what the bursts leave over), so a policy that climbs
+     // reps climbs that one, not the total; an older row without one is its bursts alone.
+     const rows = logged.filter(isRestPauseSet).slice(0, 1)
+-    const act = rows.length ? (rows[0].act === true || rows[0].sides?.L?.act === true) : true
++    const act = rows.length ? (rows[0]!.act === true || rows[0]!.sides?.L?.act === true) : true
+     const asked = restPauseGoal(target, rows.length ? rows[0] : { act: true })
+-    const burstsOf = s => (isSideSet(s) ? [s.sides.L, s.sides.R] : [s])
++    const burstsOf = (s: Row) => (isSideSet(s) && s.sides ? [s.sides.L, s.sides.R] : [s])
+       .reduce((n, x) => n + (Array.isArray(x?.clusters) ? x.clusters.reduce((m, c) => m + (Number(c?.r) || 0), 0) : 0), 0)
+     const reps = rows.map(s => (s.done ? Math.max(0, (s.r || 0) - (act ? burstsOf(s) : 0)) : 0))
+     return {
+-      mode, target, goal: act ? Math.max(1, Math.round(target.reps) || 1) : asked, reps,
++      mode, target, goal: act ? Math.max(1, Math.round(Number(target.reps)) || 1) : asked, reps,
+       weight: loadOf(entry, rows),
+       count: reps.length,
+       low: reps.length ? Math.min(...reps) : 0,
+       amrap: reps.length ? reps[reps.length - 1] : 0,
+-      ok: rows.length > 0 && rows[0].done === true && (rows[0].r || 0) >= asked
++      ok: rows.length > 0 && rows[0]!.done === true && (rows[0]!.r || 0) >= asked
+     }
+   }
+   const goal = rowGoals ? Math.max(...rowGoals) : (target.reps || 0)
+@@ -365,8 +384,8 @@ export function readSession(entry, fallback) {
+   // not the sequence done, so it reads like a set short of its reps. Only a session that was
+   // built with back-off sets carries the step; every other session reads exactly as before.
+   const step = entry && entry.target ? Number(entry.target.backoffStep) || 0 : 0
+-  const top = step > 0 && sets.length ? Number(sets[0].w) || 0 : 0
+-  const heavyEnough = (s, k) => !(top > 0) || k === 0 || (Number(s.w) || 0) >= backoffAt(top, k, step) - 0.05
++  const top = step > 0 && sets.length ? Number(sets[0]!.w) || 0 : 0
++  const heavyEnough = (s: Row, k: number) => !(top > 0) || k === 0 || (Number(s.w) || 0) >= backoffAt(top, k, step) - 0.05
+   const reps = sets.map((s, k) => (s.done && heavyEnough(s, k) ? (s.r || 0) : 0))
+   return {
+     mode, target, goal, reps,
+@@ -389,7 +408,7 @@ export function readSession(entry, fallback) {
+  * plan it was built from (`planned`), so the caller can tell a borrowed or outdated baseline.
+  * "Last time means → Any workout" (#770) reads the whole history as one line, routine or not.
+  */
+-export function sessionsFor(S, exId, fallback, rid) {
++export function sessionsFor(S: State, exId: string | undefined, fallback: Plan, rid?: string | null): Session[] {
+   if (rid && !lastAcrossRoutines(S)) {
+     const own = sessionsIn(S, exId, fallback, rid)
+     if (own.length) return own
+@@ -397,8 +416,12 @@ export function sessionsFor(S, exId, fallback, rid) {
+   return sessionsIn(S, exId, fallback, null)
+ }
+ 
+-function sessionsIn(S, exId, fallback, rid) {
+-  const out = []
++function isSavedPlan(value: unknown): value is Plan {
++  return !!value && typeof value === 'object'
++}
++
++function sessionsIn(S: State, exId: string | undefined, fallback: Plan, rid: string | null | undefined): Session[] {
++  const out: Session[] = []
+   ;(S.workouts || []).forEach(w => {
+     const entry = (w.entries || []).find(e => e && e.id === exId && (!rid || entryRoutineId(w, e) === rid))
+     if (!entry) return
+@@ -410,7 +433,7 @@ function sessionsIn(S, exId, fallback, rid) {
+     if (entryExcluded(w, entry)) return
+     if (!entry.sets.some(s => s.done && !isWarmupRow(s))) return
+     const slot = entryRoutineId(w, entry)
+-    out.push({ d: w.d, ...(slot ? { rid: slot } : {}), ...(entry.planned ? { planned: entry.planned } : {}), ...readSession(entry, fallback) })
++    out.push({ d: w.d, ...(slot ? { rid: slot } : {}), ...(isSavedPlan(entry.planned) ? { planned: entry.planned } : {}), ...readSession(entry, fallback) })
+   })
+   return out
+ }
+@@ -427,14 +450,14 @@ function sessionsIn(S, exId, fallback, rid) {
+ // built with (`target.rowReps`), and the next one is read off that and what was lifted.
+ // Without a `setsMax` above the base sets it is double progression with per-set aims.
+ export const MAX_TRIPLE_SETS = 10
+-export function tripleSetsOf(cfg) {
++export function tripleSetsOf(cfg?: Plan) {
+   const setsMin = Math.max(1, Math.round(Number(cfg?.sets)) || 1)
+   const setsMax = Math.max(setsMin, Math.min(MAX_TRIPLE_SETS, Math.round(Number(cfg?.setsMax)) || setsMin))
+   return { setsMin, setsMax }
+ }
+ // The per-set aim a session was asked for. A session from before triple (or a policy switch with
+ // no plan stamped to tell) has only its flat target: that many sets at those reps.
+-function tripleRowsOf(session, setsMin, setsMax, range) {
++function tripleRowsOf(session: Session, setsMin: number, setsMax: number, range: { reps: number; repsMin: number }) {
+   const own = session?.target?.rowReps
+   if (Array.isArray(own) && own.length) return own.map(r => Math.max(0, Number(r) || 0))
+   const n = Math.min(setsMax, Math.max(setsMin, session?.target?.sets || setsMin))
+@@ -444,28 +467,28 @@ function tripleRowsOf(session, setsMin, setsMax, range) {
+ // The number a session moves under triple progression: the weakest base set while the base sets
+ // climb together (all aims equal), else the set that was added last. More of it at the same
+ // weight is progress even when the session fell short of its aims.
+-function tripleActive(session) {
++function tripleActive(session: Session | undefined) {
+   const rows = session?.target?.rowReps
+   const reps = session?.reps || []
+   if (!Array.isArray(rows) || !rows.length) return session?.low || 0
+   if (rows.every(r => r === rows[0])) return Math.min(...rows.map((_, k) => reps[k] || 0))
+   return reps[rows.length - 1] || 0
+ }
+-const sameRows = (a, b) => JSON.stringify(a?.target?.rowReps || null) === JSON.stringify(b?.target?.rowReps || null)
++const sameRows = (a?: Session, b?: Session) => JSON.stringify(a?.target?.rowReps || null) === JSON.stringify(b?.target?.rowReps || null)
+ 
+ // Checks how many sessions in a row ended in a miss, counting back from the most recent. 
+ // Now two things end a stall streak (besides a hit of course):
+ //   - A change of weight ends the streak (per pr !93). 
+ //     Rationale: deload should reflect the failures in sessions with weight that earned it. Not the lighter weight that follows;
+ //   - Under double progression, a session that beat its best at the current weight.
+-export function stallCount(sessions, policy) {
++export function stallCount(sessions: Session[], policy: string) {
+   let n = 0
+   for (let i = sessions.length - 1; i >= 0; i--) {
+-    if (sessions[i].ok) break
+-      if (i < sessions.length -1 && sessions[i].weight !== sessions[i+1].weight) break
++    if (sessions[i]!.ok) break
++      if (i < sessions.length -1 && sessions[i]!.weight !== sessions[i + 1]!.weight) break
+     // So does an edit of the plan (issue #275): misses against the old sets × reps say nothing
+     // about the new ones. Only sessions that both carry their plan can show one.
+-    if (i < sessions.length - 1 && sessions[i].planned && sessions[i + 1].planned && !samePlan(sessions[i].planned, sessions[i + 1].planned, policy)) break
++    if (i < sessions.length - 1 && sessions[i]!.planned && sessions[i + 1]!.planned && !samePlan(sessions[i]!.planned!, sessions[i + 1]!.planned!, policy)) break
+     // Next part limits policy to double. Why? Double is the only policy that deliberately asks for less than it grades against
+     // (Since it is geared towards climbing through a rep range). 
+     // Specifically, `aim` (see `const aim`) climbs from the bottom of the range while `ok` needs the top. 
+@@ -476,15 +499,15 @@ export function stallCount(sessions, policy) {
+       // Following checks within scope of the current session's weight. Deliberately not every session ever done at this weight.
+       // Rationale: Rebuilding after a deload must not be measured against the reps managed before the deload.
+       const run = []
+-      for (let j = i - 1; j >= 0 && sessions[j].weight === sessions[i].weight; j--) run.push(sessions[j].low) // Checks the lowest rep count of each session in the run
+-      if (run.length && sessions[i].low > Math.max(...run)) break // Beating the best of the current run is progress
++      for (let j = i - 1; j >= 0 && sessions[j]!.weight === sessions[i]!.weight; j--) run.push(Number(sessions[j]!.low)) // Checks the lowest rep count of each session in the run
++      if (run.length && Number(sessions[i]!.low) > Math.max(...run)) break // Beating the best of the current run is progress
+     }
+     // Triple asks for less than the top as well, one set at a time once sets are being added, so
+     // the same escape applies to the number it is moving (tripleActive), against the sessions
+     // that asked for the same thing at this weight.
+     if (policy === 'triple') {
+       const run = []
+-      for (let j = i - 1; j >= 0 && sessions[j].weight === sessions[i].weight && sameRows(sessions[j], sessions[i]); j--) run.push(tripleActive(sessions[j]))
++      for (let j = i - 1; j >= 0 && sessions[j]!.weight === sessions[i]!.weight && sameRows(sessions[j], sessions[i]); j--) run.push(tripleActive(sessions[j]))
+       if (run.length && tripleActive(sessions[i]) > Math.max(...run)) break
+     }
+     n++ // increment stall count when no escape conditions were met
+@@ -508,24 +531,24 @@ export const DUP_DAYS = ['medium', 'heavy', 'light']
+ const DUP_RIR = 2
+ const DUP_LOOKBACK = 3
+ /** The reps of one undulating day, from the plan's reps; per-side work stays even. */
+-export function dupReps(cfg, day) {
++export function dupReps(cfg: Plan, day: string | undefined) {
+   const stride = repStep(cfg || {})
+   const base = Math.max(stride, Math.round(Number(cfg?.reps)) || 8)
+   const f = day === 'heavy' ? 0.6 : day === 'light' ? 1.5 : 1
+   return Math.max(stride, Math.round((base * f) / stride) * stride)
+ }
+ /** Which undulating day comes next: the one after the last stamped session, else the medium day. */
+-export function dupDayIndex(sessions) {
++export function dupDayIndex(sessions: Session[]) {
+   for (let i = sessions.length - 1; i >= 0; i--) {
+     const d = sessions[i]?.target?.dup
+-    if (Number.isInteger(d) && d >= 0 && d < DUP_DAYS.length) return (d + 1) % DUP_DAYS.length
++    if (d != null && Number.isInteger(d) && d >= 0 && d < DUP_DAYS.length) return (d + 1) % DUP_DAYS.length
+   }
+   return 0
+ }
+ /** The best estimated max of the last few loaded sessions, or null. */
+-export function recentEstimatedMax(sessions, perSide = false, lookback = DUP_LOOKBACK) {
+-  const loaded = sessions.filter(s => s.mode === 'reps' && s.weight > 0 && s.low > 0).slice(-lookback)
+-  const est = loaded.map(s => epley1RM(s.weight, perSide ? s.low / 2 : s.low)).filter(v => v > 0)
++export function recentEstimatedMax(sessions: Session[], perSide = false, lookback = DUP_LOOKBACK) {
++  const loaded = sessions.filter(s => s.mode === 'reps' && s.weight > 0 && Number(s.low) > 0).slice(-lookback)
++  const est = loaded.map(s => epley1RM(s.weight, perSide ? Number(s.low) / 2 : s.low)).filter((v): v is number => v != null && v > 0)
+   return est.length ? Math.max(...est) : null
+ }
+ 
+@@ -536,9 +559,9 @@ export function recentEstimatedMax(sessions, perSide = false, lookback = DUP_LOO
+ // The rest you actually took is not measured: the timer is the honest part, skipping it is on you.
+ export const DENSITY_STEP = 15
+ export const DENSITY_FLOOR = 45
+-export function densityRestOf(S, cfg) {
+-  const start = cfg?.restSec > 0 ? cfg.restSec : S?.restSec > 0 ? S.restSec : 90
+-  const floor = Math.min(start, cfg?.restMin > 0 ? cfg.restMin : DENSITY_FLOOR)
++export function densityRestOf(S: State, cfg: Plan) {
++  const start = cfg?.restSec && cfg.restSec > 0 ? cfg.restSec : S?.restSec && S.restSec > 0 ? S.restSec : 90
++  const floor = Math.min(start, cfg?.restMin && cfg.restMin > 0 ? cfg.restMin : DENSITY_FLOOR)
+   return { start, floor }
+ }
+ 
+@@ -552,7 +575,7 @@ export function densityRestOf(S, cfg) {
+  * planned sessions from the last session, in which case the rows keep last time's (see
+  * startsFromLast in session-start.js).
+  */
+-export function nextPrescription(S, cfg, routine) {
++export function nextPrescription(S: State, cfg: Plan, routine?: { id?: string; prog?: string }): Prescription | null {
+   // An exercise kept per gym (#988, lib/gym-split.js) progresses from this gym's (or brand's)
+   // sessions only: 15 kg on one cable stack says nothing about the next weight on another.
+   S = gymSplitView(S, cfg?.id)
+@@ -560,7 +583,7 @@ export function nextPrescription(S, cfg, routine) {
+   const policy = policyFor(cfg, routine, mode, profileRule(S))
+   const unit = S.unit || 'kg'
+   const inc = mode === 'time'
+-    ? (cfg.inc > 0 ? cfg.inc : DEFAULT_SEC_INCREMENT)
++    ? (cfg.inc && cfg.inc > 0 ? cfg.inc : DEFAULT_SEC_INCREMENT)
+     : weightIncrement(cfg, unit)
+   if (policy === 'off') return { policy, kind: 'off' }
+   // An assistance machine progresses downwards: the stack carries part of your weight, so the
+@@ -573,15 +596,15 @@ export function nextPrescription(S, cfg, routine) {
+   // Without a list, null, and the increment's grid decides as it always did. A machine with its
+   // own stack listed (#688) walks that list the same way.
+   const owned = mode === 'reps' && !assisted ? ownedWeightsFor(S, cfg) : null
+-  const harder = (weight, step) => (assisted ? Math.max(0, addStep(weight, -step, inc))
++  const harder = (weight: number, step: number) => (assisted ? Math.max(0, addStep(weight, -step, inc))
+     : owned ? ownedUp(owned, weight, step > inc ? 2 : 1) ?? weight
+       : addStep(weight, step, inc))
+-  const easier = weight => (assisted ? addStep(weight, inc, inc) : owned ? ownedDeload(owned, weight, DELOAD_FACTOR) : deloadTo(weight, inc))
++  const easier = (weight: number) => (assisted ? addStep(weight, inc, inc) : owned ? ownedDeload(owned, weight, DELOAD_FACTOR) : deloadTo(weight, inc))
+   // At the heaviest bell there is nothing to raise to: the weight holds and the line says why.
+-  const topped = weight => !!owned && ownedUp(owned, weight) == null
++  const topped = (weight: number) => !!owned && ownedUp(owned, weight) == null
+   // A machine's own stack (#688) walks the same way; only the line at the top says which it is.
+   const onStack = !!owned && ownedKindFor(S, cfg) === 'stack'
+-  const toppedOut = (weight, extra = {}) => ({ policy, kind: 'hold', weight, ...extra, why: onStack
++  const toppedOut = (weight: number, extra: Partial<Prescription> = {}) => ({ policy, kind: 'hold', weight, ...extra, why: onStack
+     ? ['That’s the whole stack: {0} {1} is the heaviest it goes, so the weight stays.', weight, unit]
+     : ['You’ve outgrown the rack: {0} {1} is your heaviest dumbbell, so the weight stays.', weight, unit] })
+ 
+@@ -595,7 +618,7 @@ export function nextPrescription(S, cfg, routine) {
+   const triple = policy === 'triple' && mode === 'reps'
+   const range3 = triple ? normalizeRepRange(cfg.reps || 10, cfg.repsMin, repStep(cfg)) : null
+   const sets3 = triple ? tripleSetsOf(cfg) : null
+-  const startRows = reps => Array(sets3.setsMin).fill(reps)
++  const startRows = (reps: number): number[] => Array(sets3!.setsMin).fill(reps)
+   // Steady double progression starts a range at its bottom, every set together.
+   const steady = policy === 'steady' && mode === 'reps'
+   const rangeS = steady ? normalizeRepRange(cfg.reps || last?.goal || 10, cfg.repsMin, repStep(cfg)) : null
+@@ -605,8 +628,8 @@ export function nextPrescription(S, cfg, routine) {
+     if (out) return out
+   }
+   if (!last) {
+-    if (steady) return { policy, kind: 'first', reps: rangeS.repsMin, rowReps: Array(Math.max(1, cfg.sets || 1)).fill(rangeS.repsMin), why: ['Nothing logged yet, so this session sets the baseline.'] }
+-    if (triple) return { policy, kind: 'first', reps: range3.repsMin, sets: sets3.setsMin, rowReps: startRows(range3.repsMin), why: ['Nothing logged yet, so this session sets the baseline.'] }
++    if (steady) return { policy, kind: 'first', reps: rangeS!.repsMin, rowReps: Array(Math.max(1, cfg.sets || 1)).fill(rangeS!.repsMin), why: ['Nothing logged yet, so this session sets the baseline.'] }
++    if (triple) return { policy, kind: 'first', reps: range3!.repsMin, sets: sets3!.setsMin, rowReps: startRows(range3!.repsMin), why: ['Nothing logged yet, so this session sets the baseline.'] }
+     return { policy, kind: 'first', why: ['Nothing logged yet, so this session sets the baseline.'] }
+   }
+ 
+@@ -635,22 +658,22 @@ export function nextPrescription(S, cfg, routine) {
+     // session was built from: the same edit that turned 3 × 5 @ 100 into 3 × 10 @ 70 set 70,
+     // and 102.5 × 10 is a load never lifted for those reps. A routine whose weight nobody
+     // touched still carries the one it was created with, so there the history decides.
+-    const set = cfg.weight > 0 && last.planned && (last.planned.weight ?? null) !== cfg.weight ? { weight: cfg.weight } : null
++    const set = Number(cfg.weight) > 0 && last.planned && (last.planned.weight ?? null) !== cfg.weight ? { weight: cfg.weight } : null
+     if (mode === 'time') return { policy, kind: 'hold', ...set, sec: cfg.sec || last.goal || undefined, why }
+     if (!set && last.weight <= 0 && climbsReps(cfg)) return { policy, kind: 'hold', weight: 0, reps: cfg.reps || undefined, why }
+     // A loaded lift logged at 0 had no weight typed in (see below): the plan's, if it has one.
+-    const held = set || (last.weight > 0 ? { weight: last.weight } : cfg.weight > 0 ? { weight: cfg.weight } : {})
++    const held = set || (last.weight > 0 ? { weight: last.weight } : Number(cfg.weight) > 0 ? { weight: cfg.weight } : {})
+     if (triple) {
+       // The base sets, at the reps managed (as double progression aims), or the bottom with a
+       // new weight. Sets added under the old plan say nothing about the new set range.
+-      const aim = set ? range3.repsMin : Math.min(range3.reps, Math.max(range3.repsMin, last.low + repStep(cfg)))
+-      return { policy, kind: 'hold', ...held, reps: aim, sets: sets3.setsMin, rowReps: startRows(aim), why }
++      const aim = set ? range3!.repsMin : Math.min(range3!.reps, Math.max(range3!.repsMin, Number(last.low) + repStep(cfg)))
++      return { policy, kind: 'hold', ...held, reps: aim, sets: sets3!.setsMin, rowReps: startRows(aim), why }
+     }
+     if (policy === 'double' || steady) {
+       const range = normalizeRepRange(cfg.reps || last.goal || 10, cfg.repsMin, repStep(cfg))
+       // A new weight starts at the bottom of the range, the way a raise does: the reps managed
+       // were managed at another load.
+-      const aim = set ? range.repsMin : Math.min(range.reps, Math.max(range.repsMin, last.low + repStep(cfg)))
++      const aim = set ? range.repsMin : Math.min(range.reps, Math.max(range.repsMin, Number(last.low) + repStep(cfg)))
+       return { policy, kind: 'hold', ...held, reps: aim, why }
+     }
+     return { policy, kind: 'hold', ...held, reps: cfg.reps || undefined, why }
+@@ -691,7 +714,7 @@ export function nextPrescription(S, cfg, routine) {
+     // A ceiling turns "+1 rep forever" into a plan (issue #33). Past the top of the range the
+     // reps go back to the bottom and a set is added instead, which is how bodyweight work
+     // actually progresses once a set of 30 push-ups stops being a strength stimulus.
+-    const top = cfg.repsMax > 0 ? cfg.repsMax : 0
++    const top = Math.max(0, cfg.repsMax || 0)
+     if (top > 0 && goal >= top) {
+       const sets = reached + 1
+       const bottom = Math.max(1, Math.min(cfg.reps || top, top))
+@@ -708,7 +731,7 @@ export function nextPrescription(S, cfg, routine) {
+   // 0 kg. Climbing its reps as though it were a push-up turned a 2 × 10 bench into 2 × 11, 12…
+   // There is nothing to progress from, so it asks for the weight: the plan's, when it has one.
+   // Only a bar, a bell, a stack or a sled gets here; an ab wheel at 0 climbed reps above.
+-  if (w <= 0) return { policy, kind: 'hold', ...(cfg.weight > 0 ? { weight: cfg.weight } : {}), why: ['No weight logged last time. Enter what you lift and progression takes it from there.'] }
++  if (w <= 0) return { policy, kind: 'hold', ...(Number(cfg.weight) > 0 ? { weight: cfg.weight } : {}), why: ['No weight logged last time. Enter what you lift and progression takes it from there.'] }
+ 
+   // Epley deloads apply only to externally loaded rep work. Keep the prescribed target from the
+   // session that stalled (falling back field-by-field to the current config), while the logged
+@@ -763,12 +786,12 @@ export function nextPrescription(S, cfg, routine) {
+   }
+ 
+   if (triple) {
+-    const top = range3.reps
+-    const bottom = range3.repsMin
+-    const { setsMin, setsMax } = sets3
++    const top = range3!.reps
++    const bottom = range3!.repsMin
++    const { setsMin, setsMax } = sets3!
+     const step = repStep(cfg)
+-    const rows = tripleRowsOf(last, setsMin, setsMax, range3)
+-    const out = (kind, weight, next, why) => ({ policy, kind, weight, reps: next[0], sets: next.length, rowReps: next, why })
++    const rows = tripleRowsOf(last, setsMin, setsMax, range3!)
++    const out = (kind: string, weight: number, next: number[], why: [string, ...unknown[]]): Prescription => ({ policy, kind, weight, reps: next[0], sets: next.length, rowReps: next, why })
+     if (stalls >= deloadAt) {
+       // Back to the start of a cycle at a lighter load. Epley picks it: the estimated max from
+       // the stalled session's top aim, less the deload factor, at the bottom of the range, on
+@@ -779,7 +802,7 @@ export function nextPrescription(S, cfg, routine) {
+         const target1RM = deloadTarget1RM(w, Math.max(...rows), deloadFactorOf(cfg), perSide)
+         const ideal = target1RM == null ? null : target1RM / (1 + (perSide ? bottom / 2 : bottom) / 30)
+         const grid = ideal == null ? [] : positiveGridAround(ideal, inc, w, true)
+-        if (grid.length) dw = grid.reduce((a, b) => (Math.abs(b - ideal) < Math.abs(a - ideal) ? b : a))
++        if (grid.length) dw = grid.reduce((a, b) => (Math.abs(b - Number(ideal)) < Math.abs(a - Number(ideal)) ? b : a))
+       }
+       if (dw == null) dw = easier(w)
+       return out('deload', dw, startRows(bottom), assisted
+@@ -792,15 +815,15 @@ export function nextPrescription(S, cfg, routine) {
+       ? ['Short of the target, but more reps than before. Same sets and reps again.']
+       : ['Missed reps last time. Same sets and reps again ({0} of {1} to go).', deloadAt - stalls, deloadAt])
+     // Hit: read on from what was lifted, capped at the top, so reps beyond the aim count.
+-    const got = rows.map((r, k) => Math.min(top, Math.max(r, last.reps[k] || 0)))
+-    const climb = v => Math.min(top, Math.max(bottom, v + step))
++    const got = rows.map((r, k) => Math.min(top, Math.max(r, last.reps?.[k] || 0)))
++    const climb = (v: number) => Math.min(top, Math.max(bottom, v + step))
+     const n = got.length
+     const baseLow = Math.min(...got.slice(0, Math.min(n, setsMin)))
+     if (n <= setsMin && baseLow < top) {
+       const aim = climb(baseLow)
+       return out('hold', w, Array(Math.max(n, setsMin)).fill(aim), ['Same weight, aim for {0} reps in every set.', aim])
+     }
+-    const active = got[n - 1]
++    const active = got[n - 1]!
+     if (n > setsMin && active < top) {
+       const aim = climb(active)
+       return out('hold', w, [...got.slice(0, n - 1).map(() => top), aim], ['Same weight, aim for {0} reps on the last set.', aim])
+@@ -812,8 +835,8 @@ export function nextPrescription(S, cfg, routine) {
+   }
+ 
+   if (steady) {
+-    const top = rangeS.reps
+-    const bottom = rangeS.repsMin
++    const top = rangeS!.reps
++    const bottom = rangeS!.repsMin
+     const step = repStep(cfg)
+     // The target the last session was held to, inside today's range: a session from before the
+     // switch to this rule held to the top of the range starts where it stands.
+@@ -849,7 +872,7 @@ export function nextPrescription(S, cfg, routine) {
+ 
+   if (policy === 'density') {
+     const { start, floor } = densityRestOf(S, cfg)
+-    const had = last.target && last.target.restSec > 0 ? last.target.restSec : start
++    const had = last.target && last.target.restSec && last.target.restSec > 0 ? last.target.restSec : start
+     const rest = Math.min(start, Math.max(floor, had))
+     if (last.ok && rest - DENSITY_STEP >= floor) {
+       const next = rest - DENSITY_STEP
+@@ -886,7 +909,7 @@ export function nextPrescription(S, cfg, routine) {
+     // from before the exercise moved to double progression. Hitting it is compliance with that
+     // session, not "reached the top". Double progression must not add weight until every set
+     // actually reaches the top of the range (issue #278).
+-    if (last.ok && last.low >= top) {
++    if (last.ok && Number(last.low) >= top) {
+       if (topped(w)) return toppedOut(w, { reps: top })
+       const up = harder(w, inc)
+       // Over owned bells the step is whatever the next one is: 9 → 11 is 2 kg, 18 → 19 is 1.
+@@ -909,7 +932,7 @@ export function nextPrescription(S, cfg, routine) {
+           : ['Stuck for {0} sessions. Deload to {1} {2}.', stalls, dw, unit]
+       }
+     }
+-    const aim = Math.min(top, Math.max(bottom, last.low + repStep(cfg)))
++    const aim = Math.min(top, Math.max(bottom, Number(last.low) + repStep(cfg)))
+     return { policy, kind: 'hold', weight: w, reps: aim, why: ['Same weight, aim for {0} reps this time.', aim] }
+   }
+ 
+@@ -917,7 +940,7 @@ export function nextPrescription(S, cfg, routine) {
+   if (last.ok) {
+     // Greyskull's final set is taken to failure: double the target reps there and you have
+     // earned a double jump.
+-    const dbl = policy === 'greyskull' && last.goal > 0 && last.amrap >= last.goal * 2
++    const dbl = policy === 'greyskull' && last.goal > 0 && Number(last.amrap) >= last.goal * 2
+     if (topped(w)) return toppedOut(w)
+     const up = harder(w, dbl ? inc * 2 : inc)
+     // Over owned bells the jump is the distance to the bell it lands on.
+@@ -957,7 +980,7 @@ export function nextPrescription(S, cfg, routine) {
+ // (a belt, a vest) keeps its weight; nothing here ever adds any.
+ export const LADDER_TOP = 12
+ export const LADDER_BOTTOM = 5
+-function ladderPrescription(S, cfg, last, policy) {
++function ladderPrescription(S: State, cfg: Plan, last: Session | undefined, policy: string): Prescription {
+   // Per-side work steps by two, so the total stays even and each side gets whole reps.
+   const k = repStep(cfg)
+   const range = normalizeRepRange(cfg.reps || LADDER_TOP, cfg.repsMin ?? Math.min(LADDER_BOTTOM, Math.max(1, (cfg.reps || LADDER_TOP) - 1)), k)
+@@ -975,15 +998,15 @@ function ladderPrescription(S, cfg, last, policy) {
+   return { policy, kind: 'up', ...weight, reps: goal + k, why: ['Every set hit {0}. One more rep each.', goal] }
+ }
+ 
+-function undulatingPrescription(S, cfg, { policy, inc, unit, owned, assisted }) {
++function undulatingPrescription(S: State, cfg: Plan, { policy, inc, unit, owned, assisted }: { policy: string; inc: number; unit: string; owned: number[] | null; assisted: boolean }): Prescription | null {
+   if (assisted) return null
+   const all = sessionsFor(S, cfg.id, cfg, null).filter(s => s.mode === 'reps')
+   const day = dupDayIndex(all)
+   const reps = dupReps(cfg, DUP_DAYS[day])
+   const perSide = isPerSide(cfg)
+   const max = recentEstimatedMax(all, perSide)
+-  if (!(max > 0)) {
+-    const lastW = all.length ? all[all.length - 1].weight : 0
++  if (max == null || !(max > 0)) {
++    const lastW = all.length ? all[all.length - 1]!.weight : 0
+     if (all.length && !(lastW > 0)) return null
+     return { policy, kind: 'first', dup: day, reps, why: ['Nothing logged yet, so this session sets the baseline.'] }
+   }
+@@ -991,7 +1014,7 @@ function undulatingPrescription(S, cfg, { policy, inc, unit, owned, assisted })
+   let weight
+   if (owned) {
+     const near = ownedAround(ideal, owned, Math.max(...owned))
+-    weight = near.length ? near.reduce((a, b) => (Math.abs(b - ideal) < Math.abs(a - ideal) ? b : a)) : owned[0]
++    weight = near.length ? near.reduce((a, b) => (Math.abs(b - Number(ideal)) < Math.abs(a - Number(ideal)) ? b : a)) : owned[0]
+   } else weight = Math.max(inc, snapWeight(ideal, inc))
+   // Compared with the last session of the same kind of day: that is what "up" means here.
+   const prev = [...all].reverse().find(s => s.target && s.target.dup === day && s.weight > 0)
+@@ -1008,7 +1031,7 @@ function undulatingPrescription(S, cfg, { policy, inc, unit, owned, assisted })
+  * (history.js barFloor), which the re-ramped warm-ups never go under. `assisted` (exercises.js
+  * isAssisted): an assistance machine, whose warm-ups ramp down from more help instead.
+  */
+-export function applyPrescription(sets, p, step = 2.5, floor = 0, assisted = false) {
++export function applyPrescription(sets: Row[], p: Prescription | null, step = 2.5, floor = 0, assisted = false) {
+   // A first session has nothing to prescribe from, except triple progression's start of a cycle.
+   if (!p || p.kind === 'off' || (p.kind === 'first' && !p.rowReps)) return sets
+   const out = sets.map(s => {
+@@ -1022,9 +1045,10 @@ export function applyPrescription(sets, p, step = 2.5, floor = 0, assisted = fal
+       if (p.sec != null && s.sec != null) return { ...s, sec: p.sec }
+       return s
+     }
+-    if (isSideSet(s)) {
+-      const sides = Object.fromEntries(['L', 'R'].map(side => {
+-        const row = s.sides[side]
++    const pair = s.sides
++    if (isSideSet(s) && pair) {
++      const sides = Object.fromEntries((['L', 'R'] as const).map(side => {
++        const row = pair[side]
+         return [side, row.done ? row : { ...row,
+           ...(p.weight != null ? { w: p.weight } : {}),
+           ...(p.reps != null ? { r: p.reps / 2 } : {}),
+@@ -1042,11 +1066,11 @@ export function applyPrescription(sets, p, step = 2.5, floor = 0, assisted = fal
+   // a set where a barbell would have added a plate. Only ever upwards, and only by copying a
+   // row that is already there: a session in progress must not lose a set it has logged.
+   const workRows = out.filter(s => !isWarmupRow(s))
+-  if (p.sets > workRows.length) {
++  if (p.sets != null && p.sets > workRows.length) {
+     // An all-warm-up entry has no work row to seed growth from - growing warm-up copies
+     // would both invent work and never terminate the loop. Leave the entry untouched.
+     if (!workRows.length) return rerampWarmups(out, step, floor, assisted)
+-    const seed = workRows[workRows.length - 1]
++    const seed = workRows[workRows.length - 1]!
+     // A freshly appended row hasn't been performed, so it never inherits a seed's already-
+     // logged drops/clusters — that would invent extra work the row never actually did. Its
+     // `type` is kept: that's the exercise's plan (every set is a drop-set/rest-pause), not
+@@ -1063,13 +1087,15 @@ export function applyPrescription(sets, p, step = 2.5, floor = 0, assisted = fal
+   if (Array.isArray(p.rowReps)) {
+     let k = -1
+     for (let i = 0; i < out.length; i++) {
+-      if (isWarmupRow(out[i])) continue
++      const row = out[i]!
++      if (isWarmupRow(row)) continue
+       k++
+       const r = p.rowReps[k]
+-      if (out[i].done || !(r > 0)) continue
+-      out[i] = isSideSet(out[i])
+-        ? syncSideAggregate({ ...out[i], sides: Object.fromEntries(['L', 'R'].map(side => [side, out[i].sides[side].done ? out[i].sides[side] : { ...out[i].sides[side], r: r / 2 }])) })
+-        : { ...out[i], r }
++      if (row.done || r == null || !(r > 0)) continue
++      const pair = row.sides
++      out[i] = isSideSet(row) && pair
++        ? syncSideAggregate({ ...row, sides: Object.fromEntries((['L', 'R'] as const).map(side => [side, pair[side].done ? pair[side] : { ...pair[side], r: r / 2 }])) })
++        : { ...row, r }
+     }
+   }
+   // Last, because the work rows now carry their final weight: the warm-up block ramps toward
+diff --git a/frontend/src/lib/pyramid.test.js b/frontend/src/lib/pyramid.test.js
+index 12997e7..5ce5212 100644
+--- a/frontend/src/lib/pyramid.test.js
++++ b/frontend/src/lib/pyramid.test.js
+@@ -5,7 +5,7 @@ import {
+   normalizePyramidWeight, pyramidWeightAt, maxRecordAt, maxRepsSeries,
+ } from './pyramid.js'
+ import { buildSets, setsRepsOf } from './history.js'
+-import { policyFor } from './progression.js'
++import { policyFor } from './progression.ts'
+ import { buildPlanBundle, parsePlan } from './plan-share.js'
+ import { convertWeight } from './units.js'
+ 
+diff --git a/frontend/src/lib/rest-pause-1252.test.js b/frontend/src/lib/rest-pause-1252.test.js
+index fac05b3..07dea9c 100644
+--- a/frontend/src/lib/rest-pause-1252.test.js
++++ b/frontend/src/lib/rest-pause-1252.test.js
+@@ -2,7 +2,7 @@
+ // rest-pause progresses like any lift. Rebuilt from @jclainezr's #1253.
+ import { describe, expect, it } from 'vitest'
+ import { applyIntensifierPlan, setLabel, workoutVolume, restPauseGoal } from './history.js'
+-import { readSession, nextPrescription } from './progression.js'
++import { readSession, nextPrescription } from './progression.ts'
+ import { isWarmupRow, makeSideSet } from './workout-model.js'
+ import { EXDB, isAssisted } from './exercises.js'
+ 
+diff --git a/frontend/src/lib/routine-write.js b/frontend/src/lib/routine-write.js
+index 4013c46..397ab3e 100644
+--- a/frontend/src/lib/routine-write.js
++++ b/frontend/src/lib/routine-write.js
+@@ -15,7 +15,7 @@ import { deleteRoutine } from './routines.js'
+ import { exerciseOf, isCardio } from './exercises.js'
+ import { fromSpeed, speedUnitOf } from './speed.js'
+ import { clampIncline, inclineFits } from './incline.js'
+-import { POLICIES_FOR, policyFor, profileRule } from './progression.js'
++import { POLICIES_FOR, policyFor, profileRule } from './progression.ts'
+ import { normalizeRepRange } from './rep-range.js'
+ import { bandsOf, usesBands, MAX_SET_BANDS } from './bands.js'
+ 
+diff --git a/frontend/src/lib/routines.js b/frontend/src/lib/routines.js
+index 54b3b76..fcd5f6c 100644
+--- a/frontend/src/lib/routines.js
++++ b/frontend/src/lib/routines.js
+@@ -1,7 +1,7 @@
+ import { uid } from './format.js'
+ import { defaultConfig, isBw, modeOf, MAX_PLANNED_WARMUPS, NOTE_MAX } from './history.js'
+ import { isAssisted, isBodyweightEq, isCardio } from './exercises.js'
+-import { sessionsFor } from './progression.js'
++import { sessionsFor } from './progression.ts'
+ import { isWarmupRow } from './workout-model.js'
+ import { ownExerciseRest } from './supersetFlow.js'
+ import { warmupModeOf, ownRowsOf, ownRowsFromSession, sameOwnRows } from './warmup-ramp.js'
+diff --git a/frontend/src/lib/session-merge.js b/frontend/src/lib/session-merge.js
+index fef1445..b89eee2 100644
+--- a/frontend/src/lib/session-merge.js
++++ b/frontend/src/lib/session-merge.js
+@@ -7,7 +7,7 @@
+ // (a one-element list) and freestyle (an empty list → no entries, no rid).
+ //
+ // Imported only by sheets.jsx and views/Workout.jsx; imports session-start.js (which pulls in
+-// history.js + progression.js). Nothing in that chain imports this file, so there is no cycle.
++// history.js + progression.ts). Nothing in that chain imports this file, so there is no cycle.
+ import { buildSessionEntries } from './session-start.js'
+ 
+ /**
+diff --git a/frontend/src/lib/session-repeat.js b/frontend/src/lib/session-repeat.js
+index 82759b4..437d586 100644
+--- a/frontend/src/lib/session-repeat.js
++++ b/frontend/src/lib/session-repeat.js
+@@ -13,7 +13,7 @@ import { buildSets, applyIntensifierPlan, modeOf, setsFromRows } from './history
+ import { isWarmupRow } from './workout-model.js'
+ import { dropGrid } from './plates.js'
+ import { ownedWeightsFor, rowsOnOwned } from './dumbbells.js'
+-import { weightIncrement, defaultIncrement } from './progression.js'
++import { weightIncrement, defaultIncrement } from './progression.ts'
+ 
+ const sourceEntries = w => (Array.isArray(w?.entries) ? w.entries : []).filter(entry => entry?.sets?.length)
+ 
+diff --git a/frontend/src/lib/session-routines.js b/frontend/src/lib/session-routines.js
+index c4c4c4b..a0a1b6d 100644
+--- a/frontend/src/lib/session-routines.js
++++ b/frontend/src/lib/session-routines.js
+@@ -161,7 +161,7 @@ function copiedEntry(entry, source) {
+   return cfg
+ }
+ 
+-// `rowReps` is one session's per-set aim under triple progression (progression.js), not a plan.
++// `rowReps` is one session's per-set aim under triple progression (progression.ts), not a plan.
+ const SESSION_ONLY = ['planned', 'plan', 'carried', 'rid', 'noProg', 'muscleSnapshot', 'rowReps']
+ 
+ // `routines` are the ones the session was built from, when they still exist: the rule each copied
+diff --git a/frontend/src/lib/session-start.js b/frontend/src/lib/session-start.js
+index 5cc5c57..6235db6 100644
+--- a/frontend/src/lib/session-start.js
++++ b/frontend/src/lib/session-start.js
+@@ -1,11 +1,11 @@
+ // How a session's exercise entries are built from a routine. Shared by the live start and by
+ // "log a past workout", which is the same screen pointed at another day — both must walk up
+ // to identical entries, or the two paths drift apart the first time a prescription rule changes.
+-// Imports both history.js and progression.js (which itself imports history.js); nothing in
++// Imports both history.js and progression.ts (which itself imports history.js); nothing in
+ // either imports this file, so there is no cycle.
+ import { buildSets, applyIntensifierPlan, modeOf, barFloor, isBw, isPerSide, lastEntryFor, insertWarmupRow, bandClimbReps } from './history.js'
+ import { isWarmupRow, isSideSet, syncSideAggregate } from './workout-model.js'
+-import { nextPrescription, applyPrescription, defaultIncrement, weightIncrement, plannedOf, deloadTo, DELOAD_FACTOR, sessionsFor } from './progression.js'
++import { nextPrescription, applyPrescription, defaultIncrement, weightIncrement, plannedOf, deloadTo, DELOAD_FACTOR, sessionsFor } from './progression.ts'
+ import { dropGrid } from './plates.js'
+ import { backoffStepOf, applyBackoff } from './backoff.js'
+ import { dbLoadFor, historyAs, ownedFloor, ownedWeightsFor, rowsOnOwned, withMeaning } from './dumbbells.js'
+@@ -172,16 +172,16 @@ function planEntry(stored, cfg, routine, { noProg = false } = {}) {
+   if (plan.reps != null) target.reps = plan.reps
+   if (plan.sec != null) target.sec = plan.sec
+   if (plan.sets != null) target.sets = plan.sets
+-  // Triple progression's per-set aim (progression.js readSession grades by it). Only a session
++  // Triple progression's per-set aim (progression.ts readSession grades by it). Only a session
+   // whose prescription set it carries one: a config that picked one up from a copied target
+   // must not have a later session graded against an old day's aims.
+   if (Array.isArray(plan.rowReps)) target.rowReps = plan.rowReps
+   else delete target.rowReps
+   // The step the back-off sets were built with, kept on the session so reading it back
+-  // (progression.js readSession) holds each set to its own weight even after the plan changes.
++  // (progression.ts readSession) holds each set to its own weight even after the plan changes.
+   if (backoffStep) target.backoffStep = backoffStep
+   else delete target.backoffStep
+-  // Undulating's day (progression.js DUP_DAYS): the next session reads it to pick the day after.
++  // Undulating's day (progression.ts DUP_DAYS): the next session reads it to pick the day after.
+   if (Number.isInteger(plan.dup)) target.dup = plan.dup
+   else delete target.dup
+   // Shorter rests (density): the rest this session runs on, which the next one steps down from.
+diff --git a/frontend/src/lib/session-start.plan.test.js b/frontend/src/lib/session-start.plan.test.js
+index 66c1e4e..37edda6 100644
+--- a/frontend/src/lib/session-start.plan.test.js
++++ b/frontend/src/lib/session-start.plan.test.js
+@@ -6,7 +6,7 @@ import { describe, it, expect } from 'vitest'
+ import { buildCombinedEntries } from './session-merge.js'
+ import { buildSessionEntries } from './session-start.js'
+ import { buildCompletedWorkout } from './finish-workout.js'
+-import { POLICIES } from './progression.js'
++import { POLICIES } from './progression.ts'
+ import { isWarmupRow } from './workout-model.js'
+ 
+ const BENCH = '0025'   // barbell bench press — loaded, 2.5 kg step
+diff --git a/frontend/src/lib/session-start.test.js b/frontend/src/lib/session-start.test.js
+index feda533..e703153 100644
+--- a/frontend/src/lib/session-start.test.js
++++ b/frontend/src/lib/session-start.test.js
+@@ -1,6 +1,6 @@
+ import { describe, it, expect } from 'vitest'
+ import { buildSessionEntries, plannedConfigOf, builtOutOfProgression } from './session-start.js'
+-import { readSession } from './progression.js'
++import { readSession } from './progression.ts'
+ import { isWarmupRow } from './workout-model.js'
+ 
+ // The session builder used by the live start and by "log a past workout".
+diff --git a/frontend/src/lib/structuralBalance.js b/frontend/src/lib/structuralBalance.js
+index 924daf2..d2c4cae 100644
+--- a/frontend/src/lib/structuralBalance.js
++++ b/frontend/src/lib/structuralBalance.js
+@@ -80,7 +80,7 @@ function waitsOnBodyweight(S, role, exerciseIds, current, bodyweightKg) {
+ 
+ // The lifts one logged row stands for, each as the { w, r } it is read from. A unilateral row's
+ // `r` is the both-sides total and its `w` the heavier side (workout-model.js), so it is read as
+-// its two sides instead, the better one counting — as bestRepsOf() does below and progression.js
++// its two sides instead, the better one counting — as bestRepsOf() does below and progression.ts
+ // halves the total for: 20 kg for 6 a leg is 20 kg for 6, not for 12, which would overstate it,
+ // and a 15-a-leg step-up would read as 30 reps and fall outside every estimate.
+ const liftsOf = set => (isSideSet(set) ? [set.sides.L, set.sides.R] : [set])
+diff --git a/frontend/src/lib/unilateral-integration.test.js b/frontend/src/lib/unilateral-integration.test.js
+index 1436534..367efb3 100644
+--- a/frontend/src/lib/unilateral-integration.test.js
++++ b/frontend/src/lib/unilateral-integration.test.js
+@@ -1,6 +1,6 @@
+ import { describe, it, expect } from 'vitest'
+ import { makeSideSet, setSideField, toggleSide, addSideDrop, setSideDropAt, isSideSet } from './workout-model.js'
+-import { applyPrescription } from './progression.js'
++import { applyPrescription } from './progression.ts'
+ import { buildSessionEntries } from './session-start.js'
+ import { workoutVolume, applyIntensifierPlan, setLabel, setsDone } from './history.js'
+ import { convertStateUnit } from './units.js'
+diff --git a/frontend/src/lib/warmup-assisted.test.js b/frontend/src/lib/warmup-assisted.test.js
+index 82021f4..2c7f2c5 100644
+--- a/frontend/src/lib/warmup-assisted.test.js
++++ b/frontend/src/lib/warmup-assisted.test.js
+@@ -1,6 +1,6 @@
+ import { describe, expect, it } from 'vitest'
+ import { buildSets, insertWarmupRow } from './history.js'
+-import { applyPrescription } from './progression.js'
++import { applyPrescription } from './progression.ts'
+ import { isAssisted } from './exercises.js'
+ 
+ // On an assistance machine the weight is the help the stack gives: less is harder. A warm-up
+diff --git a/frontend/src/lib/warmup-invariants.test.js b/frontend/src/lib/warmup-invariants.test.js
+index 5840309..26bbd00 100644
+--- a/frontend/src/lib/warmup-invariants.test.js
++++ b/frontend/src/lib/warmup-invariants.test.js
+@@ -1,6 +1,6 @@
+ import { describe, expect, it } from 'vitest'
+ import { workoutVolume, insertWarmupRow, buildSets, applyIntensifierPlan } from './history.js'
+-import { applyPrescription } from './progression.js'
++import { applyPrescription } from './progression.ts'
+ import { isSideSet, isWarmupRow } from './workout-model.js'
+ 
+ // The config sheet tells users warm-ups are "left out of volume, records and progression",
+diff --git a/frontend/src/lib/watch-sync.js b/frontend/src/lib/watch-sync.js
+index af6707a..d7d3bf3 100644
+--- a/frontend/src/lib/watch-sync.js
++++ b/frontend/src/lib/watch-sync.js
+@@ -44,7 +44,7 @@ import { loadOf, MUSCLES, MUSCLE_NAME } from './muscles.js'
+ import { modeOf, setLabel, lastEntryFor, effectiveRoutineIds, isBw, isPerSide, EFFORT, effortOf } from './history.js'
+ import { isWarmupRow, isSideSet, syncSideAggregate } from './workout-model.js'
+ import { bestSetFor } from './exercise-history.js'
+-import { weightIncrement } from './progression.js'
++import { weightIncrement } from './progression.ts'
+ import { sessionHistory } from './backfill.js'
+ import { buildCombinedEntries, deriveSessionName } from './session-merge.js'
+ import { todayISO, exerciseNameText } from './format.js'
+diff --git a/frontend/src/lib/weight-step.test.js b/frontend/src/lib/weight-step.test.js
+index 0c59254..0fd78aa 100644
+--- a/frontend/src/lib/weight-step.test.js
++++ b/frontend/src/lib/weight-step.test.js
+@@ -2,7 +2,7 @@
+ // 0.25 for every exercise in my routines or can I apply it to every exercise at once?"
+ import { afterEach, describe, expect, it } from 'vitest'
+ import { STEPS, profileStep, nextStep, applyProfileSteps, stepOverrides, applyStepToAll, fmtStepLabel } from './weight-step.js'
+-import { defaultIncrement, weightIncrement, addStep, snapWeight, stepWeight, roundToStep, stepPlaces, deloadTo } from './progression.js'
++import { defaultIncrement, weightIncrement, addStep, snapWeight, stepWeight, roundToStep, stepPlaces, deloadTo } from './progression.ts'
+ import { rerampWarmups } from './history.js'
+ import { convertStateUnit, convertStep } from './units.js'
+ 
+diff --git a/frontend/src/sheets.jsx b/frontend/src/sheets.jsx
+index 24b1417..fb8459f 100644
+--- a/frontend/src/sheets.jsx
++++ b/frontend/src/sheets.jsx
+@@ -87,7 +87,7 @@ import { exerciseHistory } from './lib/exercise-history.js'
+ import { relativeSeries } from './lib/relative-strength.js'
+ import { isBellEx, dbLoadOf, dbLoadFor, withDbLoad, entryDbLoad, currentDbLoad, isOneArm, dumbbellsOf, ownsDumbbells, withDumbbells, ownsNoDumbbells, withNoDumbbells, presetWeights, cleanWeights, canHaveStack, stackOf, withStack, stackFromStep, stackCountTo, parseWeightList } from './lib/dumbbells.js'
+ import { nextStep } from './lib/weight-step.js'
+-import { policyFor, profileRule, defaultIncrement, POLICIES_FOR, POLICY_NAME, POLICY_DESC, MAX_BW_SETS, MAX_TRIPLE_SETS, DENSITY_FLOOR, dupReps } from './lib/progression.js'
++import { policyFor, profileRule, defaultIncrement, POLICIES_FOR, POLICY_NAME, POLICY_DESC, MAX_BW_SETS, MAX_TRIPLE_SETS, DENSITY_FLOOR, dupReps } from './lib/progression.ts'
+ import { normalizeRepRange } from './lib/rep-range.js'
+ import { isBackoff, backoffWeights } from './lib/backoff.js'
+ import { isPyramid, normalizePyramid, normalizePyramidRest, normalizePyramidWeight, pyramidFromFlat, flatFromPyramid, pyramidLabel, PYRAMID_MAX, MAX_PYRAMID_SETS, PYRAMID_PRESETS } from './lib/pyramid.js'
+@@ -2431,7 +2431,7 @@ const progressionStepOf = (c, mode, ex, unit) =>
+   c.inc >= 0 ? c.inc : (mode === 'time' ? 5 : defaultIncrement(ex.id, unit))
+ // Back-off sets step down by the same Step, so a plan using them needs one even with no rule.
+ // Bodyweight reps with nothing added (#583) have no load to step: they climb in reps, then sets
+-// (lib/progression.js climbsReps), so no step is asked for there.
++// (lib/progression.ts climbsReps), so no step is asked for there.
+ const progressionStepIsValid = (step, policy, backoff = false, weightless = false) =>
+   weightless || (policy === 'off' && !backoff) || (Number.isFinite(step) && step > 0)
+ const weightlessOf = (c, mode, bw) => mode === 'reps' && bw && !(Number(c.weight) > 0)
+diff --git a/frontend/src/store/useStore.js b/frontend/src/store/useStore.js
+index e439a50..b3c718d 100644
+--- a/frontend/src/store/useStore.js
++++ b/frontend/src/store/useStore.js
+@@ -270,7 +270,7 @@ export const DEF = {
+   // #770): 'routine' is the routine's own last session of the exercise, as it has been since #216;
+   // 'any' is its newest session in any workout. Absent reads as 'routine'.
+   lastFrom: 'routine',
+-  // The rule of a reps exercise whose routine sets none (Settings → Fine-tuning, lib/progression.js
++  // The rule of a reps exercise whose routine sets none (Settings → Fine-tuning, lib/progression.ts
+   // profileRule). Absent reads as 'linear' too, the way the app always behaved.
+   progDefault: 'linear',
+   // Per-language choice for translated exercise names: whether the original English name is
+diff --git a/frontend/src/types/model.ts b/frontend/src/types/model.ts
+index 35f591c..2b04023 100644
+--- a/frontend/src/types/model.ts
++++ b/frontend/src/types/model.ts
+@@ -121,3 +121,49 @@ export interface State {
+   recapSeen?: string | null
+   [key: string]: unknown
+ }
++
++/** Fields saved by progression on routines and workout entries. */
++export interface ProgressionPlan extends Partial<RoutineSlot> {
++  weight?: number | null
++  prog?: string
++  inc?: number
++  mode?: SetMode
++  side?: boolean
++  bodyweight?: boolean
++  deloadFactor?: unknown
++  restSec?: number
++  restMin?: number
++  rowReps?: number[]
++  dup?: number
++  backoffStep?: number
++  intensifier?: { type?: string }
++  repsMax?: number
++}
++
++export interface ProgressionRow extends SetRow {
++  act?: boolean
++  sides?: { L: ProgressionRow; R: ProgressionRow }
++}
++
++export interface ProgressionEntry extends Entry {
++  target?: ProgressionPlan
++  planned?: ProgressionPlan
++  sets: ProgressionRow[]
++}
++
++export interface ProgressionState extends State {
++  progDefault?: string
++  restSec?: number
++}
++
++export interface Prescription {
++  policy?: string
++  kind?: string
++  weight?: number | null
++  reps?: number
++  sets?: number
++  sec?: number
++  rest?: number
++  rowReps?: number[]
++  [key: string]: unknown
++}
+diff --git a/frontend/src/views/FocusView.jsx b/frontend/src/views/FocusView.jsx
+index 96f63da..e1d6a83 100644
+--- a/frontend/src/views/FocusView.jsx
++++ b/frontend/src/views/FocusView.jsx
+@@ -16,7 +16,7 @@ import {
+   isFailureSet, isSideSet, isWarmupRow, nextBurstReps, toggleFailure, nextDropWeight, setClusterAt,
+   setDropAt, setSideClusterAt, setSideDropAt, setSideField,
+ } from '../lib/workout-model.js'
+-import { weightIncrement, stepWeight } from '../lib/progression.js'
++import { weightIncrement, stepWeight } from '../lib/progression.ts'
+ import { speedUnitOf, toSpeed, fromSpeed } from '../lib/speed.js'
+ import { effortPickerSheet, exerciseDetailSheet, exerciseHistorySheet, exerciseNoteSheet, menuSheet, barWeightSheet } from '../sheets.jsx'
+ import { baseWeightFor, inventoryFor, loadKindFor, rowLoad } from '../lib/plates.js'
+diff --git a/frontend/src/views/Programmes.jsx b/frontend/src/views/Programmes.jsx
+index 478ad05..fcb4c9d 100644
+--- a/frontend/src/views/Programmes.jsx
++++ b/frontend/src/views/Programmes.jsx
+@@ -12,7 +12,7 @@ import EmptyState from '../components/EmptyState.jsx'
+ import { Button, NumberField, Row, Section, Stepper, Switch } from '../components/ui.jsx'
+ import { effortOf, modeOf, isBw } from '../lib/history.js'
+ import { exOr } from '../lib/exercises.js'
+-import { weightIncrement } from '../lib/progression.js'
++import { weightIncrement } from '../lib/progression.ts'
+ import { REST } from '../lib/rotation.js'
+ import { starterProgrammeOptions, buildStarterProgramme } from '../lib/starter.js'
+ import { exView, viewTarget, exUnitOf } from '../lib/ex-unit.js'
+diff --git a/frontend/src/views/RoutineEdit.jsx b/frontend/src/views/RoutineEdit.jsx
+index 227ce83..241f076 100644
+--- a/frontend/src/views/RoutineEdit.jsx
++++ b/frontend/src/views/RoutineEdit.jsx
+@@ -25,7 +25,7 @@ import { workoutControls } from '../lib/workout-controls.js'
+ import { copyRoutine, deleteRoutine, replaceSlotExercise } from '../lib/routines.js'
+ import { markEntryUndone } from '../lib/sync-merge.js'
+ import { speedUnitOf } from '../lib/speed.js'
+-import { POLICIES_FOR, POLICY_NAME, POLICY_DESC, profileRule } from '../lib/progression.js'
++import { POLICIES_FOR, POLICY_NAME, POLICY_DESC, profileRule } from '../lib/progression.ts'
+ import BodyMap from '../components/BodyMap.jsx'
+ import { loadOfRoutine, rankOf, MUSCLE_NAME } from '../lib/muscles.js'
+ import { viewTarget, exUnitOf } from '../lib/ex-unit.js'
+diff --git a/frontend/src/views/RoutineEdit.progression.test.jsx b/frontend/src/views/RoutineEdit.progression.test.jsx
+index ba1c3d3..a01786d 100644
+--- a/frontend/src/views/RoutineEdit.progression.test.jsx
++++ b/frontend/src/views/RoutineEdit.progression.test.jsx
+@@ -7,7 +7,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom'
+ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+ import RoutineEdit from './RoutineEdit.jsx'
+ import { DEF, useStore } from '../store/useStore.js'
+-import { POLICY_DESC } from '../lib/progression.js'
++import { POLICY_DESC } from '../lib/progression.ts'
+ 
+ vi.mock('../lib/api.js', () => ({ api: vi.fn(() => Promise.resolve({})) }))
+ vi.mock('../sheets.jsx', () => ({ glyphPicker: vi.fn(), exercisePicker: vi.fn(), exConfigSheet: vi.fn(), confirmSheet: vi.fn() }))
+diff --git a/frontend/src/views/Settings.jsx b/frontend/src/views/Settings.jsx
+index 38026a0..fe1b6cf 100644
+--- a/frontend/src/views/Settings.jsx
++++ b/frontend/src/views/Settings.jsx
+@@ -93,7 +93,7 @@ import { Section, Row, SelectRow, Switch, Segmented, Button, TextField, SearchFi
+ import LiveWidgetSettings, { LiveWidgetCustomise } from '../components/LiveWidgetSettings.jsx'
+ import { liveOff } from '../lib/live-activity.js'
+ import ForgottenRows from '../components/ForgottenRows.jsx'
+-import { POLICIES_FOR, POLICY_NAME, POLICY_DESC, profileRule } from '../lib/progression.js'
++import { POLICIES_FOR, POLICY_NAME, POLICY_DESC, profileRule } from '../lib/progression.ts'
+ import { STEPS, profileStep, stepOverrides, applyStepToAll, fmtStepLabel } from '../lib/weight-step.js'
+ import { PAGES, ROOT_GROUPS, WATCH_PAGES, pageVisible, onRoot, searchSettings, pageTrail } from './settings-pages.js'
+ import { platformNow } from '../lib/platform-now.js'
+@@ -790,7 +790,7 @@ export default function Settings({ page = null, find = null, via = null, entryKe
+       const setWc = (k, v) => update(s => { s.wc = { ...workoutControls(s), [k]: v } })
+       return <>
+         <Section title={t('Sessions and timed sets')}>
+-          {/* The rule of every reps exercise whose routine sets none (lib/progression.js
++          {/* The rule of every reps exercise whose routine sets none (lib/progression.ts
+               profileRule). Absent reads as linear, the way the app always behaved. A routine's or
+               an exercise's own rule still wins. */}
+           <SelectRow icon="chartLine" iconTint="var(--blue)" title={t('Default progression')}
+diff --git a/frontend/src/views/Workout.jsx b/frontend/src/views/Workout.jsx
+index 872546d..719ac40 100644
+--- a/frontend/src/views/Workout.jsx
++++ b/frontend/src/views/Workout.jsx
+@@ -52,7 +52,7 @@ import LinkSign, { showLinkSign } from '../components/LinkSign.jsx'
+ import LiveCard from '../components/LiveCard.jsx'
+ import Icon from '../components/Icon.jsx'
+ import { Button, Check, NumberField } from '../components/ui.jsx'
+-import { defaultIncrement, weightIncrement, stepWeight } from '../lib/progression.js'
++import { defaultIncrement, weightIncrement, stepWeight } from '../lib/progression.ts'
+ import { progressionGuidance } from '../lib/progression-copy.js'
+ import { rpeAs } from '../lib/programmes.js'
+ import { buildPlannedEntry, buildSessionEntry, plannedConfigOf, builtOutOfProgression } from '../lib/session-start.js'
+diff --git a/frontend/src/views/Workout.noprog.test.jsx b/frontend/src/views/Workout.noprog.test.jsx
+index 1d42375..1fed7f7 100644
+--- a/frontend/src/views/Workout.noprog.test.jsx
++++ b/frontend/src/views/Workout.noprog.test.jsx
+@@ -10,7 +10,7 @@ import Workout from './Workout.jsx'
+ import { DEF, useStore } from '../store/useStore.js'
+ import { useUI } from '../store/useUI.js'
+ import { buildCompletedWorkout } from '../lib/finish-workout.js'
+-import { nextPrescription } from '../lib/progression.js'
++import { nextPrescription } from '../lib/progression.ts'
+ import { lastEntryFor } from '../lib/history.js'
+ import { buildSessionEntries } from '../lib/session-start.js'
+ import { swapActiveWorkoutExercise } from '../sheets.jsx'
+diff --git a/frontend/src/views/Workout.test.jsx b/frontend/src/views/Workout.test.jsx
+index 3d478a0..5c8c558 100644
+--- a/frontend/src/views/Workout.test.jsx
++++ b/frontend/src/views/Workout.test.jsx
+@@ -4,7 +4,7 @@ import { parseHTML } from 'linkedom'
+ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+ import Workout from './Workout.jsx'
+ import { api, beacon } from '../lib/api.js'
+-import { nextPrescription } from '../lib/progression.js'
++import { nextPrescription } from '../lib/progression.ts'
+ import { buildCombinedEntries } from '../lib/session-merge.js'
+ import { buildCompletedWorkout } from '../lib/finish-workout.js'
+ import { isWarmupRow } from '../lib/workout-model.js'
+diff --git a/mcp/scripts/check-node-loadable.mjs b/mcp/scripts/check-node-loadable.mjs
+index 4b39341..93e4314 100644
+--- a/mcp/scripts/check-node-loadable.mjs
++++ b/mcp/scripts/check-node-loadable.mjs
+@@ -22,7 +22,7 @@ const LIB = new URL('../../frontend/src/lib/', import.meta.url)
+ // which one, rather than which import chain.
+ const MODULES = [
+   'i18n-core.js', 'format.js', 'exercises.js', 'exercises-data.js',
+-  'history.js', 'muscles.js', 'onerm.js', 'progression.js', 'queue.js',
++  'history.js', 'muscles.js', 'onerm.js', 'progression.ts', 'queue.js',
+   'import-csv.js', 'log-workout.js', 'finish-workout.js', 'dumbbells.js', 'backfill.js', 'workout-date.js', 'sync-merge.js',
+   'routine-write.js', 'routines.js'
+ ]
+diff --git a/mcp/src/labels.js b/mcp/src/labels.js
+index a90bcfb..e7b6671 100644
+--- a/mcp/src/labels.js
++++ b/mcp/src/labels.js
+@@ -2,7 +2,7 @@
+ // to the LLM.
+ import { MUSCLE_NAME, MUSCLES } from '../../frontend/src/lib/muscles.js'
+ import { modeOf, fmtSec, setLabel } from '../../frontend/src/lib/history.js'
+-import { POLICY_NAME } from '../../frontend/src/lib/progression.js'
++import { POLICY_NAME } from '../../frontend/src/lib/progression.ts'
+ import { isPyramid, pyramidLabel } from '../../frontend/src/lib/pyramid.js'
+ import { fmtDate, fmtNum, fmtDur } from '../../frontend/src/lib/format.js'
+ import { t } from './i18n.js'
+diff --git a/mcp/src/routine-tools.js b/mcp/src/routine-tools.js
+index 76bede0..bd9a874 100644
+--- a/mcp/src/routine-tools.js
++++ b/mcp/src/routine-tools.js
+@@ -15,7 +15,7 @@ import { localUid, invalidate, withProfile, currentProfile } from './state.js'
+ import { apiConfig, apiFetch, profilePaths } from './api-client.js'
+ import { savesOf, WRITE_LIMIT } from './write-tools.js'
+ import { createRoutine, updateRoutine, removeRoutine, routineWeekdays, ROUTINE_LIMITS, WEEKDAYS, POLICY_INPUTS } from '../../frontend/src/lib/routine-write.js'
+-import { POLICIES_FOR } from '../../frontend/src/lib/progression.js'
++import { POLICIES_FOR } from '../../frontend/src/lib/progression.ts'
+ 
+ const MAX_ATTEMPTS = 3
+ const fail = (code, message) => Object.assign(new Error(message), { code })
+diff --git a/mcp/src/tools.js b/mcp/src/tools.js
+index 09ed3e9..0c872b0 100644
+--- a/mcp/src/tools.js
++++ b/mcp/src/tools.js
+@@ -19,7 +19,7 @@ import {
+   bestSetOf, best1RM, e1rmSeries, DEFAULT_FORMULA, REP_CAP
+ } from '../../frontend/src/lib/onerm.js'
+ import { loadOfWorkouts, rankOf, levelsOf } from '../../frontend/src/lib/muscles.js'
+-import { policyFor, profileRule } from '../../frontend/src/lib/progression.js'
++import { policyFor, profileRule } from '../../frontend/src/lib/progression.ts'
+ import { buildSessionEntries, startsFromLast } from '../../frontend/src/lib/session-start.js'
+ import { programmesOf, programmeStatus, programmeRoutineIds } from '../../frontend/src/lib/programmes.js'
+ import { readingsOf, dailyModeOf } from '../../frontend/src/lib/weigh-ins.js'
+@@ -62,7 +62,7 @@ export function withCustomsIndexed(S, build) {
+ export function entryView(e, S, speedUnit = speedUnitOf(S)) {
+   const ex = exerciseOf(e.id, S)
+   // Spread id into the cfg the way every call site in the app does (Workout.jsx, Stats.jsx,
+-  // progression.js) — the sheet saves a cardio target as {sets, min, speed} with no id and no
++  // progression.ts) — the sheet saves a cardio target as {sets, min, speed} with no id and no
+   // mode, so modeOf needs the id to fall through to isCardio(id).
+   const cfg = { ...(e.target || {}), id: e.id }
+   const mode = modeOf(cfg)
+diff --git a/mcp/test/tools.test.js b/mcp/test/tools.test.js
+index de3fe8d..c9b5d33 100644
+--- a/mcp/test/tools.test.js
++++ b/mcp/test/tools.test.js
+@@ -178,7 +178,7 @@ describe('get_routine', () => {
+     delete S.routines[0].prog
+     delete S.routines[0].ex[0].prog
+ 
+-    // policyFor defaults reps to linear (progression.js:73) and RoutineEdit.jsx:59 shows
++    // policyFor defaults reps to linear (progression.ts:73) and RoutineEdit.jsx:59 shows
+     // that same default, so reporting 'off' here would misdescribe every untouched routine.
+     const r = call('get_routine', { routine_id: S.routines[0].id })
+     expect(r.policy).toBe('linear')

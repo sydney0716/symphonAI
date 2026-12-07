@@ -1,6 +1,6 @@
 # Hidden evaluation tests
 
-Use Node 24, npm and Git. Build the starting snapshots with `node eval/tasks/repo/build.mjs` and regenerate the fixtures with `node eval/tasks/seed/generate.mjs` from the SymphonAI root. Install this package and Chromium once.
+Use Node 24, npm and Git. Install the SymphonAI workspace with `pnpm install --frozen-lockfile` to make its TypeScript parser available for Chain 2. Build the starting snapshots with `node eval/tasks/repo/build.mjs` and regenerate the fixtures with `node eval/tasks/seed/generate.mjs` from the SymphonAI root. Install this package and Chromium once.
 
 ```sh
 npm ci --prefix eval/tasks/harness
@@ -24,3 +24,9 @@ The harness uses a disposable copy of the arm's files and fresh copies of the se
 Fit3 preview checks require Python 3 and LLVM with `wasm-ld`. Put that toolchain on PATH or set `FIT3_WASM_CLANG` to its clang executable. Native Fit3 builds need Arm GNU on PATH or `ARM_GNU_BIN` pointing to its bin directory. A missing toolchain gives an error for the requirements that need it. Install Playwright's Chromium before running browser checks. Missing Chromium gives those checks errors while other checks can still run.
 
 The harness, rubrics and seed fixtures belong outside the arm's repository.
+
+## Reference validation
+
+Run `node eval/tasks/harness/run.mjs --validate --chain 1` from the repository root, then repeat for Chain 2. The validator applies the four stage patches in order to a disposable copy and runs the hidden checks before and after each patch. Earlier tests and the current stage's regression checks must pass before the patch. All applicable tests must pass afterward. Manual rubric evidence remains in the individual runs.
+
+By default, `eval/results/validate-chain-1/validation.json` records the expected and observed result for every test requirement, at every stage where it applies. Use `--out <dir>` to choose another location. Add `--dry-run` to check patch application and print the plan without installing packages, running suites, or writing results. Use `--snapshot <dir>` if the pinned snapshot was built outside the default location.

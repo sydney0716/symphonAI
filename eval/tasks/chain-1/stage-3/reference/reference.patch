@@ -1,0 +1,674 @@
+diff --git a/fit3/opengym/app.c b/fit3/opengym/app.c
+new file mode 100644
+index 0000000..0c8e184
+--- /dev/null
++++ b/fit3/opengym/app.c
+@@ -0,0 +1,214 @@
++#include "f3app.h"
++
++#define MAX_SETS 48
++#define MAX_EXERCISES 8
++#define FILE_SIZE 2048
++#define FG RGB(238, 242, 244)
++#define BG RGB(13, 19, 23)
++#define ACC RGB(180, 232, 132)
++#define CARD RGB(35, 45, 51)
++
++typedef struct { char id[49], name[25]; int rest; } Exercise;
++typedef struct { int exercise, n, weight, reps, warm; } Set;
++typedef struct {
++    F3App app;
++    char routine[25], date[11], unit[3];
++    Exercise ex[MAX_EXERCISES];
++    Set sets[MAX_SETS];
++    int total, exercises, index, screen;
++    u32 rest_until;
++} Gym;
++static const F3Api *watch;
++
++static int same(const char *a, const char *b) {
++    while (*a && *a == *b) { a++; b++; }
++    return *a == *b;
++}
++static void copy(char *out, const char *in, int capacity) {
++    int n = 0;
++    while (n < capacity - 1 && in[n]) { out[n] = in[n]; n++; }
++    out[n] = 0;
++}
++static int number(const char *text) {
++    if (!*text) return -1;
++    int n = 0;
++    for (; *text; text++) {
++        if (*text < '0' || *text > '9' || n > 100000) return -1;
++        n = n * 10 + *text - '0';
++    }
++    return n;
++}
++static int weight(const char *s) {
++    if (!*s) return -1;
++    int whole = 0, fraction = 0, decimals = 0;
++    while (*s && *s != '.') {
++        if (*s < '0' || *s > '9' || whole > 9999) return -2;
++        whole = 10 * whole + *s++ - '0';
++    }
++    if (*s == '.') s++;
++    while (*s) {
++        if (*s < '0' || *s > '9' || decimals == 3) return -2;
++        fraction = 10 * fraction + *s++ - '0';
++        decimals++;
++    }
++    while (decimals++ < 3) fraction *= 10;
++    return whole * 1000 + fraction;
++}
++static int fields(char *line, char **parts, int capacity) {
++    int count = 1;
++    parts[0] = line;
++    for (; *line; line++) {
++        if (*line == ';') {
++            if (count == capacity) return 0;
++            *line = 0;
++            parts[count++] = line + 1;
++        }
++    }
++    return count;
++}
++static int valid_date(const char *s) {
++    for (int i = 0; i < 10; i++) {
++        if (i == 4 || i == 7) {
++            if (s[i] != '-') return 0;
++        } else if (s[i] < '0' || s[i] > '9') return 0;
++    }
++    int month = (s[5] - '0') * 10 + s[6] - '0';
++    int day = (s[8] - '0') * 10 + s[9] - '0';
++    return s[10] == 0 && month >= 1 && month <= 12 && day >= 1 && day <= 31;
++}
++static int load(Gym *gym) {
++    char data[FILE_SIZE];
++    int fd = watch->fopen("/user/opengym/today.txt", "r");
++    if (fd <= 0) return 0;
++    int length = watch->fread(fd, data, sizeof data);
++    watch->fclose(fd);
++    if (length <= 0 || length >= FILE_SIZE) return 0;
++    data[length] = 0;
++    int row = 0, last_set = 0;
++    char *line = data;
++    while (*line) {
++        char *end = line;
++        while (*end && *end != '\n') end++;
++        char *next = *end ? end + 1 : end;
++        *end = 0;
++        if (end > line && end[-1] == '\r') end[-1] = 0;
++        char *f[6];
++        int n = fields(line, f, 6);
++        if (row == 0) {
++            if (n != 2 || !same(f[0], "OG1") || (!same(f[1], "kg") && !same(f[1], "lb"))) return 0;
++            copy(gym->unit, f[1], sizeof gym->unit);
++        } else if (row == 1) {
++            if (n != 3 || !same(f[0], "R") || !*f[1] || !valid_date(f[2])) return 0;
++            copy(gym->routine, f[1], sizeof gym->routine);
++            copy(gym->date, f[2], sizeof gym->date);
++        } else if (n >= 3 && n <= 4 && same(f[0], "E")) {
++            if ((gym->exercises && !last_set) || gym->exercises == MAX_EXERCISES || !*f[1] || !*f[2]) return 0;
++            Exercise *ex = &gym->ex[gym->exercises++];
++            copy(ex->id, f[1], sizeof ex->id);
++            copy(ex->name, f[2], sizeof ex->name);
++            ex->rest = n == 4 ? number(f[3]) : 0;
++            if (ex->rest < 0 || ex->rest > 3600) return 0;
++            last_set = 0;
++        } else if (n == 5 && same(f[0], "S")) {
++            int load_weight = weight(f[2]), reps = number(f[3]);
++            if (!gym->exercises || gym->total == MAX_SETS || last_set == 6 || number(f[1]) != ++last_set ||
++                load_weight < -1 || reps < 0 || (!same(f[4], "u") && !same(f[4], "w"))) return 0;
++            gym->sets[gym->total++] = (Set){gym->exercises - 1, last_set, load_weight, reps, same(f[4], "u")};
++        } else return 0;
++        line = next;
++        row++;
++    }
++    return gym->total > 0 && last_set > 0;
++}
++static char *word(char *out, const char *in) {
++    while (*in) *out++ = *in++;
++    *out = 0;
++    return out;
++}
++static char *digits(char *out, int n) {
++    if (n > 9) out = digits(out, n / 10);
++    *out++ = '0' + n % 10;
++    *out = 0;
++    return out;
++}
++static char *load_text(char *out, int w) {
++    out = digits(out, w / 1000);
++    if (w % 1000) {
++        out = word(out, ".");
++        out = digits(out, (w / 100) % 10);
++        if (w % 100) out = digits(out, (w / 10) % 10);
++        if (w % 10) out = digits(out, w % 10);
++    }
++    return out;
++}
++static void label(const char *text, int y, int scale) {
++    watch->ctext(watch->fb, 128, y, text, scale, FG);
++}
++static void button(const char *text) {
++    watch->rrect(watch->fb, 16, 309, 224, 65, 16, CARD);
++    watch->ctext(watch->fb, 128, 330, text, 2, ACC);
++}
++static int update(F3App *app, int pressed, int x, int y, int tap) {
++    Gym *gym = (Gym *)app;
++    (void)pressed;
++    const int action = tap && x >= 16 && x < 240 && y >= 309 && y < 374;
++    if (gym->screen == 1 && action) gym->screen = 2;
++    else if (gym->screen == 2 && action) {
++        int rest = gym->ex[gym->sets[gym->index].exercise].rest;
++        gym->index++;
++        if (gym->index == gym->total) gym->screen = 4;
++        else if (rest > 0) {
++            gym->screen = 3;
++            gym->rest_until = watch->ticks() + (u32)rest * 1000;
++        }
++    } else if (gym->screen == 3 && (tap || (int)(gym->rest_until - watch->ticks()) <= 0)) gym->screen = 2;
++    watch->rect(watch->fb, 0, 0, F3_W, F3_H, BG);
++    if (gym->screen == 0) {
++        label("No routine. Download it from openGym.", 140, 1);
++    } else if (gym->screen == 1) {
++        char summary[48];
++        char *at = digits(summary, gym->exercises);
++        at = word(at, " exercises, ");
++        at = digits(at, gym->total);
++        word(at, " sets");
++        label(gym->routine, 90, 1);
++        label(summary, 135, 2);
++        button("Start");
++    } else if (gym->screen == 2) {
++        Set *set = &gym->sets[gym->index];
++        int count = 0;
++        for (int i = 0; i < gym->total; i++) if (gym->sets[i].exercise == set->exercise) count++;
++        char line[40];
++        label(gym->ex[set->exercise].name, 49, 1);
++        char *at = digits(word(line, "Set "), set->n);
++        digits(word(at, " of "), count);
++        label(line, 84, 2);
++        if (set->warm) label("Warm-up", 114, 1);
++        if (set->weight >= 0) {
++            word(word(load_text(line, set->weight), " "), gym->unit);
++            label(line, 155, 2);
++        }
++        word(digits(line, set->reps), " reps");
++        label(line, 211, 2);
++        button("Done");
++    } else if (gym->screen == 3) {
++        char line[16];
++        label("Rest", 110, 2);
++        digits(line, ((int)(gym->rest_until - watch->ticks()) + 999) / 1000);
++        label(line, 153, 3);
++        button("Skip");
++    } else label("Workout done", 150, 2);
++    return 1;
++}
++static void cleanup(F3App *app) { watch->free(app); }
++F3App *f3app_main(const F3Api *api) {
++    if (!api || api->version != F3_API_VERSION) return 0;
++    watch = api;
++    Gym *gym = watch->malloc(sizeof *gym);
++    if (!gym) return 0;
++    *gym = (Gym){0};
++    gym->app.tick = update;
++    gym->app.close = cleanup;
++    gym->screen = load(gym) ? 1 : 0;
++    return &gym->app;
++}
+diff --git a/fit3/opengym/app.json b/fit3/opengym/app.json
+new file mode 100644
+index 0000000..5b6afa0
+--- /dev/null
++++ b/fit3/opengym/app.json
+@@ -0,0 +1,7 @@
++{
++  "id": "opengym",
++  "name": "openGym",
++  "bg": "152026",
++  "fg": "FFFFFF",
++  "sources": ["app.c"]
++}
+diff --git a/frontend/src/App.jsx b/frontend/src/App.jsx
+index 746e927..94e6fd0 100644
+--- a/frontend/src/App.jsx
++++ b/frontend/src/App.jsx
+@@ -72,6 +72,7 @@ import { useAnimPacksBoot, useAnimOffer } from './components/Animations.jsx'
+ import { useNfcTagLinks } from './components/Nfc.jsx'
+ import { useRoutineLinks } from './components/RoutineShare.jsx'
+ import Login from './views/Login.jsx'
++import Fit3 from './views/Fit3.jsx'
+ import { Goals } from './views/Goals.jsx'
+ import MobileOnboarding from './views/MobileOnboarding.jsx'
+ import PermissionSteps from './views/PermissionSteps.jsx'
+@@ -410,6 +411,7 @@ function Shell() {
+     <Routes location={l}>
+       <Route path="/home" element={<Home />} />
+       <Route path="/goals" element={<Goals />} />
++      <Route path="/fit3" element={<Fit3 />} />
+       {/* A module switched off (Settings → Modules, lib/modules.js) takes its screens with it: the
+           route falls through to the catch-all redirect below. The data stays where it is. */}
+       {isOn(S, 'checkin') && <Route path="/checkin" element={<CheckIn />} />}
+diff --git a/frontend/src/lib/fit3-today.js b/frontend/src/lib/fit3-today.js
+new file mode 100644
+index 0000000..00a8d51
+--- /dev/null
++++ b/frontend/src/lib/fit3-today.js
+@@ -0,0 +1,34 @@
++import { exOr } from './exercises.js'
++import { effectiveRoutines } from './history.js'
++import { buildSessionEntries } from './session-start.js'
++import { restSecFor } from './supersetFlow.js'
++import { isWarmupRow } from './workout-model.js'
++
++export const fit3Routine = (state, date) => effectiveRoutines(state, date)[0] || state.routines[0]
++const safe = (value, limit) => Array.from(String(value), char => {
++  if (/[;\r\n\x00-\x1f]/u.test(char)) return ' '
++  return char.codePointAt(0) <= 255 ? char : '?'
++}).slice(0, limit).join('')
++
++export function fit3Today(state, date) {
++  const routine = fit3Routine(state, date)
++  if (!routine) return null
++  const entries = buildSessionEntries(state, routine)
++  let output = `OG1;${state.unit === 'lb' ? 'lb' : 'kg'}\nR;${safe(routine.name, 24)};${date}\n`
++  for (const [index, entry] of entries.slice(0, 8).entries()) {
++    const rows = entry.sets.slice(0, 6)
++    if (!rows.length) continue
++    const id = safe(entry.id, 48)
++    const exercise = exOr(entry.id)
++    const seconds = Math.round(restSecFor(entries, [index], state.restSec))
++    const lines = [`E;${id};${safe(exercise.n, 24)};${seconds || 0}`]
++    for (const [number, row] of rows.entries()) {
++      const weight = row.w > 0 ? String(Math.round(row.w * 1000) / 1000) : ''
++      lines.push(`S;${number + 1};${weight};${row.r ?? 0};${isWarmupRow(row) ? 'u' : 'w'}`)
++    }
++    const section = lines.join('\n') + '\n'
++    if (output.length + section.length >= 2048) break
++    output += section
++  }
++  return Uint8Array.from(output, char => char.charCodeAt(0))
++}
+diff --git a/frontend/src/lib/fit3-today.test.js b/frontend/src/lib/fit3-today.test.js
+new file mode 100644
+index 0000000..f80b8b6
+--- /dev/null
++++ b/frontend/src/lib/fit3-today.test.js
+@@ -0,0 +1,13 @@
++import { expect, it } from 'vitest'
++import { fit3Today } from './fit3-today.js'
++
++it('writes a scheduled routine in Latin-1 with a bodyweight row and rest', () => {
++  const state = { unit: 'kg', restSec: 90, workouts: [], week: { 3: ['fit'] }, dayPlan: {}, routines: [
++    { id: 'other', name: 'Other', ex: [] },
++    { id: 'fit', name: 'Étape 肩', ex: [{ id: '0251', sets: 1, reps: 6, restSec: 75 }] },
++  ] }
++  const lines = Buffer.from(fit3Today(state, '2026-12-09')).toString('latin1').trimEnd().split('\n')
++  expect(lines.slice(0, 2)).toEqual(['OG1;kg', 'R;Étape ?;2026-12-09'])
++  expect(lines[2]).toMatch(/^E;0251;[^;]+;75$/)
++  expect(lines[3]).toBe('S;1;;6;w')
++})
+diff --git a/frontend/src/locales/ar.js b/frontend/src/locales/ar.js
+index 9bec9a2..029d985 100644
+--- a/frontend/src/locales/ar.js
++++ b/frontend/src/locales/ar.js
+@@ -1,5 +1,6 @@
+ // Arabic UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "Download for Fit3": "تنزيل لـ Fit3",
+   "{0}: {1} by {2}": "{0}: {1} بحلول {2}",
+   "Overdue": "متأخر",
+   "Reached on {0}": "تحقق في {0}",
+diff --git a/frontend/src/locales/bn.js b/frontend/src/locales/bn.js
+index 92b1e7c..0e02b89 100644
+--- a/frontend/src/locales/bn.js
++++ b/frontend/src/locales/bn.js
+@@ -1,5 +1,6 @@
+ // Bengali UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "Download for Fit3": "Fit3-এর জন্য ডাউনলোড",
+   "{0}: {1} by {2}": "{0}: {1} এর মধ্যে {2}",
+   "Overdue": "সময় পেরিয়েছে",
+   "Reached on {0}": "অর্জিত {0}",
+diff --git a/frontend/src/locales/cs.js b/frontend/src/locales/cs.js
+index f878bb3..b18cece 100644
+--- a/frontend/src/locales/cs.js
++++ b/frontend/src/locales/cs.js
+@@ -1,5 +1,6 @@
+ // Czech UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "Download for Fit3": "Stáhnout pro Fit3",
+   "{0}: {1} by {2}": "{0}: {1} do {2}",
+   "Overdue": "Po termínu",
+   "Reached on {0}": "Splněno {0}",
+diff --git a/frontend/src/locales/da.js b/frontend/src/locales/da.js
+index 2b2cf7d..622f3c9 100644
+--- a/frontend/src/locales/da.js
++++ b/frontend/src/locales/da.js
+@@ -1,6 +1,7 @@
+ // Danish UI strings. Keys are the English source strings (see lib/i18n.js).
+ // Started by @jonasdkgit (#1039); the strings the app learnt since were filled in by the maintainer.
+ export default {
++  "Download for Fit3": "Download til Fit3",
+   "{0}: {1} by {2}": "{0}: {1} inden {2}",
+   "Overdue": "Fristen er overskredet",
+   "Reached on {0}": "Nået {0}",
+diff --git a/frontend/src/locales/de.js b/frontend/src/locales/de.js
+index d39cae8..38f4a7c 100644
+--- a/frontend/src/locales/de.js
++++ b/frontend/src/locales/de.js
+@@ -1,5 +1,6 @@
+ // German UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "Download for Fit3": "Für Fit3 herunterladen",
+   "{0}: {1} by {2}": "{0}: {1} bis {2}",
+   "Overdue": "Überfällig",
+   "Reached on {0}": "Erreicht am {0}",
+diff --git a/frontend/src/locales/es.js b/frontend/src/locales/es.js
+index 37993bc..d10eada 100644
+--- a/frontend/src/locales/es.js
++++ b/frontend/src/locales/es.js
+@@ -1,5 +1,6 @@
+ // Spanish UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "Download for Fit3": "Descargar para Fit3",
+   "{0}: {1} by {2}": "{0}: {1} para el {2}",
+   "Overdue": "Vencido",
+   "Reached on {0}": "Alcanzado el {0}",
+diff --git a/frontend/src/locales/fa.js b/frontend/src/locales/fa.js
+index f5675c1..a6532b0 100644
+--- a/frontend/src/locales/fa.js
++++ b/frontend/src/locales/fa.js
+@@ -1,5 +1,6 @@
+ // Persian UI strings. Keys are the English source strings.
+ export default {
++  "Download for Fit3": "دانلود برای Fit3",
+   "{0}: {1} by {2}": "{0}: {1} تا {2}",
+   "Overdue": "معوق",
+   "Reached on {0}": "در {0} به دست آمد",
+diff --git a/frontend/src/locales/fr.js b/frontend/src/locales/fr.js
+index 07e9083..4e7d59d 100644
+--- a/frontend/src/locales/fr.js
++++ b/frontend/src/locales/fr.js
+@@ -1,5 +1,6 @@
+ // French UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "Download for Fit3": "Télécharger pour Fit3",
+   "{0}: {1} by {2}": "{0}: {1} avant le {2}",
+   "Overdue": "En retard",
+   "Reached on {0}": "Atteint le {0}",
+diff --git a/frontend/src/locales/hi.js b/frontend/src/locales/hi.js
+index 161f911..e7ed499 100644
+--- a/frontend/src/locales/hi.js
++++ b/frontend/src/locales/hi.js
+@@ -1,5 +1,6 @@
+ // Hindi UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "Download for Fit3": "Fit3 के लिए डाउनलोड करें",
+   "{0}: {1} by {2}": "{0}: {1} तक {2}",
+   "Overdue": "समय बीत गया",
+   "Reached on {0}": "{0} को पूरा हुआ",
+diff --git a/frontend/src/locales/hu.js b/frontend/src/locales/hu.js
+index 5ccd3f2..22ea360 100644
+--- a/frontend/src/locales/hu.js
++++ b/frontend/src/locales/hu.js
+@@ -1,5 +1,6 @@
+ // Hungarian UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "Download for Fit3": "Letöltés Fit3-ra",
+   "{0}: {1} by {2}": "{0}: {1} eddig: {2}",
+   "Overdue": "Lejárt",
+   "Reached on {0}": "Elérve: {0}",
+diff --git a/frontend/src/locales/id.js b/frontend/src/locales/id.js
+index 8c69070..1757c31 100644
+--- a/frontend/src/locales/id.js
++++ b/frontend/src/locales/id.js
+@@ -1,5 +1,6 @@
+ // Indonesian UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "Download for Fit3": "Unduh untuk Fit3",
+   "{0}: {1} by {2}": "{0}: {1} pada {2}",
+   "Overdue": "Terlambat",
+   "Reached on {0}": "Tercapai pada {0}",
+diff --git a/frontend/src/locales/it.js b/frontend/src/locales/it.js
+index 6aa387d..b5eb18d 100644
+--- a/frontend/src/locales/it.js
++++ b/frontend/src/locales/it.js
+@@ -2,6 +2,7 @@
+ export const metadata = { description: 'Diario personale di allenamento e peso corporeo' }
+ 
+ export default {
++  "Download for Fit3": "Scarica per Fit3",
+   "{0}: {1} by {2}": "{0}: {1} entro il {2}",
+   "Overdue": "Scaduto",
+   "Reached on {0}": "Raggiunto il {0}",
+diff --git a/frontend/src/locales/ja.js b/frontend/src/locales/ja.js
+index 0da3bfb..27fe6ad 100644
+--- a/frontend/src/locales/ja.js
++++ b/frontend/src/locales/ja.js
+@@ -1,5 +1,6 @@
+ // Japanese UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "Download for Fit3": "Fit3 用にダウンロード",
+   "{0}: {1} by {2}": "{0}: {1} まで {2}",
+   "Overdue": "期限切れ",
+   "Reached on {0}": "{0} に達成",
+diff --git a/frontend/src/locales/ko.js b/frontend/src/locales/ko.js
+index c6c0add..e4be713 100644
+--- a/frontend/src/locales/ko.js
++++ b/frontend/src/locales/ko.js
+@@ -1,5 +1,6 @@
+ // Korean UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "Download for Fit3": "Fit3용 다운로드",
+   "{0}: {1} by {2}": "{0}: {1} 까지 {2}",
+   "Overdue": "기한 지남",
+   "Reached on {0}": "{0}에 달성",
+diff --git a/frontend/src/locales/lt.js b/frontend/src/locales/lt.js
+index 189001a..b20f020 100644
+--- a/frontend/src/locales/lt.js
++++ b/frontend/src/locales/lt.js
+@@ -1,5 +1,6 @@
+ // Lithuanian UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "Download for Fit3": "Atsisiųsti į Fit3",
+   "{0}: {1} by {2}": "{0}: {1} iki {2}",
+   "Overdue": "Pavėluota",
+   "Reached on {0}": "Pasiekta {0}",
+diff --git a/frontend/src/locales/pl.js b/frontend/src/locales/pl.js
+index d7a431e..3fe56e1 100644
+--- a/frontend/src/locales/pl.js
++++ b/frontend/src/locales/pl.js
+@@ -1,5 +1,6 @@
+ // Polish UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "Download for Fit3": "Pobierz dla Fit3",
+   "{0}: {1} by {2}": "{0}: {1} do {2}",
+   "Overdue": "Po terminie",
+   "Reached on {0}": "Osiągnięto {0}",
+diff --git a/frontend/src/locales/pt-BR.js b/frontend/src/locales/pt-BR.js
+index 2dcff0f..2d12eea 100644
+--- a/frontend/src/locales/pt-BR.js
++++ b/frontend/src/locales/pt-BR.js
+@@ -4474,6 +4474,7 @@ export const PT_BR_OVERRIDES = {
+ }
+ 
+ export default {
++  "Download for Fit3": "Baixar para Fit3",
+   "{0}: {1} by {2}": "{0}: {1} até {2}",
+   "Overdue": "Atrasada",
+   "Reached on {0}": "Alcançada em {0}",
+diff --git a/frontend/src/locales/pt.js b/frontend/src/locales/pt.js
+index 9866442..169d20e 100644
+--- a/frontend/src/locales/pt.js
++++ b/frontend/src/locales/pt.js
+@@ -1,5 +1,6 @@
+ // Portuguese UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "Download for Fit3": "Transferir para Fit3",
+   "{0}: {1} by {2}": "{0}: {1} até {2}",
+   "Overdue": "Em atraso",
+   "Reached on {0}": "Atingido em {0}",
+diff --git a/frontend/src/locales/ru.js b/frontend/src/locales/ru.js
+index db5210c..2b0e4b9 100644
+--- a/frontend/src/locales/ru.js
++++ b/frontend/src/locales/ru.js
+@@ -1,5 +1,6 @@
+ // Russian UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "Download for Fit3": "Скачать для Fit3",
+   "{0}: {1} by {2}": "{0}: {1} до {2}",
+   "Overdue": "Просрочено",
+   "Reached on {0}": "Достигнуто {0}",
+diff --git a/frontend/src/locales/sv.js b/frontend/src/locales/sv.js
+index ae2c956..b9a7865 100644
+--- a/frontend/src/locales/sv.js
++++ b/frontend/src/locales/sv.js
+@@ -1,5 +1,6 @@
+ // Swedish UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "Download for Fit3": "Ladda ner för Fit3",
+   "{0}: {1} by {2}": "{0}: {1} senast {2}",
+   "Overdue": "Försenat",
+   "Reached on {0}": "Uppnått {0}",
+diff --git a/frontend/src/locales/th.js b/frontend/src/locales/th.js
+index 62201ec..ad210b6 100644
+--- a/frontend/src/locales/th.js
++++ b/frontend/src/locales/th.js
+@@ -1,5 +1,6 @@
+ // Thai UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "Download for Fit3": "ดาวน์โหลดสำหรับ Fit3",
+   "{0}: {1} by {2}": "{0}: {1} ภายใน {2}",
+   "Overdue": "เลยกำหนด",
+   "Reached on {0}": "สำเร็จเมื่อ {0}",
+diff --git a/frontend/src/locales/tr.js b/frontend/src/locales/tr.js
+index b0e2d9d..cd427aa 100644
+--- a/frontend/src/locales/tr.js
++++ b/frontend/src/locales/tr.js
+@@ -1,5 +1,6 @@
+ // Turkish UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "Download for Fit3": "Fit3 için indir",
+   "{0}: {1} by {2}": "{0}: {1} son tarih {2}",
+   "Overdue": "Süresi doldu",
+   "Reached on {0}": "{0} tarihinde ulaşıldı",
+diff --git a/frontend/src/locales/uk.js b/frontend/src/locales/uk.js
+index 4fdc47e..72f99ab 100644
+--- a/frontend/src/locales/uk.js
++++ b/frontend/src/locales/uk.js
+@@ -1,5 +1,6 @@
+ // Ukrainian UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "Download for Fit3": "Завантажити для Fit3",
+   "{0}: {1} by {2}": "{0}: {1} до {2}",
+   "Overdue": "Прострочено",
+   "Reached on {0}": "Досягнуто {0}",
+diff --git a/frontend/src/locales/vi.js b/frontend/src/locales/vi.js
+index 2065573..24dc1e8 100644
+--- a/frontend/src/locales/vi.js
++++ b/frontend/src/locales/vi.js
+@@ -1,5 +1,6 @@
+ // Vietnamese UI strings. Generated for openGym.
+ export default {
++  "Download for Fit3": "Tải xuống cho Fit3",
+   "{0}: {1} by {2}": "{0}: {1} trước {2}",
+   "Overdue": "Quá hạn",
+   "Reached on {0}": "Đạt vào {0}",
+diff --git a/frontend/src/locales/zh-TW.js b/frontend/src/locales/zh-TW.js
+index 31c5502..43d4519 100644
+--- a/frontend/src/locales/zh-TW.js
++++ b/frontend/src/locales/zh-TW.js
+@@ -1,4 +1,5 @@
+ export default {
++  "Download for Fit3": "下載至 Fit3",
+   "{0}: {1} by {2}": "{0}: {1} 截止 {2}",
+   "Overdue": "已逾期",
+   "Reached on {0}": "於 {0} 達成",
+diff --git a/frontend/src/locales/zh.js b/frontend/src/locales/zh.js
+index 271044b..f5feae5 100644
+--- a/frontend/src/locales/zh.js
++++ b/frontend/src/locales/zh.js
+@@ -1,5 +1,6 @@
+ // Simplified Chinese UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "Download for Fit3": "下载到 Fit3",
+   "{0}: {1} by {2}": "{0}: {1} 截止 {2}",
+   "Overdue": "已过期",
+   "Reached on {0}": "于 {0} 达成",
+diff --git a/frontend/src/views/Fit3.jsx b/frontend/src/views/Fit3.jsx
+new file mode 100644
+index 0000000..f54bd90
+--- /dev/null
++++ b/frontend/src/views/Fit3.jsx
+@@ -0,0 +1,25 @@
++import { Button } from '../components/ui.jsx'
++import { useStore } from '../store/useStore.js'
++import { fit3Today } from '../lib/fit3-today.js'
++import { todayISO } from '../lib/format.js'
++import { t } from '../lib/i18n.js'
++
++export default function Fit3() {
++  const state = useStore(s => s.S)
++  function download() {
++    const bytes = fit3Today(state, todayISO())
++    if (!bytes) return
++    const url = URL.createObjectURL(new Blob([bytes], { type: 'text/plain;charset=iso-8859-1' }))
++    const link = document.createElement('a')
++    link.href = url
++    link.download = 'today.txt'
++    link.click()
++    setTimeout(() => URL.revokeObjectURL(url), 1000)
++  }
++  return <div className="narrow">
++    <div className="hdr"><h1>Galaxy Fit3</h1></div>
++    <div className="card">
++      <Button variant="primary" icon="download" onClick={download} disabled={!state.routines.length}>{t('Download for Fit3')}</Button>
++    </div>
++  </div>
++}
+diff --git a/frontend/src/views/Settings.jsx b/frontend/src/views/Settings.jsx
+index 38026a0..bac17a6 100644
+--- a/frontend/src/views/Settings.jsx
++++ b/frontend/src/views/Settings.jsx
+@@ -594,7 +594,7 @@ export default function Settings({ page = null, find = null, via = null, entryKe
+   const pages = {
+     modules: () => <ModulesPage />,
+     watches: () => <Section>{WATCH_PAGES.filter(id => pageVisible(id, ctx)).map(id => <Row key={id} icon={PAGES[id].icon} iconTint={PAGES[id].tint}
+-      title={t(PAGES[id].title)} accessory="chevron" onClick={() => open(id)} />)}</Section>,
++      title={t(PAGES[id].title)} accessory="chevron" onClick={() => id === 'fit3' ? nav('/fit3') : open(id)} />)}</Section>,
+     watch: () => <WatchSettingsPage />,
+     integrations: () => <IntegrationsPage android={android} ios={ios} />,
+     'api-tokens': () => <ApiTokensPage />,
+diff --git a/frontend/src/views/settings-pages.js b/frontend/src/views/settings-pages.js
+index c67c336..dbfcc98 100644
+--- a/frontend/src/views/settings-pages.js
++++ b/frontend/src/views/settings-pages.js
+@@ -25,6 +25,7 @@ export const PAGES = {
+   look: { title: 'Look & Home', icon: 'palette', tint: 'var(--purple)' },
+   coach: { title: 'AI Coach', icon: 'sparkles', tint: 'var(--green)', mod: 'coach' },
+   // The phones' watch pages under one row (#1105); the web has Zepp only, so its row stays on the root.
++  fit3: { title: 'Galaxy Fit3', icon: 'watch', tint: 'var(--grey)' },
+   watches: { title: 'Watches', icon: 'watch', tint: 'var(--grey)', mod: 'watch', kw: 'watch watches apple garmin zepp amazfit wrist pair' },
+   watch: { title: 'Apple Watch', icon: 'watch', tint: 'var(--grey)', mod: 'watch', parent: 'watches' },
+   // Settings → Integrations (v1.4.4): the directory of what openGym talks to (views/Integrations.jsx).
+@@ -71,7 +72,7 @@ export const ROOT_GROUPS = [
+   { ids: ['data', 'about'] },
+ ]
+ 
+-export const WATCH_PAGES = ['watch', 'wear', 'garmin', 'zepp']
++export const WATCH_PAGES = ['watch', 'wear', 'garmin', 'zepp', 'fit3']
+ 
+ /** Whether a page has its own row on the root: Zepp sits inside Watches wherever Watches is. */
+ export const onRoot = (page, ctx) => pageVisible(page, ctx) && !(page === 'zepp' && pageVisible('watches', ctx))
+@@ -95,7 +96,7 @@ export function pageVisible(page, ctx) {
+   // Signed in to a server that offers scoped tokens (API_TOKENS, on unless switched off).
+   if (page === 'api-tokens') return !!ctx.apiTokens && !!ctx.user && !ctx.demo
+   // The phone apps' watch pages, together: there whenever one of them is.
+-  if (page === 'watches') return !!ctx.mobile && WATCH_PAGES.some(p => pageVisible(p, ctx))
++  if (page === 'watches') return WATCH_PAGES.some(p => pageVisible(p, ctx))
+   // The iPhone app only: the watch app ships inside it.
+   if (page === 'watch') return !!ctx.ios
+   // The Android app only. Every build has the page: the F-Droid one says why it has no watch link.

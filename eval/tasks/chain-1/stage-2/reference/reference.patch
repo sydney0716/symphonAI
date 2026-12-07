@@ -1,0 +1,390 @@
+diff --git a/frontend/src/lib/lift-suggestions.js b/frontend/src/lib/lift-suggestions.js
+new file mode 100644
+index 0000000..124314f
+--- /dev/null
++++ b/frontend/src/lib/lift-suggestions.js
+@@ -0,0 +1,43 @@
++import { exOr, isAssisted } from './exercises.js'
++import { isoOf } from './format.js'
++import { modeOf } from './history.js'
++import { liftGoalProgress } from './lift-goals.js'
++import { estimate1RM, formulaOf } from './onerm.js'
++import { snapWeight, weightIncrement } from './progression.js'
++import { isWarmupRow } from './workout-model.js'
++
++export function liftSuggestions(state, now) {
++  const today = isoOf(now)
++  const from = new Date(now)
++  from.setDate(now.getDate() - 27)
++  const targetDate = new Date(now)
++  targetDate.setDate(now.getDate() + 42)
++  const by = isoOf(targetDate)
++  const excluded = new Set((state.liftGoals || [])
++    .filter(goal => !liftGoalProgress(state.workouts, goal, today).reached).map(goal => goal.ex))
++  const tracked = new Map()
++  for (const workout of state.workouts) {
++    if (workout.d < isoOf(from) || workout.d > today) continue
++    for (const entry of workout.entries || []) {
++      const ex = exOr(entry.id)
++      if (excluded.has(entry.id) || ex.missing || isAssisted(ex) || modeOf(ex) !== 'reps') continue
++      for (const set of entry.sets || []) {
++        if (!set.done || isWarmupRow(set)) continue
++        const estimate = estimate1RM(set.w, set.r, formulaOf(state))
++        if (estimate == null) continue
++        const previous = tracked.get(entry.id)
++        if (!previous) tracked.set(entry.id, { name: ex.n, best: set, estimate, workouts: new Set([workout.id]) })
++        else {
++          previous.workouts.add(workout.id)
++          if (estimate > previous.estimate) Object.assign(previous, { best: set, estimate })
++        }
++      }
++    }
++  }
++  return [...tracked].filter(([, value]) => value.workouts.size >= 2)
++    .sort(([, a], [, b]) => b.workouts.size - a.workouts.size || a.name.localeCompare(b.name))
++    .slice(0, 5).map(([ex, { best, name }]) => {
++      const step = weightIncrement({ id: ex }, state.unit)
++      return { ex, name, w: snapWeight(best.w + step, step), r: best.r, by }
++    })
++}
+diff --git a/frontend/src/lib/lift-suggestions.test.js b/frontend/src/lib/lift-suggestions.test.js
+new file mode 100644
+index 0000000..a403811
+--- /dev/null
++++ b/frontend/src/lib/lift-suggestions.test.js
+@@ -0,0 +1,11 @@
++import { expect, it } from 'vitest'
++import { liftSuggestions } from './lift-suggestions.js'
++
++it('uses the chosen formula, ignores warm-ups and needs two sessions', () => {
++  const set = (w, r, phase) => ({ w, r, done: true, phase })
++  const workout = (id, sets) => ({ id, d: '2026-12-02', entries: [{ id: '0025', sets }] })
++  const state = { unit: 'kg', oneRmFormula: 'brzycki', workouts: [workout('a', [set(100, 1)]), workout('b', [set(70, 12), set(200, 5, 'warmup')])] }
++  const now = new Date(2026, 11, 9, 12)
++  expect(liftSuggestions(state, now)[0]).toMatchObject({ ex: '0025', w: 72.5, r: 12, by: '2027-01-20' })
++  expect(liftSuggestions({ ...state, workouts: state.workouts.slice(0, 1) }, now)).toEqual([])
++})
+diff --git a/frontend/src/locales/ar.js b/frontend/src/locales/ar.js
+index 2827544..9bec9a2 100644
+--- a/frontend/src/locales/ar.js
++++ b/frontend/src/locales/ar.js
+@@ -1,5 +1,6 @@
+ // Arabic UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "{0}: {1} by {2}": "{0}: {1} بحلول {2}",
+   "Overdue": "متأخر",
+   "Reached on {0}": "تحقق في {0}",
+   "Best: none yet": "الأفضل: لا شيء بعد",
+diff --git a/frontend/src/locales/bn.js b/frontend/src/locales/bn.js
+index 209ecd4..92b1e7c 100644
+--- a/frontend/src/locales/bn.js
++++ b/frontend/src/locales/bn.js
+@@ -1,5 +1,6 @@
+ // Bengali UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "{0}: {1} by {2}": "{0}: {1} এর মধ্যে {2}",
+   "Overdue": "সময় পেরিয়েছে",
+   "Reached on {0}": "অর্জিত {0}",
+   "Best: none yet": "সেরা: এখনো নেই",
+diff --git a/frontend/src/locales/cs.js b/frontend/src/locales/cs.js
+index 91b368d..f878bb3 100644
+--- a/frontend/src/locales/cs.js
++++ b/frontend/src/locales/cs.js
+@@ -1,5 +1,6 @@
+ // Czech UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "{0}: {1} by {2}": "{0}: {1} do {2}",
+   "Overdue": "Po termínu",
+   "Reached on {0}": "Splněno {0}",
+   "Best: none yet": "Nejlepší: zatím nic",
+diff --git a/frontend/src/locales/da.js b/frontend/src/locales/da.js
+index 432e30f..2b2cf7d 100644
+--- a/frontend/src/locales/da.js
++++ b/frontend/src/locales/da.js
+@@ -1,6 +1,7 @@
+ // Danish UI strings. Keys are the English source strings (see lib/i18n.js).
+ // Started by @jonasdkgit (#1039); the strings the app learnt since were filled in by the maintainer.
+ export default {
++  "{0}: {1} by {2}": "{0}: {1} inden {2}",
+   "Overdue": "Fristen er overskredet",
+   "Reached on {0}": "Nået {0}",
+   "Best: none yet": "Bedst: ingen endnu",
+diff --git a/frontend/src/locales/de.js b/frontend/src/locales/de.js
+index 28ae3df..d39cae8 100644
+--- a/frontend/src/locales/de.js
++++ b/frontend/src/locales/de.js
+@@ -1,5 +1,6 @@
+ // German UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "{0}: {1} by {2}": "{0}: {1} bis {2}",
+   "Overdue": "Überfällig",
+   "Reached on {0}": "Erreicht am {0}",
+   "Best: none yet": "Bestleistung: noch keine",
+diff --git a/frontend/src/locales/es.js b/frontend/src/locales/es.js
+index 2a2e41e..37993bc 100644
+--- a/frontend/src/locales/es.js
++++ b/frontend/src/locales/es.js
+@@ -1,5 +1,6 @@
+ // Spanish UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "{0}: {1} by {2}": "{0}: {1} para el {2}",
+   "Overdue": "Vencido",
+   "Reached on {0}": "Alcanzado el {0}",
+   "Best: none yet": "Mejor: aún no hay",
+diff --git a/frontend/src/locales/fa.js b/frontend/src/locales/fa.js
+index cef0754..f5675c1 100644
+--- a/frontend/src/locales/fa.js
++++ b/frontend/src/locales/fa.js
+@@ -1,5 +1,6 @@
+ // Persian UI strings. Keys are the English source strings.
+ export default {
++  "{0}: {1} by {2}": "{0}: {1} تا {2}",
+   "Overdue": "معوق",
+   "Reached on {0}": "در {0} به دست آمد",
+   "Best: none yet": "بهترین: هنوز هیچ",
+diff --git a/frontend/src/locales/fr.js b/frontend/src/locales/fr.js
+index a54432f..07e9083 100644
+--- a/frontend/src/locales/fr.js
++++ b/frontend/src/locales/fr.js
+@@ -1,5 +1,6 @@
+ // French UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "{0}: {1} by {2}": "{0}: {1} avant le {2}",
+   "Overdue": "En retard",
+   "Reached on {0}": "Atteint le {0}",
+   "Best: none yet": "Meilleur : aucun résultat",
+diff --git a/frontend/src/locales/hi.js b/frontend/src/locales/hi.js
+index 5f624b4..161f911 100644
+--- a/frontend/src/locales/hi.js
++++ b/frontend/src/locales/hi.js
+@@ -1,5 +1,6 @@
+ // Hindi UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "{0}: {1} by {2}": "{0}: {1} तक {2}",
+   "Overdue": "समय बीत गया",
+   "Reached on {0}": "{0} को पूरा हुआ",
+   "Best: none yet": "सर्वश्रेष्ठ: अभी नहीं",
+diff --git a/frontend/src/locales/hu.js b/frontend/src/locales/hu.js
+index 6fd032d..5ccd3f2 100644
+--- a/frontend/src/locales/hu.js
++++ b/frontend/src/locales/hu.js
+@@ -1,5 +1,6 @@
+ // Hungarian UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "{0}: {1} by {2}": "{0}: {1} eddig: {2}",
+   "Overdue": "Lejárt",
+   "Reached on {0}": "Elérve: {0}",
+   "Best: none yet": "Legjobb: még nincs",
+diff --git a/frontend/src/locales/id.js b/frontend/src/locales/id.js
+index a6d72cc..8c69070 100644
+--- a/frontend/src/locales/id.js
++++ b/frontend/src/locales/id.js
+@@ -1,5 +1,6 @@
+ // Indonesian UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "{0}: {1} by {2}": "{0}: {1} pada {2}",
+   "Overdue": "Terlambat",
+   "Reached on {0}": "Tercapai pada {0}",
+   "Best: none yet": "Terbaik: belum ada",
+diff --git a/frontend/src/locales/it.js b/frontend/src/locales/it.js
+index c865afd..6aa387d 100644
+--- a/frontend/src/locales/it.js
++++ b/frontend/src/locales/it.js
+@@ -2,6 +2,7 @@
+ export const metadata = { description: 'Diario personale di allenamento e peso corporeo' }
+ 
+ export default {
++  "{0}: {1} by {2}": "{0}: {1} entro il {2}",
+   "Overdue": "Scaduto",
+   "Reached on {0}": "Raggiunto il {0}",
+   "Best: none yet": "Migliore: nessuno per ora",
+diff --git a/frontend/src/locales/ja.js b/frontend/src/locales/ja.js
+index c10a76d..0da3bfb 100644
+--- a/frontend/src/locales/ja.js
++++ b/frontend/src/locales/ja.js
+@@ -1,5 +1,6 @@
+ // Japanese UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "{0}: {1} by {2}": "{0}: {1} まで {2}",
+   "Overdue": "期限切れ",
+   "Reached on {0}": "{0} に達成",
+   "Best: none yet": "最高: まだありません",
+diff --git a/frontend/src/locales/ko.js b/frontend/src/locales/ko.js
+index b050e9b..c6c0add 100644
+--- a/frontend/src/locales/ko.js
++++ b/frontend/src/locales/ko.js
+@@ -1,5 +1,6 @@
+ // Korean UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "{0}: {1} by {2}": "{0}: {1} 까지 {2}",
+   "Overdue": "기한 지남",
+   "Reached on {0}": "{0}에 달성",
+   "Best: none yet": "최고 기록: 아직 없음",
+diff --git a/frontend/src/locales/lt.js b/frontend/src/locales/lt.js
+index 649ae42..189001a 100644
+--- a/frontend/src/locales/lt.js
++++ b/frontend/src/locales/lt.js
+@@ -1,5 +1,6 @@
+ // Lithuanian UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "{0}: {1} by {2}": "{0}: {1} iki {2}",
+   "Overdue": "Pavėluota",
+   "Reached on {0}": "Pasiekta {0}",
+   "Best: none yet": "Geriausias: dar nėra",
+diff --git a/frontend/src/locales/pl.js b/frontend/src/locales/pl.js
+index a87fa3e..d7a431e 100644
+--- a/frontend/src/locales/pl.js
++++ b/frontend/src/locales/pl.js
+@@ -1,5 +1,6 @@
+ // Polish UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "{0}: {1} by {2}": "{0}: {1} do {2}",
+   "Overdue": "Po terminie",
+   "Reached on {0}": "Osiągnięto {0}",
+   "Best: none yet": "Najlepszy: brak",
+diff --git a/frontend/src/locales/pt-BR.js b/frontend/src/locales/pt-BR.js
+index 6976a33..2dcff0f 100644
+--- a/frontend/src/locales/pt-BR.js
++++ b/frontend/src/locales/pt-BR.js
+@@ -4474,6 +4474,7 @@ export const PT_BR_OVERRIDES = {
+ }
+ 
+ export default {
++  "{0}: {1} by {2}": "{0}: {1} até {2}",
+   "Overdue": "Atrasada",
+   "Reached on {0}": "Alcançada em {0}",
+   "Best: none yet": "Melhor: ainda não há",
+diff --git a/frontend/src/locales/pt.js b/frontend/src/locales/pt.js
+index 8d5edb7..9866442 100644
+--- a/frontend/src/locales/pt.js
++++ b/frontend/src/locales/pt.js
+@@ -1,5 +1,6 @@
+ // Portuguese UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "{0}: {1} by {2}": "{0}: {1} até {2}",
+   "Overdue": "Em atraso",
+   "Reached on {0}": "Atingido em {0}",
+   "Best: none yet": "Melhor: nenhum ainda",
+diff --git a/frontend/src/locales/ru.js b/frontend/src/locales/ru.js
+index a2dad73..db5210c 100644
+--- a/frontend/src/locales/ru.js
++++ b/frontend/src/locales/ru.js
+@@ -1,5 +1,6 @@
+ // Russian UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "{0}: {1} by {2}": "{0}: {1} до {2}",
+   "Overdue": "Просрочено",
+   "Reached on {0}": "Достигнуто {0}",
+   "Best: none yet": "Лучший: пока нет",
+diff --git a/frontend/src/locales/sv.js b/frontend/src/locales/sv.js
+index 9f31b9e..ae2c956 100644
+--- a/frontend/src/locales/sv.js
++++ b/frontend/src/locales/sv.js
+@@ -1,5 +1,6 @@
+ // Swedish UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "{0}: {1} by {2}": "{0}: {1} senast {2}",
+   "Overdue": "Försenat",
+   "Reached on {0}": "Uppnått {0}",
+   "Best: none yet": "Bäst: inget ännu",
+diff --git a/frontend/src/locales/th.js b/frontend/src/locales/th.js
+index d3a46d6..62201ec 100644
+--- a/frontend/src/locales/th.js
++++ b/frontend/src/locales/th.js
+@@ -1,5 +1,6 @@
+ // Thai UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "{0}: {1} by {2}": "{0}: {1} ภายใน {2}",
+   "Overdue": "เลยกำหนด",
+   "Reached on {0}": "สำเร็จเมื่อ {0}",
+   "Best: none yet": "ดีที่สุด: ยังไม่มี",
+diff --git a/frontend/src/locales/tr.js b/frontend/src/locales/tr.js
+index f3b277e..b0e2d9d 100644
+--- a/frontend/src/locales/tr.js
++++ b/frontend/src/locales/tr.js
+@@ -1,5 +1,6 @@
+ // Turkish UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "{0}: {1} by {2}": "{0}: {1} son tarih {2}",
+   "Overdue": "Süresi doldu",
+   "Reached on {0}": "{0} tarihinde ulaşıldı",
+   "Best: none yet": "En iyi: henüz yok",
+diff --git a/frontend/src/locales/uk.js b/frontend/src/locales/uk.js
+index f90f82e..4fdc47e 100644
+--- a/frontend/src/locales/uk.js
++++ b/frontend/src/locales/uk.js
+@@ -1,5 +1,6 @@
+ // Ukrainian UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "{0}: {1} by {2}": "{0}: {1} до {2}",
+   "Overdue": "Прострочено",
+   "Reached on {0}": "Досягнуто {0}",
+   "Best: none yet": "Найкращий: поки немає",
+diff --git a/frontend/src/locales/vi.js b/frontend/src/locales/vi.js
+index b73d1e0..2065573 100644
+--- a/frontend/src/locales/vi.js
++++ b/frontend/src/locales/vi.js
+@@ -1,5 +1,6 @@
+ // Vietnamese UI strings. Generated for openGym.
+ export default {
++  "{0}: {1} by {2}": "{0}: {1} trước {2}",
+   "Overdue": "Quá hạn",
+   "Reached on {0}": "Đạt vào {0}",
+   "Best: none yet": "Tốt nhất: chưa có",
+diff --git a/frontend/src/locales/zh-TW.js b/frontend/src/locales/zh-TW.js
+index 9a46825..31c5502 100644
+--- a/frontend/src/locales/zh-TW.js
++++ b/frontend/src/locales/zh-TW.js
+@@ -1,4 +1,5 @@
+ export default {
++  "{0}: {1} by {2}": "{0}: {1} 截止 {2}",
+   "Overdue": "已逾期",
+   "Reached on {0}": "於 {0} 達成",
+   "Best: none yet": "最佳：尚無",
+diff --git a/frontend/src/locales/zh.js b/frontend/src/locales/zh.js
+index 128fcb2..271044b 100644
+--- a/frontend/src/locales/zh.js
++++ b/frontend/src/locales/zh.js
+@@ -1,5 +1,6 @@
+ // Simplified Chinese UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "{0}: {1} by {2}": "{0}: {1} 截止 {2}",
+   "Overdue": "已过期",
+   "Reached on {0}": "于 {0} 达成",
+   "Best: none yet": "最佳：暂无",
+diff --git a/frontend/src/views/Goals.jsx b/frontend/src/views/Goals.jsx
+index deaea3d..c1fb8d7 100644
+--- a/frontend/src/views/Goals.jsx
++++ b/frontend/src/views/Goals.jsx
+@@ -5,6 +5,7 @@ import { useStore } from '../store/useStore.js'
+ import { CATALOGUE, exOr } from '../lib/exercises.js'
+ import { fmtNum, todayISO, uid } from '../lib/format.js'
+ import { t } from '../lib/i18n.js'
++import { liftSuggestions } from '../lib/lift-suggestions.js'
+ import { liftGoalProgress, upcomingLiftGoals } from '../lib/lift-goals.js'
+ 
+ const target = (goal, unit) => `${fmtNum(goal.w)} ${unit} × ${goal.r}`
+@@ -25,6 +26,7 @@ export function Goals() {
+   const update = useStore(s => s.update)
+   const [draft, edit] = useState(null)
+   const today = todayISO()
++  const suggestions = liftSuggestions(state, new Date())
+   const commit = event => {
+     event.preventDefault()
+     const { id, ex, w, r, by, created } = draft
+@@ -37,6 +39,15 @@ export function Goals() {
+     <div className="hdr"><h1>{t('Goals')}</h1>
+       <Button variant="primary" onClick={() => edit({ ex: '', w: '', r: '', by: '' })}>{t('Add goal')}</Button>
+     </div>
++    {suggestions.length > 0 && <section className="card">
++      <h2>{t('Suggested')}</h2>
++      {suggestions.map(({ name, ...goal }) => <div className="row between" key={goal.ex}>
++        <span>{t('{0}: {1} by {2}', name, target(goal, state.unit), goal.by)}</span>
++        <Button onClick={() => update(s => {
++          s.liftGoals = [...(s.liftGoals || []), { ...goal, id: uid(), created: Date.now() }]
++        })}>{t('Add')}</Button>
++      </div>)}
++    </section>}
+     {draft && <form className="card" onSubmit={commit}>
+       <label>{t('Exercise')}<select required value={draft.ex} onChange={event => edit({ ...draft, ex: event.target.value })}>
+         <option value="">{t('Exercise')}</option>

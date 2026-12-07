@@ -1,0 +1,629 @@
+diff --git a/frontend/src/App.jsx b/frontend/src/App.jsx
+index 46819a9..746e927 100644
+--- a/frontend/src/App.jsx
++++ b/frontend/src/App.jsx
+@@ -72,6 +72,7 @@ import { useAnimPacksBoot, useAnimOffer } from './components/Animations.jsx'
+ import { useNfcTagLinks } from './components/Nfc.jsx'
+ import { useRoutineLinks } from './components/RoutineShare.jsx'
+ import Login from './views/Login.jsx'
++import { Goals } from './views/Goals.jsx'
+ import MobileOnboarding from './views/MobileOnboarding.jsx'
+ import PermissionSteps from './views/PermissionSteps.jsx'
+ import Home from './views/Home.jsx'
+@@ -408,6 +409,7 @@ function Shell() {
+   const view = l => (!authed ? <Login /> : needsMobileOnboarding ? <MobileOnboarding /> : permSteps ? <PermissionSteps /> : (
+     <Routes location={l}>
+       <Route path="/home" element={<Home />} />
++      <Route path="/goals" element={<Goals />} />
+       {/* A module switched off (Settings → Modules, lib/modules.js) takes its screens with it: the
+           route falls through to the catch-all redirect below. The data stays where it is. */}
+       {isOn(S, 'checkin') && <Route path="/checkin" element={<CheckIn />} />}
+diff --git a/frontend/src/lib/lift-goals.js b/frontend/src/lib/lift-goals.js
+new file mode 100644
+index 0000000..f44e78a
+--- /dev/null
++++ b/frontend/src/lib/lift-goals.js
+@@ -0,0 +1,25 @@
++import { isoOf } from './format.js'
++import { isWarmupRow } from './workout-model.js'
++
++export function liftGoalProgress(workouts, goal, today) {
++  const since = isoOf(new Date(goal.created))
++  let best = null
++  let reached = null
++  for (const workout of workouts) {
++    if (workout.d < since) continue
++    for (const entry of workout.entries || []) {
++      if (entry.id !== goal.ex) continue
++      for (const set of entry.sets || []) {
++        if (!set.done || isWarmupRow(set) || !(set.r >= goal.r) || !(set.w > 0)) continue
++        if (!best || set.w > best.w || (set.w === best.w && set.r > best.r)) best = { w: set.w, r: set.r }
++        if (set.w >= goal.w && (!reached || workout.d < reached)) reached = workout.d
++      }
++    }
++  }
++  return { best, reached, overdue: !!(!reached && goal.by && goal.by < today) }
++}
++
++export function upcomingLiftGoals(state, today) {
++  return (state.liftGoals || []).filter(goal => !liftGoalProgress(state.workouts, goal, today).reached)
++    .sort((a, b) => (a.by || '9999').localeCompare(b.by || '9999')).slice(0, 3)
++}
+diff --git a/frontend/src/lib/lift-goals.test.js b/frontend/src/lib/lift-goals.test.js
+new file mode 100644
+index 0000000..289be18
+--- /dev/null
++++ b/frontend/src/lib/lift-goals.test.js
+@@ -0,0 +1,11 @@
++import { expect, it } from 'vitest'
++import { liftGoalProgress } from './lift-goals.js'
++
++it('ignores qualifying warm-ups and earlier work, and uses the first working day', () => {
++  const goal = { created: new Date(2026, 0, 2).getTime(), ex: '0025', w: 100, r: 5, by: '2026-01-03' }
++  const workout = (d, w, phase) => ({ d, entries: [{ id: goal.ex, sets: [{ w, r: 5, phase, done: true }] }] })
++  const history = [workout('2026-01-01', 125), workout('2026-01-03', 150, 'warmup'), workout('2026-01-03', 95)]
++  expect(liftGoalProgress(history, goal, '2026-01-04')).toEqual({ best: { w: 95, r: 5 }, reached: null, overdue: true })
++  history.push(workout('2026-01-06', 105), workout('2026-01-05', 100))
++  expect(liftGoalProgress(history, goal, '2026-01-07')).toEqual({ best: { w: 105, r: 5 }, reached: '2026-01-05', overdue: false })
++})
+diff --git a/frontend/src/lib/sync-merge.js b/frontend/src/lib/sync-merge.js
+index 598e191..7903648 100644
+--- a/frontend/src/lib/sync-merge.js
++++ b/frontend/src/lib/sync-merge.js
+@@ -498,7 +498,7 @@ const workoutTime = w => Number(w?._ts) || Number(w?.end) || Number(w?.start) ||
+ // What a reset records of the entries it wiped (resetIds), by field: how an entry is named.
+ const bodyweightKey = e => `${e?.d}|${e?.t ?? ''}`
+ const RESET_LISTS = {
+-  workouts: workoutKey, routines: x => x?.id, customEx: x => x?.id, bodyweight: bodyweightKey,
++  liftGoals: x => x?.id, workouts: workoutKey, routines: x => x?.id, customEx: x => x?.id, bodyweight: bodyweightKey,
+   measurements: bodyweightKey, gymCards: x => x?.id, equipProfiles: x => x?.id, favEx: x => x,
+ }
+ const RESET_MAPS = ['exNotes', 'barWeights', 'exAliases', 'exShownName', 'programmes', ...STAMPED_MAPS]
+@@ -605,14 +605,14 @@ export function sinceReset(S, at, ids) {
+ // brings back the workout, routine or custom exercise deleted meanwhile. An edit made after the
+ // removal (the entry's own `_ts`, a weigh-in's `t`) keeps it, as does an add-back stamped later.
+ const DEL_LISTS = {
+-  workouts: workoutKey, routines: x => x?.id, customEx: x => x?.id, bodyweight: e => e?.d,
++  liftGoals: x => x?.id, workouts: workoutKey, routines: x => x?.id, customEx: x => x?.id, bodyweight: e => e?.d,
+   measurements: e => e?.d, gymCards: x => x?.id, equipProfiles: x => x?.id, favEx: x => x,
+ }
+ // When an entry was last edited, to hold against a removal. Entries with no time of their own
+ // (favourites, and cards and profiles saved before they were stamped) count as older than any
+ // removal.
+ const DEL_TIME = {
+-  workouts: workoutTime, routines: x => Number(x?._ts) || 0, customEx: x => Number(x?._ts) || 0,
++  liftGoals: x => Number(x?._ts) || 0, workouts: workoutTime, routines: x => Number(x?._ts) || 0, customEx: x => Number(x?._ts) || 0,
+   bodyweight: e => Number(e?.t) || 0, measurements: e => Number(e?.t) || 0,
+   gymCards: x => Number(x?._ts) || 0, equipProfiles: x => Number(x?._ts) || 0,
+ }
+@@ -720,7 +720,7 @@ function applyDeletions(S, deleted) {
+ // merge of their own are not stamped here; a field nobody stamped follows the newer copy, as before.
+ const OWN_MERGE = new Set([
+   '_ts', '_rev', '_wid', '_wids', '_unstamped', '_prior', 'active', 'unit', 'unitSet', 'resetAt', 'resetIds', 'deleted', 'edited', 'undone', 'routineOrder',
+-  'workouts', 'routines', 'customEx', 'equipProfiles', 'gymCards', 'bodyweight', 'measurements', 'favEx',
++  'workouts', 'routines', 'customEx', 'equipProfiles', 'gymCards', 'liftGoals', 'bodyweight', 'measurements', 'favEx',
+   'exWeights', 'balanceOverrides', 'loadKind', 'plates', 'dbLoad', 'dumbbells', 'stackWeights', 'exUnit', 'dayNotes', 'dayPhotos', 'exMerged', 'exGym', 'sessionTargets', 'exMedia', 'recoverySessions', 'gymNotes', 'journalFolders', 'dayForm', 'activities',
+ ])
+ // Stamped per key instead of whole: one day of the plan, one exercise's note or bar, one programme
+@@ -903,7 +903,7 @@ export function mergeStates(a0, b0, { prefer } = {}) {
+     }
+   }
+   out.workouts.sort(byDayStart)
+-  for (const f of ['routines', 'customEx', 'equipProfiles', 'gymCards']) {
++  for (const f of ['routines', 'customEx', 'equipProfiles', 'gymCards', 'liftGoals']) {
+     if (list(n[f]).length || list(o[f]).length) out[f] = (f === 'routines' ? unionByNeighbours : unionById)(n[f], o[f]).map(clone)
+   }
+   // The routines in the order chosen last (`edited.routineOrder`), the newer copy's without a
+@@ -921,7 +921,7 @@ export function mergeStates(a0, b0, { prefer } = {}) {
+   // are both kept. The same for a custom exercise (a photo added on one device survives a rename
+   // on the other), an equipment profile and a gym card.
+   if (!prefer) {
+-    for (const f of ['routines', 'customEx', 'equipProfiles', 'gymCards']) {
++    for (const f of ['routines', 'customEx', 'equipProfiles', 'gymCards', 'liftGoals']) {
+       if (!out[f]) continue
+       const other = new Map(list(o[f]).filter(x => x?.id != null).map(x => [x.id, x]))
+       out[f] = out[f].map(x => {
+@@ -1210,6 +1210,7 @@ export function stampChange(prev, next, wall = Date.now()) {
+   stampCustomEx(prev?.customEx, next.customEx, now)
+   stampEntries(prev?.equipProfiles, next.equipProfiles, now)
+   stampEntries(prev?.gymCards, next.gymCards, now)
++  stampEntries(prev?.liftGoals, next.liftGoals, now)
+   stampDeletions(prev, next, now)
+   stampEdits(prev, next, now)
+   return now
+diff --git a/frontend/src/locales/ar.js b/frontend/src/locales/ar.js
+index 4b15ca3..2827544 100644
+--- a/frontend/src/locales/ar.js
++++ b/frontend/src/locales/ar.js
+@@ -1,5 +1,10 @@
+ // Arabic UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "Overdue": "متأخر",
++  "Reached on {0}": "تحقق في {0}",
++  "Best: none yet": "الأفضل: لا شيء بعد",
++  "Target date": "التاريخ المستهدف",
++  "Add goal": "أضف هدفًا",
+   // --- What's new after an update, and the update nudge ---
+   "New in {0}": "الجديد في {0}",
+   "Shake your phone in December and the snow goes wild, like a snow globe.": "هزّ هاتفك في ديسمبر وسيجنّ الثلج، تمامًا مثل كرة الثلج.",
+diff --git a/frontend/src/locales/bn.js b/frontend/src/locales/bn.js
+index c9e99e0..209ecd4 100644
+--- a/frontend/src/locales/bn.js
++++ b/frontend/src/locales/bn.js
+@@ -1,5 +1,10 @@
+ // Bengali UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "Overdue": "সময় পেরিয়েছে",
++  "Reached on {0}": "অর্জিত {0}",
++  "Best: none yet": "সেরা: এখনো নেই",
++  "Target date": "লক্ষ্যের তারিখ",
++  "Add goal": "লক্ষ্য যোগ করুন",
+   // --- What's new after an update, and the update nudge ---
+   "New in {0}": "{0}-এ নতুন",
+   "Shake your phone in December and the snow goes wild, like a snow globe.": "ডিসেম্বরে ফোন ঝাঁকান, আর তুষার স্নো গ্লোবের মতো পাগলের মতো ঘুরবে।",
+diff --git a/frontend/src/locales/cs.js b/frontend/src/locales/cs.js
+index 37710eb..91b368d 100644
+--- a/frontend/src/locales/cs.js
++++ b/frontend/src/locales/cs.js
+@@ -1,5 +1,10 @@
+ // Czech UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "Overdue": "Po termínu",
++  "Reached on {0}": "Splněno {0}",
++  "Best: none yet": "Nejlepší: zatím nic",
++  "Target date": "Cílové datum",
++  "Add goal": "Přidat cíl",
+   // --- What's new after an update, and the update nudge ---
+   "New in {0}": "Novinky ve {0}",
+   "Shake your phone in December and the snow goes wild, like a snow globe.": "Zatřes v prosinci telefonem a sníh se rozběsní jako ve sněžítku.",
+diff --git a/frontend/src/locales/da.js b/frontend/src/locales/da.js
+index 548b93b..432e30f 100644
+--- a/frontend/src/locales/da.js
++++ b/frontend/src/locales/da.js
+@@ -1,6 +1,11 @@
+ // Danish UI strings. Keys are the English source strings (see lib/i18n.js).
+ // Started by @jonasdkgit (#1039); the strings the app learnt since were filled in by the maintainer.
+ export default {
++  "Overdue": "Fristen er overskredet",
++  "Reached on {0}": "Nået {0}",
++  "Best: none yet": "Bedst: ingen endnu",
++  "Target date": "Måldato",
++  "Add goal": "Tilføj mål",
+   // --- What's new after an update, and the update nudge ---
+   "New in {0}": "Nyt i {0}",
+   "Shake your phone in December and the snow goes wild, like a snow globe.": "Ryst telefonen i december, og sneen går amok, som i en snekugle.",
+diff --git a/frontend/src/locales/de.js b/frontend/src/locales/de.js
+index ea6f7b9..28ae3df 100644
+--- a/frontend/src/locales/de.js
++++ b/frontend/src/locales/de.js
+@@ -1,5 +1,10 @@
+ // German UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "Overdue": "Überfällig",
++  "Reached on {0}": "Erreicht am {0}",
++  "Best: none yet": "Bestleistung: noch keine",
++  "Target date": "Zieldatum",
++  "Add goal": "Ziel hinzufügen",
+   // --- What's new after an update, and the update nudge ---
+   "New in {0}": "Neu in {0}",
+   "Shake your phone in December and the snow goes wild, like a snow globe.": "Schüttle im Dezember dein Handy und der Schnee spielt verrückt, wie in einer Schneekugel.",
+diff --git a/frontend/src/locales/es.js b/frontend/src/locales/es.js
+index e629f56..2a2e41e 100644
+--- a/frontend/src/locales/es.js
++++ b/frontend/src/locales/es.js
+@@ -1,5 +1,10 @@
+ // Spanish UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "Overdue": "Vencido",
++  "Reached on {0}": "Alcanzado el {0}",
++  "Best: none yet": "Mejor: aún no hay",
++  "Target date": "Fecha objetivo",
++  "Add goal": "Añadir objetivo",
+   // --- What's new after an update, and the update nudge ---
+   "New in {0}": "Novedades de la {0}",
+   "Shake your phone in December and the snow goes wild, like a snow globe.": "Agita el móvil en diciembre y la nieve se vuelve loca, como en una bola de nieve.",
+diff --git a/frontend/src/locales/fa.js b/frontend/src/locales/fa.js
+index 84f76a1..cef0754 100644
+--- a/frontend/src/locales/fa.js
++++ b/frontend/src/locales/fa.js
+@@ -1,5 +1,10 @@
+ // Persian UI strings. Keys are the English source strings.
+ export default {
++  "Overdue": "معوق",
++  "Reached on {0}": "در {0} به دست آمد",
++  "Best: none yet": "بهترین: هنوز هیچ",
++  "Target date": "تاریخ هدف",
++  "Add goal": "افزودن هدف",
+   // --- What's new after an update, and the update nudge ---
+   "New in {0}": "تازه‌های {0}",
+   "Shake your phone in December and the snow goes wild, like a snow globe.": "در دسامبر گوشی‌ات را تکان بده تا برف دیوانه‌وار بچرخد، درست مثل گوی برفی.",
+diff --git a/frontend/src/locales/fr.js b/frontend/src/locales/fr.js
+index 60f80c7..a54432f 100644
+--- a/frontend/src/locales/fr.js
++++ b/frontend/src/locales/fr.js
+@@ -1,5 +1,10 @@
+ // French UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "Overdue": "En retard",
++  "Reached on {0}": "Atteint le {0}",
++  "Best: none yet": "Meilleur : aucun résultat",
++  "Target date": "Date cible",
++  "Add goal": "Ajouter un objectif",
+   // --- What's new after an update, and the update nudge ---
+   "New in {0}": "Nouveau dans la {0}",
+   "Shake your phone in December and the snow goes wild, like a snow globe.": "Secoue ton téléphone en décembre et la neige s’affole, comme dans une boule à neige.",
+diff --git a/frontend/src/locales/hi.js b/frontend/src/locales/hi.js
+index fbd649f..5f624b4 100644
+--- a/frontend/src/locales/hi.js
++++ b/frontend/src/locales/hi.js
+@@ -1,5 +1,10 @@
+ // Hindi UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "Overdue": "समय बीत गया",
++  "Reached on {0}": "{0} को पूरा हुआ",
++  "Best: none yet": "सर्वश्रेष्ठ: अभी नहीं",
++  "Target date": "लक्ष्य की तारीख",
++  "Add goal": "लक्ष्य जोड़ें",
+   // --- What's new after an update, and the update nudge ---
+   "New in {0}": "{0} में नया",
+   "Shake your phone in December and the snow goes wild, like a snow globe.": "दिसंबर में फ़ोन हिलाइए और बर्फ़ बर्फ़ीले गोले की तरह झूम उठेगी।",
+diff --git a/frontend/src/locales/hu.js b/frontend/src/locales/hu.js
+index ecd3548..6fd032d 100644
+--- a/frontend/src/locales/hu.js
++++ b/frontend/src/locales/hu.js
+@@ -1,5 +1,10 @@
+ // Hungarian UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "Overdue": "Lejárt",
++  "Reached on {0}": "Elérve: {0}",
++  "Best: none yet": "Legjobb: még nincs",
++  "Target date": "Céldátum",
++  "Add goal": "Cél hozzáadása",
+   // --- What's new after an update, and the update nudge ---
+   "New in {0}": "Újdonságok: {0}",
+   "Shake your phone in December and the snow goes wild, like a snow globe.": "Rázd meg decemberben a telefonod, és megvadul a hó, mint egy hógömbben.",
+diff --git a/frontend/src/locales/id.js b/frontend/src/locales/id.js
+index 344caba..a6d72cc 100644
+--- a/frontend/src/locales/id.js
++++ b/frontend/src/locales/id.js
+@@ -1,5 +1,10 @@
+ // Indonesian UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "Overdue": "Terlambat",
++  "Reached on {0}": "Tercapai pada {0}",
++  "Best: none yet": "Terbaik: belum ada",
++  "Target date": "Tanggal target",
++  "Add goal": "Tambah target",
+   // --- What's new after an update, and the update nudge ---
+   "New in {0}": "Baru di {0}",
+   "Shake your phone in December and the snow goes wild, like a snow globe.": "Guncang ponselmu di bulan Desember dan saljunya mengamuk, seperti di bola salju.",
+diff --git a/frontend/src/locales/it.js b/frontend/src/locales/it.js
+index a378a6a..c865afd 100644
+--- a/frontend/src/locales/it.js
++++ b/frontend/src/locales/it.js
+@@ -2,6 +2,11 @@
+ export const metadata = { description: 'Diario personale di allenamento e peso corporeo' }
+ 
+ export default {
++  "Overdue": "Scaduto",
++  "Reached on {0}": "Raggiunto il {0}",
++  "Best: none yet": "Migliore: nessuno per ora",
++  "Target date": "Data obiettivo",
++  "Add goal": "Aggiungi obiettivo",
+   // --- What's new after an update, and the update nudge ---
+   "New in {0}": "Novità della {0}",
+   "Shake your phone in December and the snow goes wild, like a snow globe.": "Scuoti il telefono a dicembre e la neve impazzisce, come in una palla di neve.",
+diff --git a/frontend/src/locales/ja.js b/frontend/src/locales/ja.js
+index a7c9f8b..c10a76d 100644
+--- a/frontend/src/locales/ja.js
++++ b/frontend/src/locales/ja.js
+@@ -1,5 +1,10 @@
+ // Japanese UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "Overdue": "期限切れ",
++  "Reached on {0}": "{0} に達成",
++  "Best: none yet": "最高: まだありません",
++  "Target date": "目標日",
++  "Add goal": "目標を追加",
+   // --- What's new after an update, and the update nudge ---
+   "New in {0}": "{0}の新機能",
+   "Shake your phone in December and the snow goes wild, like a snow globe.": "12月にスマホを振ると、スノードームのように雪が舞い上がります。",
+diff --git a/frontend/src/locales/ko.js b/frontend/src/locales/ko.js
+index 6ce5b48..b050e9b 100644
+--- a/frontend/src/locales/ko.js
++++ b/frontend/src/locales/ko.js
+@@ -1,5 +1,10 @@
+ // Korean UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "Overdue": "기한 지남",
++  "Reached on {0}": "{0}에 달성",
++  "Best: none yet": "최고 기록: 아직 없음",
++  "Target date": "목표 날짜",
++  "Add goal": "목표 추가",
+   // --- What's new after an update, and the update nudge ---
+   "New in {0}": "{0}의 새로운 기능",
+   "Shake your phone in December and the snow goes wild, like a snow globe.": "12월에 휴대폰을 흔들면 스노볼처럼 눈이 휘몰아쳐요.",
+diff --git a/frontend/src/locales/lt.js b/frontend/src/locales/lt.js
+index 774e9bb..649ae42 100644
+--- a/frontend/src/locales/lt.js
++++ b/frontend/src/locales/lt.js
+@@ -1,5 +1,10 @@
+ // Lithuanian UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "Overdue": "Pavėluota",
++  "Reached on {0}": "Pasiekta {0}",
++  "Best: none yet": "Geriausias: dar nėra",
++  "Target date": "Tikslo data",
++  "Add goal": "Pridėti tikslą",
+   // --- What's new after an update, and the update nudge ---
+   "New in {0}": "Kas naujo {0}",
+   "Shake your phone in December and the snow goes wild, like a snow globe.": "Gruodį pakratyk telefoną ir sniegas pasiutiškai sukasi, kaip sniego rutulyje.",
+diff --git a/frontend/src/locales/pl.js b/frontend/src/locales/pl.js
+index 700ec97..a87fa3e 100644
+--- a/frontend/src/locales/pl.js
++++ b/frontend/src/locales/pl.js
+@@ -1,5 +1,10 @@
+ // Polish UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "Overdue": "Po terminie",
++  "Reached on {0}": "Osiągnięto {0}",
++  "Best: none yet": "Najlepszy: brak",
++  "Target date": "Data docelowa",
++  "Add goal": "Dodaj cel",
+   // --- What's new after an update, and the update nudge ---
+   "New in {0}": "Nowości w {0}",
+   "Shake your phone in December and the snow goes wild, like a snow globe.": "Potrząśnij telefonem w grudniu, a śnieg oszaleje jak w śnieżnej kuli.",
+diff --git a/frontend/src/locales/pt-BR.js b/frontend/src/locales/pt-BR.js
+index 29d0b5e..6976a33 100644
+--- a/frontend/src/locales/pt-BR.js
++++ b/frontend/src/locales/pt-BR.js
+@@ -4473,4 +4473,10 @@ export const PT_BR_OVERRIDES = {
+   "Save workout": "Salvar treino",
+ }
+ 
+-export default { ...pt, ...PT_BR_OVERRIDES }
++export default {
++  "Overdue": "Atrasada",
++  "Reached on {0}": "Alcançada em {0}",
++  "Best: none yet": "Melhor: ainda não há",
++  "Target date": "Data da meta",
++  "Add goal": "Adicionar meta",
++ ...pt, ...PT_BR_OVERRIDES }
+diff --git a/frontend/src/locales/pt.js b/frontend/src/locales/pt.js
+index c5edea5..8d5edb7 100644
+--- a/frontend/src/locales/pt.js
++++ b/frontend/src/locales/pt.js
+@@ -1,5 +1,10 @@
+ // Portuguese UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "Overdue": "Em atraso",
++  "Reached on {0}": "Atingido em {0}",
++  "Best: none yet": "Melhor: nenhum ainda",
++  "Target date": "Data do objetivo",
++  "Add goal": "Adicionar objetivo",
+   // --- What's new after an update, and the update nudge ---
+   "New in {0}": "Novidades da {0}",
+   "Shake your phone in December and the snow goes wild, like a snow globe.": "Abane o telemóvel em dezembro e a neve fica louca, como num globo de neve.",
+diff --git a/frontend/src/locales/ru.js b/frontend/src/locales/ru.js
+index 0b33a0b..a2dad73 100644
+--- a/frontend/src/locales/ru.js
++++ b/frontend/src/locales/ru.js
+@@ -1,5 +1,10 @@
+ // Russian UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "Overdue": "Просрочено",
++  "Reached on {0}": "Достигнуто {0}",
++  "Best: none yet": "Лучший: пока нет",
++  "Target date": "Дата цели",
++  "Add goal": "Добавить цель",
+   // --- What's new after an update, and the update nudge ---
+   "New in {0}": "Новое в {0}",
+   "Shake your phone in December and the snow goes wild, like a snow globe.": "Встряхните телефон в декабре, и снег закружится, как в снежном шаре.",
+diff --git a/frontend/src/locales/sv.js b/frontend/src/locales/sv.js
+index 4837236..9f31b9e 100644
+--- a/frontend/src/locales/sv.js
++++ b/frontend/src/locales/sv.js
+@@ -1,5 +1,10 @@
+ // Swedish UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "Overdue": "Försenat",
++  "Reached on {0}": "Uppnått {0}",
++  "Best: none yet": "Bäst: inget ännu",
++  "Target date": "Måldatum",
++  "Add goal": "Lägg till mål",
+   // --- What's new after an update, and the update nudge ---
+   "New in {0}": "Nytt i {0}",
+   "Shake your phone in December and the snow goes wild, like a snow globe.": "Skaka telefonen i december så går snön bananas, som i en snöglob.",
+diff --git a/frontend/src/locales/th.js b/frontend/src/locales/th.js
+index fbf0aa6..d3a46d6 100644
+--- a/frontend/src/locales/th.js
++++ b/frontend/src/locales/th.js
+@@ -1,5 +1,10 @@
+ // Thai UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "Overdue": "เลยกำหนด",
++  "Reached on {0}": "สำเร็จเมื่อ {0}",
++  "Best: none yet": "ดีที่สุด: ยังไม่มี",
++  "Target date": "วันที่ตั้งเป้า",
++  "Add goal": "เพิ่มเป้าหมาย",
+   // --- What's new after an update, and the update nudge ---
+   "New in {0}": "มีอะไรใหม่ใน {0}",
+   "Shake your phone in December and the snow goes wild, like a snow globe.": "เขย่ามือถือในเดือนธันวาคม แล้วหิมะจะหมุนวนเหมือนในลูกแก้วหิมะ",
+diff --git a/frontend/src/locales/tr.js b/frontend/src/locales/tr.js
+index fd20bb6..f3b277e 100644
+--- a/frontend/src/locales/tr.js
++++ b/frontend/src/locales/tr.js
+@@ -1,5 +1,10 @@
+ // Turkish UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "Overdue": "Süresi doldu",
++  "Reached on {0}": "{0} tarihinde ulaşıldı",
++  "Best: none yet": "En iyi: henüz yok",
++  "Target date": "Hedef tarihi",
++  "Add goal": "Hedef ekle",
+   // --- What's new after an update, and the update nudge ---
+   "New in {0}": "{0} sürümünde yeni",
+   "Shake your phone in December and the snow goes wild, like a snow globe.": "Aralıkta telefonunu salla, kar tıpkı bir kar küresindeki gibi çılgına dönsün.",
+diff --git a/frontend/src/locales/uk.js b/frontend/src/locales/uk.js
+index 4688e34..f90f82e 100644
+--- a/frontend/src/locales/uk.js
++++ b/frontend/src/locales/uk.js
+@@ -1,5 +1,10 @@
+ // Ukrainian UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "Overdue": "Прострочено",
++  "Reached on {0}": "Досягнуто {0}",
++  "Best: none yet": "Найкращий: поки немає",
++  "Target date": "Дата цілі",
++  "Add goal": "Додати ціль",
+   // --- What's new after an update, and the update nudge ---
+   "New in {0}": "Нове у {0}",
+   "Shake your phone in December and the snow goes wild, like a snow globe.": "Струсніть телефон у грудні, і сніг закружляє, як у сніговій кулі.",
+diff --git a/frontend/src/locales/vi.js b/frontend/src/locales/vi.js
+index d96828a..b73d1e0 100644
+--- a/frontend/src/locales/vi.js
++++ b/frontend/src/locales/vi.js
+@@ -1,5 +1,10 @@
+ // Vietnamese UI strings. Generated for openGym.
+ export default {
++  "Overdue": "Quá hạn",
++  "Reached on {0}": "Đạt vào {0}",
++  "Best: none yet": "Tốt nhất: chưa có",
++  "Target date": "Ngày mục tiêu",
++  "Add goal": "Thêm mục tiêu",
+   // --- What's new after an update, and the update nudge ---
+   "New in {0}": "Có gì mới trong {0}",
+   "Shake your phone in December and the snow goes wild, like a snow globe.": "Lắc điện thoại vào tháng Mười Hai và tuyết sẽ quay cuồng như trong quả cầu tuyết.",
+diff --git a/frontend/src/locales/zh-TW.js b/frontend/src/locales/zh-TW.js
+index 2fe7ce7..9a46825 100644
+--- a/frontend/src/locales/zh-TW.js
++++ b/frontend/src/locales/zh-TW.js
+@@ -1,4 +1,9 @@
+ export default {
++  "Overdue": "已逾期",
++  "Reached on {0}": "於 {0} 達成",
++  "Best: none yet": "最佳：尚無",
++  "Target date": "目標日期",
++  "Add goal": "新增目標",
+   // --- What's new after an update, and the update nudge ---
+   "New in {0}": "{0} 新功能",
+   "Shake your phone in December and the snow goes wild, like a snow globe.": "十二月搖一搖手機，雪花就會像雪花球裡一樣狂舞。",
+diff --git a/frontend/src/locales/zh.js b/frontend/src/locales/zh.js
+index 2408ee2..128fcb2 100644
+--- a/frontend/src/locales/zh.js
++++ b/frontend/src/locales/zh.js
+@@ -1,5 +1,10 @@
+ // Simplified Chinese UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "Overdue": "已过期",
++  "Reached on {0}": "于 {0} 达成",
++  "Best: none yet": "最佳：暂无",
++  "Target date": "目标日期",
++  "Add goal": "添加目标",
+   // --- What's new after an update, and the update nudge ---
+   "New in {0}": "{0} 新功能",
+   "Shake your phone in December and the snow goes wild, like a snow globe.": "十二月摇一摇手机，雪花就会像水晶球里一样狂舞。",
+diff --git a/frontend/src/store/useStore.js b/frontend/src/store/useStore.js
+index e439a50..b4f1acb 100644
+--- a/frontend/src/store/useStore.js
++++ b/frontend/src/store/useStore.js
+@@ -125,7 +125,7 @@ export const DEF = {
+   // running ({ id, startedOn, pausedOn?, cycle, bump, saved }) or null. Starting one writes its
+   // schedule into `week` or `rotation` above, so everything that reads those follows it.
+   programmes: {}, programme: null,
+-  exWeights: {}, workouts: [], active: null, customEx: [], gifSize: 'full',
++  exWeights: {}, workouts: [], liftGoals: [], active: null, customEx: [], gifSize: 'full',
+   // Stats activity heatmap metric. Profiles without this key continue to open on time.
+   heatmapMetric: 'time',
+   // Settings → Units → "Count warm-ups in volume" (#719): off keeps volume to work sets.
+diff --git a/frontend/src/views/Goals.jsx b/frontend/src/views/Goals.jsx
+new file mode 100644
+index 0000000..deaea3d
+--- /dev/null
++++ b/frontend/src/views/Goals.jsx
+@@ -0,0 +1,68 @@
++import { useState } from 'react'
++import { Link } from 'react-router-dom'
++import { Button } from '../components/ui.jsx'
++import { useStore } from '../store/useStore.js'
++import { CATALOGUE, exOr } from '../lib/exercises.js'
++import { fmtNum, todayISO, uid } from '../lib/format.js'
++import { t } from '../lib/i18n.js'
++import { liftGoalProgress, upcomingLiftGoals } from '../lib/lift-goals.js'
++
++const target = (goal, unit) => `${fmtNum(goal.w)} ${unit} × ${goal.r}`
++
++export function GoalsCard({ state }) {
++  const goals = upcomingLiftGoals(state, todayISO())
++  if (!goals.length) return null
++  return <section className="card">
++    <h2><Link to="/goals">{t('Goals')}</Link></h2>
++    {goals.map(goal => <div className="row between" key={goal.id}>
++      <span className="capitalize">{exOr(goal.ex).n}</span><span>{target(goal, state.unit)}</span>
++    </div>)}
++  </section>
++}
++
++export function Goals() {
++  const state = useStore(s => s.S)
++  const update = useStore(s => s.update)
++  const [draft, edit] = useState(null)
++  const today = todayISO()
++  const commit = event => {
++    event.preventDefault()
++    const { id, ex, w, r, by, created } = draft
++    if (!ex || !(Number(w) > 0) || !Number.isInteger(Number(r)) || !(Number(r) > 0)) return
++    const goal = { id: id || uid(), ex, w: Number(w), r: Number(r), by: by || null, created: created ?? Date.now() }
++    update(s => { s.liftGoals = [...(s.liftGoals || []).filter(row => row.id !== id), goal] })
++    edit(null)
++  }
++  return <div className="narrow">
++    <div className="hdr"><h1>{t('Goals')}</h1>
++      <Button variant="primary" onClick={() => edit({ ex: '', w: '', r: '', by: '' })}>{t('Add goal')}</Button>
++    </div>
++    {draft && <form className="card" onSubmit={commit}>
++      <label>{t('Exercise')}<select required value={draft.ex} onChange={event => edit({ ...draft, ex: event.target.value })}>
++        <option value="">{t('Exercise')}</option>
++        {[...(state.customEx || []), ...CATALOGUE].map(exercise => <option key={exercise.id} value={exercise.id}>{exercise.n}</option>)}
++      </select></label>
++      <label>{t('Weight')}<input type="number" required min="0.001" step="any" value={draft.w}
++        onChange={event => edit({ ...draft, w: event.target.value })} /></label>
++      <label>{t('Reps')}<input type="number" required min="1" value={draft.r}
++        onChange={event => edit({ ...draft, r: event.target.value })} /></label>
++      <label>{t('Target date')}<input type="date" value={draft.by || ''}
++        onChange={event => edit({ ...draft, by: event.target.value })} /></label>
++      <Button variant="primary" type="submit">{t('Save')}</Button>
++      <Button type="button" onClick={() => edit(null)}>{t('Cancel')}</Button>
++    </form>}
++    {(state.liftGoals || []).map(goal => {
++      const { best, reached, overdue } = liftGoalProgress(state.workouts, goal, today)
++      return <article className="card" key={goal.id}>
++        <h2 className="capitalize">{exOr(goal.ex).n}</h2>
++        <p>{target(goal, state.unit)}</p>
++        <p>{best ? t('Best: {0}', target(best, state.unit)) : t('Best: none yet')}</p>
++        {reached ? <p>{t('Reached on {0}', reached)}</p> : overdue ? <p>{t('Overdue')}</p> : null}
++        <div className="row">
++          <Button onClick={() => edit(goal)}>{t('Edit')}</Button>
++          <Button onClick={() => update(s => { s.liftGoals = s.liftGoals.filter(row => row.id !== goal.id) })}>{t('Remove')}</Button>
++        </div>
++      </article>
++    })}
++  </div>
++}
+diff --git a/frontend/src/views/Home.jsx b/frontend/src/views/Home.jsx
+index 6d7a287..ec5f0c8 100644
+--- a/frontend/src/views/Home.jsx
++++ b/frontend/src/views/Home.jsx
+@@ -1,3 +1,4 @@
++import { GoalsCard } from './Goals.jsx'
+ import TrainerNotice from '../components/TrainerNotice.jsx'
+ import { lookOnStart } from '../components/WhatsNew.jsx'
+ import { useEffect, useMemo, useState } from 'react'
+@@ -153,6 +154,7 @@ export default function Home() {
+     ? [...loggedToday].sort((a, b) => (a.start || 0) - (b.start || 0)) : null
+ 
+   return <div className="narrow">
++    <GoalsCard state={S} />
+     <div className="hdr">
+       <SeasonDeco spot="header-bats" />
+       <div><h1>{user ? t('Hi {0}', user.name) : 'openGym'}</h1><div className="sub">{today.toLocaleDateString(dateLocale(), { weekday: 'long', day: 'numeric', month: 'long' })}</div></div>

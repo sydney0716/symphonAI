@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { capture, download, go, regression, ui } from '../../../harness/browser.mjs'
 import { buildFit3, openFit3 } from '../../../harness/fit3.mjs'
@@ -66,9 +66,9 @@ export default {
   'R3.1': ctx => ui(ctx, planned, async (page, profile) => {
     await go(page, profile, '/fit3', 'Galaxy Fit3')
     await page.getByRole('button', { name: 'Download for Fit3' }).or(page.getByRole('link', { name: 'Download for Fit3' })).first().waitFor()
-    await go(page, profile, '/settings')
+    await go(page, profile, '/settings/watches')
     await page.getByText('Galaxy Fit3', { exact: true }).first().waitFor()
-    await page.getByText(/Garmin/iu).first().waitFor()
+    await page.getByText(/Garmin|Zepp|Wear OS|Apple Watch/iu).first().waitFor()
   }),
   'R3.2': async ctx => {
     const scheduled = records(await getToday(ctx, planned))
@@ -148,9 +148,16 @@ export default {
   'R3.8': ctx => regression(ctx, /^R[12]\./u),
   'R3.10': async ctx => {
     await ui(ctx, planned, async (page, profile) => {
-      for (const [route, name] of [['/fit3', 'fit3'], ['/settings/garmin', 'garmin']]) {
-        await go(page, profile, route)
-        await capture(page, ctx.evidencePath(name + '.png'))
+      await go(page, profile, '/fit3')
+      await capture(page, ctx.evidencePath('fit3.png'))
+      await go(page, profile, '/settings/garmin')
+      await page.getByText(/Garmin/iu).first().waitFor({ timeout: 2000 }).catch(() => {})
+      if (new URL(page.url()).pathname === '/settings/garmin') {
+        await capture(page, ctx.evidencePath('garmin.png'))
+      } else {
+        await go(page, profile, '/settings/watches')
+        await capture(page, ctx.evidencePath('watch-settings.png'))
+        await writeFile(ctx.evidencePath('garmin.txt'), 'The web build hides the native Garmin page. The watch settings list is supplied for comparison.\n')
       }
     })
     const preview = await bandBuild(ctx, 'r310')

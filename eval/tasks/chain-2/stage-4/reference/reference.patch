@@ -1,0 +1,30 @@
+--- a/api/library/routes.js
++++ b/api/library/routes.js
+@@ -314,7 +314,9 @@
+           if (it.status !== 'removed' && it.status !== 'withdrawn') it.status = 'withdrawn';
+           for (const h of it.media || []) theirs.add(h);
+           it.ownerGone = true; it.updatedAt = Date.now();
+-          it.payload = {}; it.media = []; it.title = ''; it.desc = ''; it.src = null;
++          // The hashes stay (they say nothing about anyone): an admin can still remove a reported
++          // item, which blocks those bytes and takes the importers' copies.
++          it.payload = {}; it.title = ''; it.desc = ''; it.src = null;
+         }
+         if ((it.importers || []).includes(uid)) it.importers = it.importers.filter(x => x !== uid);
+         if (it.copies?.[uid]) delete it.copies[uid];
+--- a/api/test/server-library.test.js
++++ b/api/test/server-library.test.js
+@@ -351,8 +351,13 @@
+   const items = JSON.parse(fs.readFileSync(path.join(h.dataDir, 'shared', 'items.json'), 'utf8')).items;
+   const row = items.find(i => i.id === s.body.id);
+   assert.equal(row.status, 'withdrawn');
+-  assert.deepEqual([row.title, row.payload, row.media], ['', {}, []]);
++  assert.deepEqual([row.title, row.payload], ['', {}]);
+   assert.ok(!JSON.stringify(items).includes('Beep'));
++  // An admin can still remove it: the bytes are blocked and Ben's copy goes.
++  const rm = await h.call('u_admin', 'POST', `/api/admin/shared/${s.body.id}`, { action: 'remove', reason: 'licensed music' });
++  assert.equal(rm.status, 200, JSON.stringify(rm.body));
++  assert.equal(rm.body.copiesRemoved, 1);
++  assert.equal((await h.raw('u_ben', `/api/media/${M.sha(sound)}`)).status, 404);
+ });
+ 
+ test('an admin removal takes the copy an import made, never the importer\'s own upload of the same file', async t => {

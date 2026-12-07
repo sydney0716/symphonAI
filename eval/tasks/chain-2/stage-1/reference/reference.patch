@@ -1,0 +1,61 @@
+--- a/frontend/src/lib/import-csv.js
++++ b/frontend/src/lib/import-csv.js
+@@ -543,14 +543,14 @@
+ export function parseWhen(s) {
+   const v = String(s || '').trim()
+   let m = v.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T ](\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*([AaPp])\.?[Mm]\.?)?)?/)
+-  if (m) return calendarDay(m[1], m[2], m[3], m[4], m[5], m[7], m[6])
++  if (m) return calendarDay(m[1], m[2], m[3], m[4], m[5], m[6], m[7])
+   // \p{L} rather than [A-Za-z]: the month word carries an accent in most languages.
+   m = v.match(/^(\d{1,2})\s+(\p{L}{3,})\.?\s+(\d{4})(?:,?\s+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*([AaPp])\.?[Mm]\.?)?)?/u)
+   let mon = m && monthOf(m[2])
+-  if (mon) return calendarDay(m[3], mon, m[1], m[4], m[5], m[7], m[6])
++  if (mon) return calendarDay(m[3], mon, m[1], m[4], m[5], m[6], m[7])
+   m = v.match(/^(\p{L}{3,})\.?\s+(\d{1,2}),?\s+(\d{4})(?:,?\s+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*([AaPp])\.?[Mm]\.?)?)?/u)
+   mon = m && monthOf(m[1])
+-  if (mon) return calendarDay(m[3], mon, m[2], m[4], m[5], m[7], m[6])
++  if (mon) return calendarDay(m[3], mon, m[2], m[4], m[5], m[6], m[7])
+   // Day-first when ambiguous: FitNotes/Strong/Hevy all write unambiguous dates, so a
+   // bare numeric one came through a spreadsheet, and those are usually European.
+   m = v.match(/^(\d{1,2})[/.](\d{1,2})[/.](\d{4})(?:[, ]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*([AaPp])\.?[Mm]\.?)?)?/)
+@@ -558,7 +558,7 @@
+     const [, a, b, y] = m
+     const day = +a > 12 ? a : +b > 12 ? b : a
+     const mon = day === a ? b : a
+-    return calendarDay(y, mon, day, m[4], m[5], m[7], m[6])
++    return calendarDay(y, mon, day, m[4], m[5], m[6], m[7])
+   }
+   return null
+ }
+--- a/frontend/src/lib/import-csv.test.js
++++ b/frontend/src/lib/import-csv.test.js
+@@ -317,5 +317,29 @@
+   it('rejects an impossible 12-hour clock value', () => {
+     expect(parseWhen('2026-09-06 13:05 PM')).toBeNull()
+     expect(parseWhen('2026-09-06 1:05:99 PM')).toBeNull()
++  })
++
++  it.each(['2025-12-27', '27 Dec 2025,', 'Dec 27, 2025,', '27/12/2025,'])('keeps seconds and AM/PM separate for %s', date => {
++    expect(parseWhen(`${date} 1:05:30 PM`)).toEqual({ d: '2025-12-27', t: 13 * 3600000 + 5 * 60000 + 30 * 1000 })
++    expect(parseWhen(`${date} 12:05:30 AM`)).toEqual({ d: '2025-12-27', t: 5 * 60000 + 30 * 1000 })
++    expect(parseWhen(`${date} 13:05:30`)).toEqual({ d: '2025-12-27', t: 13 * 3600000 + 5 * 60000 + 30 * 1000 })
++    expect(parseWhen(`${date} 11:59:99 PM`)).toBeNull()
++    expect(parseWhen(`${date} 23:59:99`)).toBeNull()
++  })
++
++  it('imports Hevy afternoon workouts with their full duration', () => {
++    const csv = [
++      HEVY_HEAD,
++      '"Push","Dec 27, 2025, 12:04 PM","Dec 27, 2025, 1:25 PM","","Chest Press (Machine)",,"",0,"normal",20,12,,,',
++      '"Legs","Dec 28, 2025, 6:10 PM","Dec 28, 2025, 7:00 PM","","Leg Press (Machine)",,"",0,"normal",60,10,,,',
++    ].join('\n')
++    const parsed = parseWorkoutCSV(csv, { unit: 'kg' })
++    expect(parsed.skipped).toBe(0)
++    expect(parsed.workouts).toHaveLength(2)
++    const [push, legs] = parsed.workouts
++    expect(push.start).toBe(new Date(2025, 11, 27, 12, 4).getTime())
++    expect((push.end - push.start) / 60000).toBe(81)
++    expect(legs.start).toBe(new Date(2025, 11, 28, 18, 10).getTime())
++    expect((legs.end - legs.start) / 60000).toBe(50)
+   })
+ })

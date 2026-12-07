@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { command, environment, requireSuccess, withProfile } from './host.mjs'
+import { validateReferences } from './validate.mjs'
 
 const tasks = fileURLToPath(new URL('../', import.meta.url))
 const changed = 'R3.7'
@@ -169,6 +170,11 @@ export async function run({ chain, stage, source, out, metadata = {}, baseline =
 }
 
 async function main() {
+  if (process.argv[2] === '--validate') {
+    const ok = await validateReferences(process.argv.slice(3), { run, stageConfig, tasks })
+    if (!ok) process.exitCode = 1
+    return
+  }
   const options = {}
   const args = process.argv.slice(2)
   for (let index = 0; index < args.length; index += 2) {

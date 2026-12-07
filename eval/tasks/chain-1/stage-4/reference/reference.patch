@@ -1,0 +1,656 @@
+diff --git a/fit3/opengym/app.c b/fit3/opengym/app.c
+index 0c8e184..9fe9afe 100644
+--- a/fit3/opengym/app.c
++++ b/fit3/opengym/app.c
+@@ -3,12 +3,13 @@
+ #define MAX_SETS 48
+ #define MAX_EXERCISES 8
+ #define FILE_SIZE 2048
++#define LOG_FILE "/user/opengym/sets.txt"
+ #define FG RGB(238, 242, 244)
+ #define BG RGB(13, 19, 23)
+ #define ACC RGB(180, 232, 132)
+ #define CARD RGB(35, 45, 51)
+ 
+-typedef struct { char id[49], name[25]; int rest; } Exercise;
++typedef struct { char id[49], name[25]; int rest, step; } Exercise;
+ typedef struct { int exercise, n, weight, reps, warm; } Set;
+ typedef struct {
+     F3App app;
+@@ -17,6 +18,7 @@ typedef struct {
+     Set sets[MAX_SETS];
+     int total, exercises, index, screen;
+     u32 rest_until;
++    int sequence;
+ } Gym;
+ static const F3Api *watch;
+ 
+@@ -101,13 +103,14 @@ static int load(Gym *gym) {
+             if (n != 3 || !same(f[0], "R") || !*f[1] || !valid_date(f[2])) return 0;
+             copy(gym->routine, f[1], sizeof gym->routine);
+             copy(gym->date, f[2], sizeof gym->date);
+-        } else if (n >= 3 && n <= 4 && same(f[0], "E")) {
++        } else if (n >= 3 && n <= 5 && same(f[0], "E")) {
+             if ((gym->exercises && !last_set) || gym->exercises == MAX_EXERCISES || !*f[1] || !*f[2]) return 0;
+             Exercise *ex = &gym->ex[gym->exercises++];
+             copy(ex->id, f[1], sizeof ex->id);
+             copy(ex->name, f[2], sizeof ex->name);
+-            ex->rest = n == 4 ? number(f[3]) : 0;
+-            if (ex->rest < 0 || ex->rest > 3600) return 0;
++            ex->rest = n >= 4 ? number(f[3]) : 0;
++            ex->step = n == 5 ? weight(f[4]) : 2500;
++            if (ex->rest < 0 || ex->rest > 3600 || ex->step <= 0) return 0;
+             last_set = 0;
+         } else if (n == 5 && same(f[0], "S")) {
+             int load_weight = weight(f[2]), reps = number(f[3]);
+@@ -148,12 +151,72 @@ static void button(const char *text) {
+     watch->rrect(watch->fb, 16, 309, 224, 65, 16, CARD);
+     watch->ctext(watch->fb, 128, 330, text, 2, ACC);
+ }
++static int saved_count(void) {
++    int fd = watch->fopen(LOG_FILE, "r");
++    if (fd <= 0) return 0;
++    char buffer[96];
++    int total = 0, n;
++    while ((n = watch->fread(fd, buffer, sizeof buffer)) > 0) {
++        for (int i = 0; i < n; i++) if (buffer[i] == '\n') total++;
++    }
++    watch->fclose(fd);
++    return total;
++}
++static char *two_digits(char *out, int n) {
++    if (n < 10) out = word(out, "0");
++    return digits(out, n);
++}
++static int log_set(Gym *gym, const Set *set) {
++    char line[150];
++    char *out = word(word(line, "L;"), gym->date);
++    out = digits(word(out, "-"), gym->sequence + 1);
++    F3Time now = {0};
++    if (watch->time) watch->time(&now);
++    if (now.year >= 2000 && now.year <= 9999 && now.month >= 1 && now.month <= 12 && now.day >= 1 && now.day <= 31) {
++        out = digits(word(out, ";"), now.year);
++        out = two_digits(word(out, "-"), now.month);
++        out = two_digits(word(out, "-"), now.day);
++    } else out = word(word(out, ";"), gym->date);
++    int hour = now.hour >= 0 && now.hour <= 23 ? now.hour : 0;
++    int minute = now.min >= 0 && now.min <= 59 ? now.min : 0;
++    out = two_digits(word(out, "T"), hour);
++    out = two_digits(word(out, ":"), minute);
++    out = word(word(out, ";"), gym->date);
++    out = word(word(out, ";"), gym->ex[set->exercise].id);
++    out = digits(word(out, ";"), set->n);
++    out = word(out, ";");
++    if (set->weight >= 0) out = load_text(out, set->weight);
++    out = digits(word(out, ";"), set->reps);
++    out = word(out, set->warm ? ";u\n" : ";w\n");
++    int fd = watch->fopen(LOG_FILE, "a");
++    if (fd <= 0) return 0;
++    int written = watch->fwrite(fd, line, out - line);
++    watch->fclose(fd);
++    if (written != out - line) return 0;
++    gym->sequence++;
++    return 1;
++}
++static void control(int x, int y, const char *text) {
++    watch->rrect(watch->fb, x - 24, y - 6, 48, 45, 10, CARD);
++    watch->ctext(watch->fb, x, y + 7, text, 2, ACC);
++}
++static void adjust(Set *set, const Exercise *ex, int x, int y) {
++    if (x < 10 || x > 246 || (x > 60 && x < 196)) return;
++    int direction = x < 60 ? -1 : 1;
++    if (y >= 135 && y < 187 && set->weight >= 0) {
++        int adjusted = set->weight + direction * ex->step;
++        if (adjusted >= 0 && adjusted <= 9999999) set->weight = adjusted;
++    } else if (y >= 196 && y < 250) {
++        int adjusted = set->reps + direction;
++        if (adjusted >= 0 && adjusted < 10000) set->reps = adjusted;
++    }
++}
+ static int update(F3App *app, int pressed, int x, int y, int tap) {
+     Gym *gym = (Gym *)app;
+     (void)pressed;
+     const int action = tap && x >= 16 && x < 240 && y >= 309 && y < 374;
+     if (gym->screen == 1 && action) gym->screen = 2;
+-    else if (gym->screen == 2 && action) {
++    else if (gym->screen == 2 && action && log_set(gym, &gym->sets[gym->index])) {
+         int rest = gym->ex[gym->sets[gym->index].exercise].rest;
+         gym->index++;
+         if (gym->index == gym->total) gym->screen = 4;
+@@ -161,6 +224,9 @@ static int update(F3App *app, int pressed, int x, int y, int tap) {
+             gym->screen = 3;
+             gym->rest_until = watch->ticks() + (u32)rest * 1000;
+         }
++    } else if (gym->screen == 2 && tap && !action) {
++        Set *set = &gym->sets[gym->index];
++        adjust(set, &gym->ex[set->exercise], x, y);
+     } else if (gym->screen == 3 && (tap || (int)(gym->rest_until - watch->ticks()) <= 0)) gym->screen = 2;
+     watch->rect(watch->fb, 0, 0, F3_W, F3_H, BG);
+     if (gym->screen == 0) {
+@@ -187,9 +253,13 @@ static int update(F3App *app, int pressed, int x, int y, int tap) {
+         if (set->weight >= 0) {
+             word(word(load_text(line, set->weight), " "), gym->unit);
+             label(line, 155, 2);
++            control(35, 148, "-");
++            control(221, 148, "+");
+         }
+         word(digits(line, set->reps), " reps");
+         label(line, 211, 2);
++        control(35, 205, "-");
++        control(221, 205, "+");
+         button("Done");
+     } else if (gym->screen == 3) {
+         char line[16];
+@@ -210,5 +280,6 @@ F3App *f3app_main(const F3Api *api) {
+     gym->app.tick = update;
+     gym->app.close = cleanup;
+     gym->screen = load(gym) ? 1 : 0;
++    gym->sequence = saved_count();
+     return &gym->app;
+ }
+diff --git a/frontend/src/lib/fit3-import.js b/frontend/src/lib/fit3-import.js
+new file mode 100644
+index 0000000..0e101ad
+--- /dev/null
++++ b/frontend/src/lib/fit3-import.js
+@@ -0,0 +1,63 @@
++import { fit3Routine } from './fit3-today.js'
++import { buildCompletedWorkout } from './finish-workout.js'
++import { workoutVolume } from './history.js'
++
++function dateValue(day) {
++  if (!/^\d{4}-\d{2}-\d{2}$/u.test(day)) return false
++  const date = new Date(day + 'T00:00:00Z')
++  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === day
++}
++
++export function parseFit3Log(text) {
++  const lines = text.trimEnd().split(/\r?\n/u)
++  const events = []
++  for (const line of lines) {
++    const parts = line.split(';')
++    const [kind, id, time, day, exercise, slot, weight, reps, phase] = parts
++    const at = Date.parse(time)
++    if (parts.length !== 9 || kind !== 'L' || !/^[a-z0-9_-]{1,80}$/iu.test(id) ||
++        !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d$/u.test(time) ||
++        !Number.isFinite(at) || !dateValue(time.slice(0, 10)) || !dateValue(day) ||
++        !/^[a-z0-9_-]{1,48}$/iu.test(exercise) || !/^[1-6]$/u.test(slot) ||
++        !/^(?:\d{1,5}(?:\.\d{1,3})?)?$/u.test(weight) || !/^\d{1,4}$/u.test(reps) || !/^[uw]$/u.test(phase)) return null
++    events.push({ id, at, day, exercise, slot: Number(slot), w: weight === '' ? null : Number(weight), r: Number(reps),
++      phase: phase === 'u' ? 'warmup' : 'work' })
++  }
++  return events
++}
++
++export function mergeFit3Log(state, events) {
++  const workouts = [...state.workouts]
++  const seen = new Set(workouts.flatMap(workout => workout.fit3Events || []))
++  const grouped = new Map()
++  let added = 0
++  for (const event of events) {
++    if (seen.has(event.id)) continue
++    seen.add(event.id)
++    if (!grouped.has(event.day)) grouped.set(event.day, [])
++    grouped.get(event.day).push(event)
++    added++
++  }
++  for (const [day, rows] of grouped) {
++    const id = 'fit3-' + day
++    const index = workouts.findIndex(workout => workout.id === id)
++    const prior = index < 0 ? null : workouts[index]
++    const routine = fit3Routine(state, day)
++    const entries = new Map((prior?.entries || []).map(entry => [entry.id, { ...entry, sets: [...entry.sets] }]))
++    for (const row of rows) {
++      if (!entries.has(row.exercise)) entries.set(row.exercise, { id: row.exercise, sets: [] })
++      entries.get(row.exercise).sets.push({ w: row.w, r: row.r, done: true, phase: row.phase })
++    }
++    const start = Math.min(prior?.start ?? Infinity, ...rows.map(row => row.at))
++    const end = Math.max(prior?.end ?? start, ...rows.map(row => row.at))
++    const workout = buildCompletedWorkout({
++      id, d: day, start, name: prior?.name ?? routine?.name ?? 'openGym',
++      routineIds: prior?.routineIds ?? (routine ? [routine.id] : []), entries: [...entries.values()],
++    }, { end })
++    workout.fit3Events = [...(prior?.fit3Events || []), ...rows.map(row => row.id)]
++    workout.vol = workoutVolume(workout, { unit: state.unit })
++    if (index < 0) workouts.push(workout)
++    else workouts[index] = workout
++  }
++  return { workouts, added }
++}
+diff --git a/frontend/src/lib/fit3-import.test.js b/frontend/src/lib/fit3-import.test.js
+new file mode 100644
+index 0000000..66f0677
+--- /dev/null
++++ b/frontend/src/lib/fit3-import.test.js
+@@ -0,0 +1,16 @@
++import { expect, it } from 'vitest'
++import { mergeFit3Log, parseFit3Log } from './fit3-import.js'
++
++it('rejects a broken file, adds one finished day and accepts only unseen events', () => {
++  const state = { workouts: [], routines: [{ id: 'r', name: 'Push', ex: [] }], week: {}, dayPlan: {}, unit: 'kg' }
++  const one = 'L;first;2026-12-09T12:10;2026-12-09;0025;1;60;5;w'
++  const two = 'L;second;2026-12-09T12:12;2026-12-09;0025;2;62.5;5;w'
++  expect(parseFit3Log(one + '\nbroken')).toBeNull()
++  const first = mergeFit3Log(state, parseFit3Log(one))
++  expect(first.workouts[0]).toMatchObject({ name: 'Push', entries: [{ sets: [{ w: 60, r: 5, done: true }] }] })
++  const next = { ...state, workouts: first.workouts }
++  expect(mergeFit3Log(next, parseFit3Log(one)).added).toBe(0)
++  const longer = mergeFit3Log(next, parseFit3Log(one + '\n' + two))
++  expect(longer.added).toBe(1)
++  expect(longer.workouts[0].entries[0].sets).toHaveLength(2)
++})
+diff --git a/frontend/src/lib/fit3-today.js b/frontend/src/lib/fit3-today.js
+index 00a8d51..a2bfc15 100644
+--- a/frontend/src/lib/fit3-today.js
++++ b/frontend/src/lib/fit3-today.js
+@@ -1,6 +1,7 @@
+ import { exOr } from './exercises.js'
+ import { effectiveRoutines } from './history.js'
+ import { buildSessionEntries } from './session-start.js'
++import { weightIncrement } from './progression.js'
+ import { restSecFor } from './supersetFlow.js'
+ import { isWarmupRow } from './workout-model.js'
+ 
+@@ -21,7 +22,8 @@ export function fit3Today(state, date) {
+     const id = safe(entry.id, 48)
+     const exercise = exOr(entry.id)
+     const seconds = Math.round(restSecFor(entries, [index], state.restSec))
+-    const lines = [`E;${id};${safe(exercise.n, 24)};${seconds || 0}`]
++    const step = weightIncrement({ ...entry.target, id: entry.id }, state.unit)
++    const lines = [`E;${id};${safe(exercise.n, 24)};${seconds || 0};${step}`]
+     for (const [number, row] of rows.entries()) {
+       const weight = row.w > 0 ? String(Math.round(row.w * 1000) / 1000) : ''
+       lines.push(`S;${number + 1};${weight};${row.r ?? 0};${isWarmupRow(row) ? 'u' : 'w'}`)
+diff --git a/frontend/src/lib/fit3-today.test.js b/frontend/src/lib/fit3-today.test.js
+index f80b8b6..182afbf 100644
+--- a/frontend/src/lib/fit3-today.test.js
++++ b/frontend/src/lib/fit3-today.test.js
+@@ -8,6 +8,6 @@ it('writes a scheduled routine in Latin-1 with a bodyweight row and rest', () =>
+   ] }
+   const lines = Buffer.from(fit3Today(state, '2026-12-09')).toString('latin1').trimEnd().split('\n')
+   expect(lines.slice(0, 2)).toEqual(['OG1;kg', 'R;Étape ?;2026-12-09'])
+-  expect(lines[2]).toMatch(/^E;0251;[^;]+;75$/)
++  expect(lines[2]).toMatch(/^E;0251;[^;]+;75;2\.5$/)
+   expect(lines[3]).toBe('S;1;;6;w')
+ })
+diff --git a/frontend/src/locales/ar.js b/frontend/src/locales/ar.js
+index 029d985..65a3941 100644
+--- a/frontend/src/locales/ar.js
++++ b/frontend/src/locales/ar.js
+@@ -1,5 +1,8 @@
+ // Arabic UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "This file isn't from openGym on Fit3": "هذا الملف ليس من openGym على Fit3",
++  "Imported {0} sets": "تم استيراد {0} مجموعات",
++  "Import from Fit3": "استيراد من Fit3",
+   "Download for Fit3": "تنزيل لـ Fit3",
+   "{0}: {1} by {2}": "{0}: {1} بحلول {2}",
+   "Overdue": "متأخر",
+diff --git a/frontend/src/locales/bn.js b/frontend/src/locales/bn.js
+index 0e02b89..0688869 100644
+--- a/frontend/src/locales/bn.js
++++ b/frontend/src/locales/bn.js
+@@ -1,5 +1,8 @@
+ // Bengali UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "This file isn't from openGym on Fit3": "ফাইলটি Fit3-এ openGym থেকে আসেনি",
++  "Imported {0} sets": "{0}টি সেট আমদানি করা হয়েছে",
++  "Import from Fit3": "Fit3 থেকে আমদানি",
+   "Download for Fit3": "Fit3-এর জন্য ডাউনলোড",
+   "{0}: {1} by {2}": "{0}: {1} এর মধ্যে {2}",
+   "Overdue": "সময় পেরিয়েছে",
+diff --git a/frontend/src/locales/cs.js b/frontend/src/locales/cs.js
+index b18cece..9768a84 100644
+--- a/frontend/src/locales/cs.js
++++ b/frontend/src/locales/cs.js
+@@ -1,5 +1,8 @@
+ // Czech UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "This file isn't from openGym on Fit3": "Tento soubor není z openGym na Fit3",
++  "Imported {0} sets": "Importováno sad: {0}",
++  "Import from Fit3": "Importovat z Fit3",
+   "Download for Fit3": "Stáhnout pro Fit3",
+   "{0}: {1} by {2}": "{0}: {1} do {2}",
+   "Overdue": "Po termínu",
+diff --git a/frontend/src/locales/da.js b/frontend/src/locales/da.js
+index 622f3c9..9920c5e 100644
+--- a/frontend/src/locales/da.js
++++ b/frontend/src/locales/da.js
+@@ -1,6 +1,9 @@
+ // Danish UI strings. Keys are the English source strings (see lib/i18n.js).
+ // Started by @jonasdkgit (#1039); the strings the app learnt since were filled in by the maintainer.
+ export default {
++  "This file isn't from openGym on Fit3": "Denne fil er ikke fra openGym på Fit3",
++  "Imported {0} sets": "Importerede {0} sæt",
++  "Import from Fit3": "Importér fra Fit3",
+   "Download for Fit3": "Download til Fit3",
+   "{0}: {1} by {2}": "{0}: {1} inden {2}",
+   "Overdue": "Fristen er overskredet",
+diff --git a/frontend/src/locales/de.js b/frontend/src/locales/de.js
+index 38f4a7c..14fdd39 100644
+--- a/frontend/src/locales/de.js
++++ b/frontend/src/locales/de.js
+@@ -1,5 +1,8 @@
+ // German UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "This file isn't from openGym on Fit3": "Diese Datei stammt nicht von openGym auf der Fit3",
++  "Imported {0} sets": "{0} Sätze importiert",
++  "Import from Fit3": "Aus Fit3 importieren",
+   "Download for Fit3": "Für Fit3 herunterladen",
+   "{0}: {1} by {2}": "{0}: {1} bis {2}",
+   "Overdue": "Überfällig",
+diff --git a/frontend/src/locales/es.js b/frontend/src/locales/es.js
+index d10eada..5f5c145 100644
+--- a/frontend/src/locales/es.js
++++ b/frontend/src/locales/es.js
+@@ -1,5 +1,8 @@
+ // Spanish UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "This file isn't from openGym on Fit3": "Este archivo no viene de openGym en Fit3",
++  "Imported {0} sets": "Se importaron {0} series",
++  "Import from Fit3": "Importar de Fit3",
+   "Download for Fit3": "Descargar para Fit3",
+   "{0}: {1} by {2}": "{0}: {1} para el {2}",
+   "Overdue": "Vencido",
+diff --git a/frontend/src/locales/fa.js b/frontend/src/locales/fa.js
+index a6532b0..438c95d 100644
+--- a/frontend/src/locales/fa.js
++++ b/frontend/src/locales/fa.js
+@@ -1,5 +1,8 @@
+ // Persian UI strings. Keys are the English source strings.
+ export default {
++  "This file isn't from openGym on Fit3": "این فایل از openGym روی Fit3 نیست",
++  "Imported {0} sets": "{0} ست وارد شد",
++  "Import from Fit3": "وارد کردن از Fit3",
+   "Download for Fit3": "دانلود برای Fit3",
+   "{0}: {1} by {2}": "{0}: {1} تا {2}",
+   "Overdue": "معوق",
+diff --git a/frontend/src/locales/fr.js b/frontend/src/locales/fr.js
+index 4e7d59d..6c2a73e 100644
+--- a/frontend/src/locales/fr.js
++++ b/frontend/src/locales/fr.js
+@@ -1,5 +1,8 @@
+ // French UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "This file isn't from openGym on Fit3": "Ce fichier ne provient pas d’openGym sur Fit3",
++  "Imported {0} sets": "{0} séries importées",
++  "Import from Fit3": "Importer depuis Fit3",
+   "Download for Fit3": "Télécharger pour Fit3",
+   "{0}: {1} by {2}": "{0}: {1} avant le {2}",
+   "Overdue": "En retard",
+diff --git a/frontend/src/locales/hi.js b/frontend/src/locales/hi.js
+index e7ed499..e8c2c14 100644
+--- a/frontend/src/locales/hi.js
++++ b/frontend/src/locales/hi.js
+@@ -1,5 +1,8 @@
+ // Hindi UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "This file isn't from openGym on Fit3": "यह फ़ाइल Fit3 पर openGym की नहीं है",
++  "Imported {0} sets": "{0} सेट आयात किए गए",
++  "Import from Fit3": "Fit3 से आयात करें",
+   "Download for Fit3": "Fit3 के लिए डाउनलोड करें",
+   "{0}: {1} by {2}": "{0}: {1} तक {2}",
+   "Overdue": "समय बीत गया",
+diff --git a/frontend/src/locales/hu.js b/frontend/src/locales/hu.js
+index 22ea360..5209ebe 100644
+--- a/frontend/src/locales/hu.js
++++ b/frontend/src/locales/hu.js
+@@ -1,5 +1,8 @@
+ // Hungarian UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "This file isn't from openGym on Fit3": "Ez a fájl nem a Fit3 openGym alkalmazásából származik",
++  "Imported {0} sets": "{0} sorozat importálva",
++  "Import from Fit3": "Importálás Fit3-ról",
+   "Download for Fit3": "Letöltés Fit3-ra",
+   "{0}: {1} by {2}": "{0}: {1} eddig: {2}",
+   "Overdue": "Lejárt",
+diff --git a/frontend/src/locales/id.js b/frontend/src/locales/id.js
+index 1757c31..a24528c 100644
+--- a/frontend/src/locales/id.js
++++ b/frontend/src/locales/id.js
+@@ -1,5 +1,8 @@
+ // Indonesian UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "This file isn't from openGym on Fit3": "Berkas ini bukan dari openGym di Fit3",
++  "Imported {0} sets": "{0} set diimpor",
++  "Import from Fit3": "Impor dari Fit3",
+   "Download for Fit3": "Unduh untuk Fit3",
+   "{0}: {1} by {2}": "{0}: {1} pada {2}",
+   "Overdue": "Terlambat",
+diff --git a/frontend/src/locales/it.js b/frontend/src/locales/it.js
+index b5eb18d..8922add 100644
+--- a/frontend/src/locales/it.js
++++ b/frontend/src/locales/it.js
+@@ -2,6 +2,9 @@
+ export const metadata = { description: 'Diario personale di allenamento e peso corporeo' }
+ 
+ export default {
++  "This file isn't from openGym on Fit3": "Questo file non proviene da openGym su Fit3",
++  "Imported {0} sets": "Importate {0} serie",
++  "Import from Fit3": "Importa da Fit3",
+   "Download for Fit3": "Scarica per Fit3",
+   "{0}: {1} by {2}": "{0}: {1} entro il {2}",
+   "Overdue": "Scaduto",
+diff --git a/frontend/src/locales/ja.js b/frontend/src/locales/ja.js
+index 27fe6ad..413e6da 100644
+--- a/frontend/src/locales/ja.js
++++ b/frontend/src/locales/ja.js
+@@ -1,5 +1,8 @@
+ // Japanese UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "This file isn't from openGym on Fit3": "このファイルは Fit3 の openGym で作成されていません",
++  "Imported {0} sets": "{0} セットを取り込みました",
++  "Import from Fit3": "Fit3 からインポート",
+   "Download for Fit3": "Fit3 用にダウンロード",
+   "{0}: {1} by {2}": "{0}: {1} まで {2}",
+   "Overdue": "期限切れ",
+diff --git a/frontend/src/locales/ko.js b/frontend/src/locales/ko.js
+index e4be713..b694e11 100644
+--- a/frontend/src/locales/ko.js
++++ b/frontend/src/locales/ko.js
+@@ -1,5 +1,8 @@
+ // Korean UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "This file isn't from openGym on Fit3": "이 파일은 Fit3의 openGym에서 만든 파일이 아닙니다",
++  "Imported {0} sets": "{0}세트를 가져왔습니다",
++  "Import from Fit3": "Fit3에서 가져오기",
+   "Download for Fit3": "Fit3용 다운로드",
+   "{0}: {1} by {2}": "{0}: {1} 까지 {2}",
+   "Overdue": "기한 지남",
+diff --git a/frontend/src/locales/lt.js b/frontend/src/locales/lt.js
+index b20f020..3c20ce4 100644
+--- a/frontend/src/locales/lt.js
++++ b/frontend/src/locales/lt.js
+@@ -1,5 +1,8 @@
+ // Lithuanian UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "This file isn't from openGym on Fit3": "Šis failas nėra iš openGym programos įrenginyje Fit3",
++  "Imported {0} sets": "Importuota serijų: {0}",
++  "Import from Fit3": "Importuoti iš Fit3",
+   "Download for Fit3": "Atsisiųsti į Fit3",
+   "{0}: {1} by {2}": "{0}: {1} iki {2}",
+   "Overdue": "Pavėluota",
+diff --git a/frontend/src/locales/pl.js b/frontend/src/locales/pl.js
+index 3fe56e1..8f263e1 100644
+--- a/frontend/src/locales/pl.js
++++ b/frontend/src/locales/pl.js
+@@ -1,5 +1,8 @@
+ // Polish UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "This file isn't from openGym on Fit3": "Ten plik nie pochodzi z openGym na Fit3",
++  "Imported {0} sets": "Zaimportowano serie: {0}",
++  "Import from Fit3": "Importuj z Fit3",
+   "Download for Fit3": "Pobierz dla Fit3",
+   "{0}: {1} by {2}": "{0}: {1} do {2}",
+   "Overdue": "Po terminie",
+diff --git a/frontend/src/locales/pt-BR.js b/frontend/src/locales/pt-BR.js
+index 2d12eea..f95a5c3 100644
+--- a/frontend/src/locales/pt-BR.js
++++ b/frontend/src/locales/pt-BR.js
+@@ -4474,6 +4474,9 @@ export const PT_BR_OVERRIDES = {
+ }
+ 
+ export default {
++  "This file isn't from openGym on Fit3": "Este arquivo não veio do openGym no Fit3",
++  "Imported {0} sets": "{0} séries importadas",
++  "Import from Fit3": "Importar do Fit3",
+   "Download for Fit3": "Baixar para Fit3",
+   "{0}: {1} by {2}": "{0}: {1} até {2}",
+   "Overdue": "Atrasada",
+diff --git a/frontend/src/locales/pt.js b/frontend/src/locales/pt.js
+index 169d20e..f58eaa6 100644
+--- a/frontend/src/locales/pt.js
++++ b/frontend/src/locales/pt.js
+@@ -1,5 +1,8 @@
+ // Portuguese UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "This file isn't from openGym on Fit3": "Este ficheiro não vem do openGym no Fit3",
++  "Imported {0} sets": "Importadas {0} séries",
++  "Import from Fit3": "Importar de Fit3",
+   "Download for Fit3": "Transferir para Fit3",
+   "{0}: {1} by {2}": "{0}: {1} até {2}",
+   "Overdue": "Em atraso",
+diff --git a/frontend/src/locales/ru.js b/frontend/src/locales/ru.js
+index 2b0e4b9..33279b7 100644
+--- a/frontend/src/locales/ru.js
++++ b/frontend/src/locales/ru.js
+@@ -1,5 +1,8 @@
+ // Russian UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "This file isn't from openGym on Fit3": "Этот файл не создан openGym на Fit3",
++  "Imported {0} sets": "Импортировано подходов: {0}",
++  "Import from Fit3": "Импорт из Fit3",
+   "Download for Fit3": "Скачать для Fit3",
+   "{0}: {1} by {2}": "{0}: {1} до {2}",
+   "Overdue": "Просрочено",
+diff --git a/frontend/src/locales/sv.js b/frontend/src/locales/sv.js
+index b9a7865..37c8e21 100644
+--- a/frontend/src/locales/sv.js
++++ b/frontend/src/locales/sv.js
+@@ -1,5 +1,8 @@
+ // Swedish UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "This file isn't from openGym on Fit3": "Filen kommer inte från openGym på Fit3",
++  "Imported {0} sets": "Importerade {0} set",
++  "Import from Fit3": "Importera från Fit3",
+   "Download for Fit3": "Ladda ner för Fit3",
+   "{0}: {1} by {2}": "{0}: {1} senast {2}",
+   "Overdue": "Försenat",
+diff --git a/frontend/src/locales/th.js b/frontend/src/locales/th.js
+index ad210b6..dfc6c09 100644
+--- a/frontend/src/locales/th.js
++++ b/frontend/src/locales/th.js
+@@ -1,5 +1,8 @@
+ // Thai UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "This file isn't from openGym on Fit3": "ไฟล์นี้ไม่ได้มาจาก openGym บน Fit3",
++  "Imported {0} sets": "นำเข้าแล้ว {0} เซ็ต",
++  "Import from Fit3": "นำเข้าจาก Fit3",
+   "Download for Fit3": "ดาวน์โหลดสำหรับ Fit3",
+   "{0}: {1} by {2}": "{0}: {1} ภายใน {2}",
+   "Overdue": "เลยกำหนด",
+diff --git a/frontend/src/locales/tr.js b/frontend/src/locales/tr.js
+index cd427aa..11f55be 100644
+--- a/frontend/src/locales/tr.js
++++ b/frontend/src/locales/tr.js
+@@ -1,5 +1,8 @@
+ // Turkish UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "This file isn't from openGym on Fit3": "Bu dosya Fit3'teki openGym'den gelmiyor",
++  "Imported {0} sets": "{0} set içe aktarıldı",
++  "Import from Fit3": "Fit3'ten içe aktar",
+   "Download for Fit3": "Fit3 için indir",
+   "{0}: {1} by {2}": "{0}: {1} son tarih {2}",
+   "Overdue": "Süresi doldu",
+diff --git a/frontend/src/locales/uk.js b/frontend/src/locales/uk.js
+index 72f99ab..a222c72 100644
+--- a/frontend/src/locales/uk.js
++++ b/frontend/src/locales/uk.js
+@@ -1,5 +1,8 @@
+ // Ukrainian UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "This file isn't from openGym on Fit3": "Цей файл не з openGym на Fit3",
++  "Imported {0} sets": "Імпортовано підходів: {0}",
++  "Import from Fit3": "Імпортувати з Fit3",
+   "Download for Fit3": "Завантажити для Fit3",
+   "{0}: {1} by {2}": "{0}: {1} до {2}",
+   "Overdue": "Прострочено",
+diff --git a/frontend/src/locales/vi.js b/frontend/src/locales/vi.js
+index 24dc1e8..100669e 100644
+--- a/frontend/src/locales/vi.js
++++ b/frontend/src/locales/vi.js
+@@ -1,5 +1,8 @@
+ // Vietnamese UI strings. Generated for openGym.
+ export default {
++  "This file isn't from openGym on Fit3": "Tệp này không phải từ openGym trên Fit3",
++  "Imported {0} sets": "Đã nhập {0} hiệp",
++  "Import from Fit3": "Nhập từ Fit3",
+   "Download for Fit3": "Tải xuống cho Fit3",
+   "{0}: {1} by {2}": "{0}: {1} trước {2}",
+   "Overdue": "Quá hạn",
+diff --git a/frontend/src/locales/zh-TW.js b/frontend/src/locales/zh-TW.js
+index 43d4519..76129e3 100644
+--- a/frontend/src/locales/zh-TW.js
++++ b/frontend/src/locales/zh-TW.js
+@@ -1,4 +1,7 @@
+ export default {
++  "This file isn't from openGym on Fit3": "此檔案不是由 Fit3 上的 openGym 產生的",
++  "Imported {0} sets": "已匯入 {0} 組",
++  "Import from Fit3": "從 Fit3 匯入",
+   "Download for Fit3": "下載至 Fit3",
+   "{0}: {1} by {2}": "{0}: {1} 截止 {2}",
+   "Overdue": "已逾期",
+diff --git a/frontend/src/locales/zh.js b/frontend/src/locales/zh.js
+index f5feae5..574c1db 100644
+--- a/frontend/src/locales/zh.js
++++ b/frontend/src/locales/zh.js
+@@ -1,5 +1,8 @@
+ // Simplified Chinese UI strings. Keys are the English source strings (see lib/i18n.js).
+ export default {
++  "This file isn't from openGym on Fit3": "此文件不是由 Fit3 上的 openGym 生成的",
++  "Imported {0} sets": "已导入 {0} 组",
++  "Import from Fit3": "从 Fit3 导入",
+   "Download for Fit3": "下载到 Fit3",
+   "{0}: {1} by {2}": "{0}: {1} 截止 {2}",
+   "Overdue": "已过期",
+diff --git a/frontend/src/views/Fit3.jsx b/frontend/src/views/Fit3.jsx
+index f54bd90..f9a96c4 100644
+--- a/frontend/src/views/Fit3.jsx
++++ b/frontend/src/views/Fit3.jsx
+@@ -1,3 +1,5 @@
++import { useState } from 'react'
++import { mergeFit3Log, parseFit3Log } from '../lib/fit3-import.js'
+ import { Button } from '../components/ui.jsx'
+ import { useStore } from '../store/useStore.js'
+ import { fit3Today } from '../lib/fit3-today.js'
+@@ -6,6 +8,21 @@ import { t } from '../lib/i18n.js'
+ 
+ export default function Fit3() {
+   const state = useStore(s => s.S)
++  const update = useStore(s => s.update)
++  const [message, setMessage] = useState('')
++  async function importSets(event) {
++    const file = event.target.files?.[0]
++    event.target.value = ''
++    if (!file) return
++    const events = await file.text().then(parseFit3Log, () => null)
++    if (!events) {
++      setMessage(t("This file isn't from openGym on Fit3"))
++      return
++    }
++    const result = mergeFit3Log(useStore.getState().S, events)
++    if (result.added) update(s => { s.workouts = result.workouts })
++    setMessage(result.added ? t('Imported {0} sets', result.added) : t('Nothing new to import'))
++  }
+   function download() {
+     const bytes = fit3Today(state, todayISO())
+     if (!bytes) return
+@@ -20,6 +37,8 @@ export default function Fit3() {
+     <div className="hdr"><h1>Galaxy Fit3</h1></div>
+     <div className="card">
+       <Button variant="primary" icon="download" onClick={download} disabled={!state.routines.length}>{t('Download for Fit3')}</Button>
++      <label className="row">{t('Import from Fit3')}<input type="file" accept=".txt,text/plain" onChange={importSets} /></label>
++      {message && <p role="status">{message}</p>}
+     </div>
+   </div>
+ }

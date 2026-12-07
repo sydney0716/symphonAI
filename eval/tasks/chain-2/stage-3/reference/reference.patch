@@ -1,0 +1,187 @@
+diff --git a/api/openapi.yaml b/api/openapi.yaml
+index 155b289..03b428a 100644
+--- a/api/openapi.yaml
++++ b/api/openapi.yaml
+@@ -1184,6 +1184,48 @@ paths:
+                   token: { type: object, properties: { id: { type: string }, name: { type: string }, scopes: { $ref: '#/components/schemas/TokenScopes' }, exp: { type: integer, nullable: true } } }
+         '401': { $ref: '#/components/responses/TokenRefused' }
+         '429': { description: Too many reads with this token this minute (`TOKEN_READS_PER_MIN`, 120). }
++  /api/token/progress:
++    get:
++      tags: [tokens]
++      operationId: tokenExerciseProgress
++      summary: The working-set best and twelve weekly estimates for an exercise
++      security: [{ tokenAuth: [] }]
++      parameters:
++        - { name: ex, in: query, required: true, schema: { type: string }, description: Exercise ID }
++      responses:
++        '200':
++          description: Best working set and weekly estimates in the profile's unit.
++          content:
++            application/json:
++              schema:
++                type: object
++                required: [ex, name, unit, best, weeks]
++                properties:
++                  ex: { type: string }
++                  name: { type: string }
++                  unit: { type: string, enum: [kg, lb] }
++                  best:
++                    type: object
++                    nullable: true
++                    properties:
++                      w: { type: number }
++                      r: { type: integer }
++                      date: { type: string, format: date }
++                      e1rm: { type: number }
++                  weeks:
++                    type: array
++                    minItems: 12
++                    maxItems: 12
++                    items:
++                      type: object
++                      properties:
++                        week: { type: string, format: date }
++                        e1rm: { type: number, nullable: true }
++        '401': { $ref: '#/components/responses/TokenRefused' }
++        '403': { description: Workouts read access required. }
++        '404': { description: Unknown exercise. }
++        '429': { description: Too many reads with this token this minute. }
++        '503': { description: The profile could not be read. }
+   /api/token/data:
+     get:
+       tags: [tokens]
+diff --git a/api/server.js b/api/server.js
+index 8c06ff9..bf8e927 100644
+--- a/api/server.js
++++ b/api/server.js
+@@ -55,6 +55,7 @@ import { OrgError } from './trainers/org-store.js';
+ import { nutritionSourceFrom } from './sources/nutrition.js';
+ import { createPermissions } from './permissions.js';
+ import { createShareLog } from './share-log.js';
++import { exerciseProgress } from '../frontend/src/lib/exercise-progress.js';
+ import { createToken, findToken, touchToken, listTokens, revokeTokens, scopedState, mergeScoped, readCategories, ScopeError, TOKEN_CATEGORIES, TOKEN_DAYS, DEFAULT_DAYS, TOKEN_PREFIX } from './tokens.js';
+ import * as oauth from './oauth.js';
+ import { createBudgets, createCodeGuard } from './budgets.js';
+@@ -3099,6 +3100,20 @@ const routes = {
+     },
+     // The part of the document the token may read (tokens.js scopedState), with the revision to
+     // write back over.
++
++    'GET /api/token/progress': async (req, res) => {
++      const t = tokenAuth(req, res); if (!t) return;
++      if (t.row.scopes?.workouts !== 'view' && t.row.scopes?.workouts !== 'apply') {
++        return json(res, 403, { error: 'Workouts read access required.', code: 'scope' });
++      }
++      const state = readStateStrict(t.user.id);
++      if (state === UNREADABLE) return json(res, 503, { error: 'state unreadable' });
++      const ex = new URL(req.url, 'http://localhost').searchParams.get('ex');
++      const result = ex ? exerciseProgress(state || {}, ex) : null;
++      if (!result) return json(res, 404, { error: 'unknown exercise' });
++      noteTokenRead(t);
++      json(res, 200, result);
++    },
+     'GET /api/token/data': async (req, res) => {
+       const t = tokenAuth(req, res); if (!t) return;
+       const state = readStateStrict(t.user.id);
+diff --git a/frontend/src/lib/exercise-progress.js b/frontend/src/lib/exercise-progress.js
+new file mode 100644
+index 0000000..ab63752
+--- /dev/null
++++ b/frontend/src/lib/exercise-progress.js
+@@ -0,0 +1,28 @@
++import { isoOf, weekDayOffset, weekStartOf } from './format.js'
++import { EXIDX } from './exercises.js'
++import { e1rmSeries } from './onerm.js'
++
++export function exerciseProgress(state, id, now = new Date()) {
++  const exercise = (state.customEx || []).find(row => row?.id === id) || (Object.hasOwn(EXIDX, id) ? EXIDX[id] : null)
++  if (!exercise) return null
++  const weekStart = weekStartOf(state)
++  const date = new Date(now)
++  date.setDate(date.getDate() - weekDayOffset(date.getDay(), weekStart) - 11 * 7)
++  const weeks = Array.from({ length: 12 }, () => {
++    const week = isoOf(date)
++    date.setDate(date.getDate() + 7)
++    return { week, e1rm: null }
++  })
++  const byWeek = new Map(weeks.map(row => [row.week, row]))
++  const today = isoOf(now)
++  let best = null
++  for (const point of e1rmSeries(state, id)) {
++    if (point.d > today) continue
++    if (best == null || point.y > best.e1rm) best = { w: point.w, r: point.r, date: point.d, e1rm: point.y }
++    const day = new Date(point.d + 'T12:00:00')
++    day.setDate(day.getDate() - weekDayOffset(day.getDay(), weekStart))
++    const row = byWeek.get(isoOf(day))
++    if (row && (row.e1rm == null || point.y > row.e1rm)) row.e1rm = point.y
++  }
++  return { ex: id, name: exercise.n, unit: state.unit || 'kg', best, weeks }
++}
+diff --git a/frontend/src/lib/exercise-progress.test.js b/frontend/src/lib/exercise-progress.test.js
+new file mode 100644
+index 0000000..37c65d5
+--- /dev/null
++++ b/frontend/src/lib/exercise-progress.test.js
+@@ -0,0 +1,18 @@
++import { expect, it } from 'vitest'
++import { exerciseProgress } from './exercise-progress.js'
++
++it('keeps twelve Sunday weeks and uses working sets with the chosen formula', () => {
++  const date = new Date(2026, 11, 9, 12)
++  const state = { weekStart: 0, unit: 'kg', oneRmFormula: 'brzycki', workouts: [
++    { d: '2026-12-05', entries: [{ id: '0025', sets: [{ w: 100, r: 1, done: true }] }] },
++    { d: '2026-12-06', entries: [{ id: '0025', sets: [
++      { w: 150, r: 10, done: true, phase: 'warmup' }, { w: 70, r: 12, done: true },
++    ] }] },
++  ] }
++  const result = exerciseProgress(state, '0025', date)
++  expect(result.best).toMatchObject({ w: 70, r: 12, date: '2026-12-06' })
++  expect(result.weeks).toHaveLength(12)
++  expect(result.weeks[0]).toEqual({ week: '2026-09-20', e1rm: null })
++  expect(result.weeks.at(-1).week).toBe('2026-12-06')
++  expect(exerciseProgress(state, 'unknown', date)).toBeNull()
++})
+diff --git a/mcp/src/server.js b/mcp/src/server.js
+index d22f1f0..7b1c867 100644
+--- a/mcp/src/server.js
++++ b/mcp/src/server.js
+@@ -16,6 +16,7 @@ export const TOOL_NEEDS = {
+   list_routines: ['plans', 'view'], get_routine: ['plans', 'view'], preview_session: ['plans', 'view'],
+   get_week_plan: ['plans', 'view'], get_programme: ['plans', 'view'],
+   list_workouts: ['workouts', 'view'], get_workout: ['workouts', 'view'], estimate_1rm: ['workouts', 'view'],
++  get_exercise_progress: ['workouts', 'view'],
+   muscle_balance: ['workouts', 'view'], get_bodyweight: ['bodyweight', 'view'],
+   get_measurements: ['measurements', 'view'],
+   // The library is not the user's data: any token that may see workouts or plans gets it.
+diff --git a/mcp/src/tools.js b/mcp/src/tools.js
+index 0c872b0..db0c678 100644
+--- a/mcp/src/tools.js
++++ b/mcp/src/tools.js
+@@ -1,3 +1,5 @@
++import { exerciseProgress } from '../../frontend/src/lib/exercise-progress.js'
++import { resolveExercise } from '../../frontend/src/lib/log-workout.js'
+ /* The read-only tools. Each handler returns JSON; labels.js pre-substitutes any
+    {0}/{1} template the lib returns so the LLM gets final text, not template strings.
+    ISO dates are validated on the way in; the handlers never see 'yesterday'. */
+@@ -885,7 +887,20 @@ export const searchExercises = {
+   }
+ }
+ 
++export const getExerciseProgress = {
++  name: 'get_exercise_progress',
++  description: 'Read the best working set and the last twelve weekly estimates for an exercise.',
++  schema: { exercise: z.string().trim().min(1).describe('Exercise ID or name') },
++  handler: ({ exercise }) => {
++    const S = getState()
++    if (!S) return noState()
++    const match = resolveExercise(S, exercise)
++    return match.id ? exerciseProgress(S, match.id) : { error: match.problem, candidates: match.candidates }
++  },
++}
++
+ export const TOOLS = [
++  getExerciseProgress,
+   listRoutines, getRoutine, previewSession, getWeekPlan, listWorkouts, getWorkout, getBodyweight, getMeasurements, estimate1rm, muscleBalance, getProgramme, searchExercises
+ ]
+ 
