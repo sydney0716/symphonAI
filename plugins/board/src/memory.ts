@@ -9,6 +9,8 @@ import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { z } from 'zod'
 import { validateSessionId } from './store.js'
+import { registerMemoryCheck } from './memory-check.js'
+import { dreamBodyLimit, dreamMemory, dreamTimeout } from './memory-dream.js'
 import type {} from './index.js'
 
 const directory = () => dshHomePath('symphonai', 'memory')
@@ -21,21 +23,35 @@ const text = z.string().trim().min(1).max(1500)
 const epoch = z.number().int().nonnegative()
 const memorySchema = z.strictObject({ id: memoryId, type: typeSchema, title, text, created_at: epoch, updated_at: epoch })
 const memoryList = z.array(memorySchema).max(200)
+const dreamStats = z.strictObject({ changes: epoch, first_saved_at: epoch, dreamed_at: epoch.optional() })
 const fileSchema = z.strictObject({
-  version: z.literal(1), next: z.number().int().positive(), memories: memoryList,
+  version: z.literal(1), next: z.number().int().positive(), memories: memoryList, dream: dreamStats.optional(),
 }).refine(data => new Set(data.memories.map(row => row.id)).size === data.memories.length &&
   data.memories.every(row => Number(row.id.slice(1)) < data.next && row.created_at <= row.updated_at))
+const saveSchema = z.strictObject({ action: z.literal('save'), scope: scopeSchema, type: typeSchema, title, text, id: memoryId.optional() })
+const checkedMemory = saveSchema.omit({ action: true }).extend({ type: z.enum(['feedback', 'project']) })
 const mutationSchema = z.discriminatedUnion('action', [
-  z.strictObject({ action: z.literal('save'), scope: scopeSchema, type: typeSchema, title, text, id: memoryId.optional() }),
+  saveSchema,
   z.strictObject({ action: z.literal('forget'), scope: scopeSchema, id: memoryId }),
 ])
 const actionSchema = z.union([
   z.strictObject({ action: z.literal('list'), scope: scopeSchema.optional() }), mutationSchema,
   z.strictObject({ action: z.literal('read'), scope: scopeSchema, id: memoryId }),
 ])
-const channelSchema = z.strictObject({ project: projectId.optional(), change: mutationSchema.optional() })
-const snapshotSchema = z.strictObject({ person: memoryList, project: memoryList, offline: z.boolean().optional() })
+const dreamClaim = z.strictObject({ scope: scopeSchema, token: z.uuid() })
+const dreamEdits = z.array(z.discriminatedUnion('action', [
+  saveSchema.pick({ action: true, title: true, text: true }).extend({ id: memoryId }),
+  z.strictObject({ action: z.literal('forget'), id: memoryId }),
+])).max(200).refine(edits => new Set(edits.map(edit => edit.id)).size === edits.length)
+const storageChange = z.discriminatedUnion('action', [
+  ...mutationSchema.options,
+  dreamClaim.extend({ action: z.literal('dream-apply'), edits: dreamEdits }),
+  dreamClaim.extend({ action: z.literal('dream-cancel') }),
+])
+const channelSchema = z.strictObject({ project: projectId.optional(), change: storageChange.optional() })
+const snapshotSchema = z.strictObject({ person: memoryList, project: memoryList, offline: z.boolean().optional(), dream: dreamClaim.optional() })
 type Mutation = z.infer<typeof mutationSchema>
+type StorageChange = z.infer<typeof storageChange>
 type Memory = z.infer<typeof memorySchema>
 type Scope = z.infer<typeof scopeSchema>
 type MemoryFile = z.infer<typeof fileSchema>
@@ -45,6 +61,9 @@ const offline = "Home is offline; memory can't be saved now."
 const unreadable = 'Memory could not be loaded.'
 const missingId = 'Unknown memory ID.'
 const scopedId = /^(person|project):(M[1-9]\d{0,15})$/u
+const day = 86_400_000
+const channelLimit = 8192
+const dreams = new Map<string, { token: string; expires: number; revision: string; previousDream?: number }>()
 
 function toolAction(args: Record<string, unknown>) {
   const action = args.action ?? 'list'
@@ -116,55 +135,108 @@ function secret(value: string) {
       /^[a-f\d]{40,}$/iu.test(run) && /\d/u.test(run))
 }
 
-async function store(project?: string, change?: Mutation): Promise<Snapshot> {
+function mutateMemory(data: MemoryFile, change: Mutation, now: number) {
+  const index = change.id === undefined ? -1 : data.memories.findIndex(row => row.id === change.id)
+  if (change.id !== undefined && index === -1) throw new Error(missingId)
+  if (change.action === 'forget') {
+    data.memories.splice(index, 1)
+    return
+  }
+  if (secret(change.title) || secret(change.text)) throw new Error('Memories cannot hold secrets.')
+  if (index === -1 && data.memories.length >= 200) throw new Error('Memory is full. Ask the person which memories to forget.')
+  if (index === -1 && data.next >= Number.MAX_SAFE_INTEGER) throw new Error('Memory has no remaining IDs.')
+  const previous = data.memories[index]
+  const row = { id: previous?.id ?? 'M' + data.next++, type: change.type, title: change.title, text: change.text,
+    created_at: previous?.created_at ?? now, updated_at: Math.max(previous?.updated_at ?? 0, now) }
+  if (previous) data.memories[index] = row
+  else data.memories.push(row)
+}
+
+async function saveMemoryFile(file: string, data: MemoryFile, signal?: AbortSignal) {
+  await mkdir(directory(), { recursive: true, mode: 0o700 })
+  await chmod(directory(), 0o700)
+  const temp = file + '.' + randomUUID() + '.pending'
+  try {
+    await writeFile(temp, JSON.stringify(fileSchema.parse(data)) + '\n', { mode: 0o600, flag: 'wx' })
+    signal?.throwIfAborted()
+    await rename(temp, file)
+  } finally { await rm(temp, { force: true }) }
+}
+
+const revision = (data: MemoryFile) => createHash('sha256').update(JSON.stringify(data)).digest('hex')
+
+async function store(project?: string, change?: StorageChange, signal?: AbortSignal): Promise<Snapshot> {
   if (change?.scope === 'project' && !project) throw new Error('A project is required.')
   const personFile = join(directory(), 'person.json')
   const projectFile = project === undefined ? undefined : join(directory(), projectId.parse(project) + '.json')
   return serial(directory(), async () => {
+    signal?.throwIfAborted()
     const [person, other] = await Promise.all([load(personFile), projectFile === undefined ? undefined : load(projectFile)])
-    const snapshot = { person: person.memories, project: other ? other.memories : [] }
+    const snapshot: Snapshot = { person: person.memories, project: other ? other.memories : [] }
     if (!change) return snapshot
     const file = change.scope === 'project' ? projectFile! : personFile
     const data = change.scope === 'project' ? other! : person
-    const index = change.id === undefined ? -1 : data.memories.findIndex(row => row.id === change.id)
-    if (change.id !== undefined && index === -1) throw new Error(missingId)
-    if (change.action === 'forget') data.memories.splice(index, 1)
-    else {
-      if (secret(change.title) || secret(change.text)) throw new Error('Memories cannot hold secrets.')
-      if (index === -1 && data.memories.length >= 200) throw new Error('Memory is full. Ask the person which memories to forget.')
-      if (index === -1 && data.next >= Number.MAX_SAFE_INTEGER) throw new Error('Memory has no remaining IDs.')
-      const now = Date.now()
-      const previous = data.memories[index]
-      const row = { id: previous?.id ?? 'M' + data.next++, type: change.type, title: change.title, text: change.text,
-        created_at: previous?.created_at ?? now, updated_at: Math.max(previous?.updated_at ?? 0, now) }
-      if (previous) data.memories[index] = row
-      else data.memories.push(row)
+    const now = Date.now()
+    const pending = dreams.get(file)
+    if (change.action === 'dream-apply' || change.action === 'dream-cancel') {
+      if (pending?.token !== change.token) throw new Error('Memory dream reservation is unavailable.')
+      try {
+        if (change.action === 'dream-apply') {
+          if (pending.expires <= now || !data.dream) throw new Error('Memory dream reservation expired.')
+          // A concurrent save invalidates the edits without imposing a cooldown.
+          if (revision(data) !== pending.revision) {
+            data.dream.dreamed_at = pending.previousDream
+            await saveMemoryFile(file, data, signal)
+            return snapshot
+          }
+          for (const edit of change.edits) {
+            const previous = data.memories.find(row => row.id === edit.id)
+            if (!previous) throw new Error(missingId)
+            mutateMemory(data, edit.action === 'forget' ? { ...edit, scope: change.scope } :
+              { ...edit, scope: change.scope, type: previous.type }, now)
+          }
+          data.dream.changes = 0
+          data.dream.dreamed_at = now
+          await saveMemoryFile(file, data, signal)
+        }
+      } finally { dreams.delete(file) }
+      return snapshot
     }
-    await mkdir(directory(), { recursive: true, mode: 0o700 })
-    await chmod(directory(), 0o700)
-    const temp = file + '.' + randomUUID() + '.pending'
-    try {
-      await writeFile(temp, JSON.stringify(fileSchema.parse(data)) + '\n', { mode: 0o600, flag: 'wx' })
-      await rename(temp, file)
-    } finally { await rm(temp, { force: true }) }
+    const stats = data.dream ??= { changes: 0, first_saved_at: Math.min(now, ...data.memories.map(row => row.created_at)) }
+    mutateMemory(data, change, now)
+    stats.changes++
+    let claim: typeof pending
+    if (change.action === 'save' && stats.changes >= 10 && now - (stats.dreamed_at ?? stats.first_saved_at) >= day &&
+        (!pending || pending.expires <= now)) {
+      const previousDream = stats.dreamed_at
+      stats.dreamed_at = now
+      claim = { token: randomUUID(), expires: now + dreamTimeout + 10_000, revision: revision(data), previousDream }
+    }
+    await saveMemoryFile(file, data, signal)
+    if (claim) {
+      dreams.set(file, claim)
+      snapshot.dream = { token: claim.token, scope: change.scope }
+    }
     return snapshot
   })
 }
 
-async function access(project: string, change?: Mutation): Promise<Snapshot> {
+async function access(project: string, change?: StorageChange, signal?: AbortSignal): Promise<Snapshot> {
+  signal?.throwIfAborted()
   const channel = process.env.SYMPHONAI_MEMORY_CHANNEL
-  if (!channel) return await store(project, change)
+  if (!channel) return await store(project, change, signal)
   const { port, proof } = z.strictObject({ port: z.number().int().min(1).max(65535), proof: z.string() }).parse(JSON.parse(channel))
   let reply: Response
   try {
     reply = await fetch('http://127.0.0.1:' + port + '/memory', {
       method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + proof },
-      body: JSON.stringify({ project, change }), redirect: 'error', signal: AbortSignal.timeout(5000),
+      body: JSON.stringify({ project, change }), redirect: 'error',
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(5000)]) : AbortSignal.timeout(5000),
     })
   } catch { throw new Error(change ? offline : unreadable) }
   const data: unknown = await reply.json()
   if (!reply.ok) throw new Error(z.object({ message: z.string() }).parse(data).message)
-  if (z.object({ local: z.literal(true) }).safeParse(data).success) return await store(project, change)
+  if (z.object({ local: z.literal(true) }).safeParse(data).success) return await store(project, change, signal)
   return snapshotSchema.parse(data)
 }
 
@@ -185,7 +257,7 @@ async function body(request: IncomingMessage, limit: number) {
     if (size > limit) { request.resume(); throw new MemoryHttpError(413, 'Memory request is too large.') }
     chunks.push(bytes)
   }
-  return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown
+  return { value: JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown, size }
 }
 class MemoryHttpError extends Error {
   constructor(readonly status: number, message: string) { super(message) }
@@ -216,7 +288,9 @@ export function memorySyncHandler(reject: (request: IncomingMessage) => number |
     if (request.method !== 'POST') return send(response, 405, { message: 'Use POST.' })
     try {
       jsonRequest(request)
-      const { project, change } = channelSchema.parse(await body(request, 8192))
+      const { value, size } = await body(request, dreamBodyLimit)
+      const { project, change } = channelSchema.parse(value)
+      if (size > channelLimit && change?.action !== 'dream-apply') throw new MemoryHttpError(413, 'Memory request is too large.')
       return send(response, 200, await store(project, change))
     } catch (error) {
       return send(response, error instanceof MemoryHttpError ? error.status : 400, { message: messageOf(error) })
@@ -224,7 +298,6 @@ export function memorySyncHandler(reject: (request: IncomingMessage) => number |
   }
 }
 
-const day = 86_400_000
 function age(stamp: number, now: number) {
   const calendarDay = (date: Date) => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate())
   const days = Math.max(0, (calendarDay(new Date(now)) - calendarDay(new Date(stamp))) / day)
@@ -246,7 +319,7 @@ export function memoryHandler(ctx: Context, reject: (request: IncomingMessage) =
         if (!session) return send(response, 400, { message: 'A conversation is required.' })
       } else if (request.method === 'POST') {
         jsonRequest(request)
-        const input = removal.parse(await body(request, 4096))
+        const input = removal.parse((await body(request, 4096)).value)
         session = input.session
         change = { action: 'forget', scope: input.scope, id: input.id }
       } else {
@@ -342,6 +415,34 @@ export const name = 'symphonai-memory'
 export const inject = ['tools', 'agents', 'agentPresets', 'sessionQuery', 'symphonaiBoard', 'systemPrompt', 'llm']
 export function apply(ctx: Context) {
   const leader = (agent?: Agent): agent is Agent => !!agent && ctx.agentPresets.composedPreset(agent.ctx) === 'leader'
+  const save = async (agent: Agent, project: string, change: z.infer<typeof saveSchema>, signal?: AbortSignal) => {
+    const route = agent.session.requestHeader()?.config ?? agent.model.current()
+    const snapshot = await access(project, change, signal)
+    if (snapshot.dream) {
+      const claim = snapshot.dream
+      void (async () => {
+        if (!route) throw new Error('No routed memory model.')
+        const edits = dreamEdits.parse(await dreamMemory(ctx, route, snapshot[claim.scope]))
+        await access(project, { ...claim, action: 'dream-apply', edits })
+      })().catch(async () => {
+        ctx.logger('symphonai-memory').warn('Could not complete the memory dream.')
+        await access(project, { ...claim, action: 'dream-cancel' }).catch(() => {})
+      })
+    }
+    return snapshot
+  }
+  const memoryMutated = registerMemoryCheck(ctx, leader, async agent => {
+    const project = await projectFor(await sessionFor(ctx, agent.id))
+    let snapshot = await access(project)
+    return {
+      memories: rows(snapshot).map(({ scope, id, type, title }) => ({ scope, id, type, title })),
+      async save(value, signal) {
+        const item = checkedMemory.parse(value)
+        const id = item.id ?? snapshot[item.scope].find(row => row.title.toLowerCase() === item.title.toLowerCase())?.id
+        snapshot = await save(agent, project, { ...item, id, action: 'save' }, signal)
+      },
+    }
+  })
   const states = new WeakMap<Agent, { index?: Promise<string>; turn?: number; recall?: string; seen: Set<string> }>()
   const state = (agent: Agent) => {
     let current = states.get(agent)
@@ -441,7 +542,9 @@ export function apply(ctx: Context) {
       const action = toolAction(args)
       try {
         const project = await projectFor(await sessionFor(ctx, exec.agent.id))
-        const snapshot = await access(project, action.action === 'save' || action.action === 'forget' ? action : undefined)
+        const snapshot = action.action === 'save' ? await save(exec.agent, project, action) :
+          await access(project, action.action === 'forget' ? action : undefined)
+        if (action.action === 'save' || action.action === 'forget') memoryMutated(exec.agent)
         const entries = rows(snapshot).filter(row => action.action !== 'list' || !action.scope || row.scope === action.scope)
         const now = Date.now()
         if (action.action !== 'read') return entries.map(row => line(row, now)).join('\n') || 'Nothing remembered yet.'

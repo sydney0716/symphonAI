@@ -11,6 +11,8 @@ type Snapshot = { person: unknown[]; project: unknown[] }
 type Cache = { person: unknown[]; projects: Record<string, unknown[]> }
 const projectId = /^[a-f0-9]{32}$/u
 const offline = "Home is offline; memory can't be saved now."
+const requestLimit = 8192
+const dreamRequestLimit = 2 * 1024 * 1024
 const responseLimit = 6 * 1024 * 1024
 const empty = (): Cache => ({ person: [], projects: {} })
 
@@ -19,15 +21,20 @@ function send(response: ServerResponse, status: number, data: unknown) {
 }
 
 async function input(request: IncomingMessage) {
+  if (Number(request.headers['content-length']) > dreamRequestLimit) {
+    request.resume()
+    throw new Error('Large request')
+  }
   const chunks: Buffer[] = []
   let size = 0
   for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     const bytes = Buffer.from(chunk)
     size += bytes.length
-    if (size > 8192) { request.resume(); throw new Error('Large request') }
+    if (size > dreamRequestLimit) { request.resume(); throw new Error('Large request') }
     chunks.push(bytes)
   }
-  const value = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { project?: unknown; change?: unknown }
+  const value = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { project?: unknown; change?: { action?: unknown } }
+  if (size > requestLimit && value?.change?.action !== 'dream-apply') throw new Error('Large request')
   if (typeof value?.project !== 'string' || !projectId.test(value.project)) throw new Error('Invalid project')
   return { project: value.project, change: value.change }
 }
