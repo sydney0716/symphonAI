@@ -27,4 +27,6 @@ Use one answer form per question. Say and answer wait for a pending question, id
 
 One driver uses the default private state directory per OS user. For independent runs, set `SYMPHONAI_DRIVE_STATE` to a different, absent directory in both terminals. If a killed launcher leaves stale state, confirm its host is stopped before removing that directory. For a scripted adapter in a temporary home, pass its overlay with `--fixture-patch <path>`.
 
+For the phase 29 study, use `setup.sh --eval` to add the separately packed evaluation plugin to the test profile. Pass `--usage-ledger <file>` to `drive.mjs serve` to enable recording for that host. See the [evaluation README](../../eval/README.md) for the full setup.
+
 `tools/drive/project.sh <new-directory>` initializes a disposable Git repository with one bootstrap commit and a local edit. The directory must be new. Running this helper creates a commit, so use it only where Git commits are authorized.

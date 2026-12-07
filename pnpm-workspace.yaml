@@ -2,6 +2,7 @@ packages:
   - plugins/*
   - bundle
   - apps/*
+  - eval/plugin
 
 onlyBuiltDependencies:
   - '@deepseek-ai/dsh-subprocess-local'

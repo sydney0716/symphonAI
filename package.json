@@ -7,8 +7,8 @@
   },
   "packageManager": "pnpm@10.28.2",
   "scripts": {
-    "build": "tsc -p tsconfig.json && tsc -p plugins/board/tsconfig.json && node bundle/build.mjs",
-    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p plugins/board/tsconfig.json --noEmit && pnpm --filter @symphonai/shell run typecheck && pnpm --filter @symphonai/mobile run typecheck",
+    "build": "tsc -p tsconfig.json && tsc -p plugins/board/tsconfig.json && tsc -p eval/plugin/tsconfig.json && node bundle/build.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p plugins/board/tsconfig.json --noEmit && tsc -p eval/plugin/tsconfig.json --noEmit && pnpm --filter @symphonai/shell run typecheck && pnpm --filter @symphonai/mobile run typecheck",
     "pack:bundle": "pnpm run build && pnpm --dir bundle pack --pack-destination ../dist",
     "app": "(if node apps/shell/build/servers-fresh.mjs; then pnpm run pack:bundle && pnpm --filter @symphonai/shell run build; else pnpm run app:install --servers-only; fi) && pnpm --filter @symphonai/shell run start",
     "app:install": "node apps/shell/build/install.mjs",

@@ -22,8 +22,8 @@ function options(args, keys) {
 }
 
 async function serve(args) {
-  const parsed = options(args, ['--cwd', '--dsh-home', '--fixture-patch'])
-  if (!parsed['--cwd']) throw new Error('Usage: drive serve --cwd <project> [--dsh-home <dir>]')
+  const parsed = options(args, ['--cwd', '--dsh-home', '--fixture-patch', '--usage-ledger'])
+  if (!parsed['--cwd']) throw new Error('Usage: drive serve --cwd <project> [--dsh-home <dir>] [--usage-ledger <file>]')
   const cwd = await realpath(parsed['--cwd'])
   if (!(await stat(cwd)).isDirectory()) throw new Error('The project must be a directory.')
   const dshHome = resolve(parsed['--dsh-home'] ?? process.env.DSH_HOME ?? join(homedir(), '.dsh'))
@@ -52,9 +52,9 @@ async function serve(args) {
     const flags = ['--profile', 'symphonai-test']
     if (parsed['--fixture-patch']) flags.push('--patch', await realpath(parsed['--fixture-patch']))
     flags.push('--patch', overlay, '--no-open', '--port', '0')
-    host = spawn(cli, flags, {
-      cwd, env: { ...process.env, DSH_HOME: dshHome }, stdio: ['ignore', 'pipe', 'pipe'],
-    })
+    const env = { ...process.env, DSH_HOME: dshHome }
+    if (parsed['--usage-ledger'] !== undefined) env.SYMPHONAI_USAGE_LEDGER = resolve(parsed['--usage-ledger'])
+    host = spawn(cli, flags, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] })
     exited = new Promise(resolveExit => {
       host.once('error', error => resolveExit({ error: error.message }))
       host.once('close', (code, signal) => resolveExit({ code, signal }))
