@@ -413,6 +413,8 @@ export function reviewPrompt(entry: Entry, agents: readonly WorkAgent[]): string
     return `# ${id} · ${work.spec!.description}\n\n${reportText(work.report!)}`
   }).join('\n\n') + (entry.review!.context ? `\n\nContext: ${firstLine(entry.review!.context)}` : '')
 }
+export const reviewCapGuidance = 'Tell the person each remaining must-fix finding in full, including its spec id and evidence. Put suggestions in the final summary.'
+
 export function reviewText(entry: Entry): string {
   return (
     `## Review ${entry.review_id} · round ${entry.review!.round} of 2\n\n` +
@@ -423,7 +425,7 @@ export function reviewText(entry: Entry): string {
       : 'No findings.') +
     (entry.findings!.some(finding => finding.severity === 'must_fix')
       ? entry.review!.round === 2
-        ? '\n\nReview cap reached: this is the second review for this batch. Stop and tell the person about the remaining must_fix findings; do not start another automatic review.'
+        ? `\n\nReview cap reached: this is the second review for this batch. Do not start another automatic review. ${reviewCapGuidance}`
         : '\n\nSend each must_fix as a follow-up spec with follows set to its spec id, to its original agent. Put suggestions in the final summary.'
       : '\n\nPut any suggestions in the final summary.')
   )

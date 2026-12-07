@@ -4,7 +4,7 @@ import type { PhaseRunUsage } from '../usage.js'
 import { Fragment, type ReactNode } from 'react'
 import { specMessage } from '../messages.js'
 import type { Spec } from '../work.js'
-import { FindingRows, WorkEntry } from './entry.js'
+import { WorkEntry } from './entry.js'
 import { cardWarning, workStateColor } from './presentation.js'
 import type { Card } from './lanes.js'
 
@@ -34,6 +34,7 @@ export function CardDetail({ card, cards, open, back, conversation, actions, pha
   overviewFor(id: string): Card['overview']
 }) {
   const { entry, phaseRun, queue } = card
+  if (entry?.review) return null
   if (entry?.spec) {
     const report = queue ? undefined : entry.report
     const results = report && 'criteria' in report ? new Map(report.criteria.map(item => [item.number, item.met])) : undefined
@@ -54,7 +55,7 @@ export function CardDetail({ card, cards, open, back, conversation, actions, pha
       {report && <><h4>Summary</h4><p>{report.summary}</p></>}
     </article>
   }
-  const link = (id: string, title: ReactNode = id) => cards.some(card => card.id === id)
+  const link = (id: string, title: ReactNode = id) => cards.some(card => card.id === id && !card.entry?.review)
     ? <a href={`#symphonai-${id}`} onClick={event => { event.preventDefault(); open(id) }}>{title}</a>
     : <span>{title}</span>
   const plan = entry?.plan
@@ -93,10 +94,6 @@ export function CardDetail({ card, cards, open, back, conversation, actions, pha
       <Collapsed title="Context">{entry.question.context}</Collapsed>
       {entry.answer && <><h4>Answer</h4><p>{entry.answer.answer}</p>{entry.answer.references?.map((ref,index) => <p key={index}>{ref}</p>)}</>}
     </>}
-    {entry?.review && <>
-      <h4>Specs reviewed</h4><ul>{entry.review.spec_ids.map(id => <li key={id}>{link(id)}</li>)}</ul>
-      {entry.findings && <FindingRows findings={entry.findings} spec={link}/>}
-    </>}
     {plan && <>
       {plan.outcome && <p>{plan.outcome}</p>}
       {plan.verification && <p><strong>How it will be checked:</strong> {plan.verification}</p>}
@@ -114,6 +111,6 @@ export function CardDetail({ card, cards, open, back, conversation, actions, pha
         <details><summary>{draft.description}</summary><SpecFields spec={draft}/><p>{draft.context}</p><p>{draft.contract}</p>{draft.cwd && <p>{draft.cwd}</p>}</details>
       </section>)}
     </>}
-    {entry && !entry.question && !entry.review && !entry.plan && <WorkEntry entry={entry} waiting={card.lane === 'Running'}/>}
+    {entry && !entry.question && !entry.plan && <WorkEntry entry={entry} waiting={card.lane === 'Running'}/>}
   </article>
 }

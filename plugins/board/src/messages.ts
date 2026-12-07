@@ -1,6 +1,6 @@
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { WorkStore } from './store.js'
-import { prompt, specSections, numbered, reportText, questionPrompt, sortFindings, firstLine, type Entry, type WorkAgent, type Spec } from './work.js'
+import { prompt, specSections, numbered, reportText, questionPrompt, sortFindings, firstLine, reviewCapGuidance, type Entry, type WorkAgent, type Spec } from './work.js'
 
 export function requestFor(agent: Agent, batch: string): string | undefined {
   const event = agent.session.snapshotEvents().findLast(event => event.type === 'user/message' && event.data.id === batch && event.data.source.kind === 'user')
@@ -49,7 +49,7 @@ export function leanReview(entry: Entry): string {
   const suggestions = findings.length - fixes.length
   return `${entry.review_id} · round ${entry.review!.round}/2 · ${fixes.length} must_fix, ${suggestions} suggestions\n` + fixes.map(item => `must_fix ${item.spec_id}: ${item.finding}\nEvidence: ${item.evidence}`).join('\n')
     + `\n${suggestions} suggestions: read_report ${entry.review_id}`
-    + (fixes.length ? entry.review!.round === 2 ? '\nReview cap reached. Stop and tell the person about remaining must_fix findings.' : '\nSend must_fix follow-ups with follows set to their spec id.' : '')
+    + (fixes.length ? entry.review!.round === 2 ? `\nReview cap reached. Stop here. ${reviewCapGuidance}` : '\nSend must_fix follow-ups with follows set to their spec id.' : '')
 }
 export async function recordDelivery(store: WorkStore, root: string, child: string, id: string, kind: string, text: string): Promise<void> {
   await store.transact(root, current => ({

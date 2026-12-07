@@ -5,7 +5,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ToolExecution } from '@deepseek-ai/dsh-tools'
 import type {} from './index.js'
 import type { WorkStore } from './store.js'
-import type { BoardSnapshot, Entry } from './work.js'
+import { reviewCapGuidance, type BoardSnapshot, type Entry } from './work.js'
 
 declare module '@deepseek-ai/dsh-llm/message' {
   interface MessageSourceMap { 'symphonai-review': { kind: 'symphonai-review' } }
@@ -70,7 +70,7 @@ export function createReviewCoordinator(ctx: Context, store: WorkStore) {
       if (reviews.length >= 2) {
         if (!last!.cap_notice) {
           await store.mutate(root, agents => ({ agents: agents.map(agent => ({ ...agent, entries: agent.entries.map(entry => entry.id === last!.id ? { ...entry, cap_notice: true } : entry) })), result: undefined }))
-          notify(leader, `Review cap reached for batch ${batch}: two reviews have already started. Do not start a third automatic review. Tell the person about remaining must_fix findings and include suggestions in the final summary.`)
+          notify(leader, `Review cap reached for batch ${batch}: two reviews have already started. Do not start a third automatic review. ${reviewCapGuidance}`)
         }
         continue
       }

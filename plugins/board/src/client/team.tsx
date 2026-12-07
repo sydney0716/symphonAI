@@ -81,6 +81,10 @@ export function Team({ members, decision, root, openAgent, openWork }: {
         const tooltip = [member.name, state, member.label !== workCardLabel[member.state] && member.label, leader && decision?.question].filter(Boolean).join('\n')
         const elapsed = member.since === undefined ? undefined : Math.max(0, Math.floor((now - member.since) / 1000))
         const workLabel = work && `${work.id} ${work.title} (${state})`
+        const findings = member.entry?.findings
+        const reviewLabel = findings === undefined ? work?.title : findings.length
+          ? `${findings.length} ${findings.length === 1 ? 'finding' : 'findings'}, ${findings.filter(item => item.severity === 'must_fix').length} must-fix`
+          : 'No findings'
         return <div key={member.id} className="symphonai-team-card">
           <div className="symphonai-team-line">
             <button type="button" className="symphonai-team-member" title={tooltip} aria-label={`${member.name} (${state})`}
@@ -89,7 +93,10 @@ export function Team({ members, decision, root, openAgent, openWork }: {
             {elapsed !== undefined && <span>{Math.floor(elapsed / 60)}:{String(elapsed % 60).padStart(2,'0')}</span>}
             {!!member.queued && <span>{member.queued} queued</span>}
           </div>
-          {work && workLabel ? <button type="button" className="symphonai-team-work" style={{ color: workStateColor(state) }}
+          {work && member.entry?.review ? <span className="symphonai-team-work" style={{ color: workStateColor(state), cursor: 'default' }}
+            title={`${work.id} ${reviewLabel} (${state})`}>
+            <strong>{work.id}</strong><span className="symphonai-team-label">{reviewLabel}</span>
+          </span> : work && workLabel ? <button type="button" className="symphonai-team-work" style={{ color: workStateColor(state) }}
             title={workLabel} aria-label={workLabel} onClick={() => openWork(work.id)}>
             <strong>{work.id}</strong><span className="symphonai-team-label">{work.title}</span>
           </button> : null}

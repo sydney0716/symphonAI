@@ -1,6 +1,5 @@
 import { CodeBlock } from '@deepseek-ai/dsh-client-ui-primitives'
 import { InlineWarning } from './inline-warning.js'
-import type { ReactNode } from 'react'
 import type { Entry } from '../work.js'
 
 type Check = { passed: boolean } & (
@@ -24,17 +23,6 @@ export function CheckRows({ checks }: { checks: Check[] }) {
   </>
 }
 
-export function FindingRows({ findings, spec }: {
-  findings: NonNullable<Entry['findings']>; spec(id: string): ReactNode
-}) {
-  if (!findings.length) return <p>No findings.</p>
-  return <ul>{[...findings].sort((a, b) => Number(b.severity === 'must_fix') - Number(a.severity === 'must_fix')).map((finding, index) => <li key={index}>
-    <h4 className="symphonai-split-line"><span>{finding.severity === 'must_fix' ? 'Must fix' : 'Suggestion'}</span>{spec(finding.spec_id)}</h4>
-    <p>{finding.finding}</p>
-    <p>{finding.evidence}</p>
-  </li>)}</ul>
-}
-
 export function DraftHeading({ id, draft, decision }: {
   id: string; draft: NonNullable<Entry['plan']>['drafts'][number]; decision?: NonNullable<Entry['plan']>['decision']
 }) {
@@ -48,7 +36,7 @@ export function DraftHeading({ id, draft, decision }: {
 
 export function WorkEntry(props: { entry: Entry; waiting: boolean }) {
   const entry = props.entry
-  return <section id={`symphonai-${entry.spec_id ?? entry.question_id ?? entry.review_id ?? entry.plan_id ?? entry.id}`}>
+  return <section id={`symphonai-${entry.spec_id ?? entry.question_id ?? entry.plan_id ?? entry.id}`}>
     <WorkEntryBody {...props} />
   </section>
 }
@@ -81,16 +69,6 @@ function WorkEntryBody({ entry, waiting }: { entry: Entry; waiting: boolean }) {
         {draft.cwd ? <p>Directory: {draft.cwd}</p> : null}
       </li>)}</ol>
     </section> : entry.unformatted ? <><h4>Unformatted plan</h4><p>{entry.unformatted}</p></> : <p role="status">{waiting && !entry.error ? 'Waiting for plan' : 'No plan was submitted.'}</p>}
-    {entry.stop_reason && entry.stop_reason !== 'completed' ? <p role="status">Agent stopped: {entry.stop_reason}</p> : null}
-  </article>
-  if (entry.review) return <article className="symphonai-work-entry">
-    <h3><strong>{entry.review_id ?? 'Review'}</strong> Round {entry.review.round} of 2<InlineWarning message={entry.error}/></h3>
-    <h4>Specs</h4><p>{entry.review.spec_ids.join(', ')}</p>
-    {entry.review.context ? <><h4>Context</h4><p>{entry.review.context}</p></> : null}
-    {entry.notes?.map(note => <div key={note.id}><h4>Note</h4><p>{note.text}<InlineWarning message={note.error}/></p></div>)}
-    {entry.cap_notice ? <p role="status">Review cap reached. Remaining must-fix findings go to the person.</p> : null}
-    {entry.findings !== undefined ? <FindingRows findings={entry.findings}
-      spec={id => <a href={`#symphonai-${id}`}>{id}</a>}/> : entry.unformatted ? <><h4>Unformatted review</h4><p>{entry.unformatted}</p></> : <p role="status">{waiting && !entry.error ? 'Waiting for review' : 'No review was submitted.'}</p>}
     {entry.stop_reason && entry.stop_reason !== 'completed' ? <p role="status">Agent stopped: {entry.stop_reason}</p> : null}
   </article>
   if (entry.question) return <article className="symphonai-work-entry">

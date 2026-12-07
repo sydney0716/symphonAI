@@ -20,7 +20,7 @@ import { registerReviews } from './reviewer.js'
 import { batchFor } from './reviews.js'
 import { registerAnswers } from './explorer.js'
 import { completedCompaction } from './compaction.js'
-import { reviewRequestSchema, nextReviewId, reviewPrompt, questionSchema, nextQuestionId, questionPrompt, parseSpec, completeReport, createCheckRunner, withChecks, checkText, nextSpecId, firstLine, isPhaseSpec, phaseRunFor, workAgents, type Entry } from './work.js'
+import { reviewCapGuidance, reviewRequestSchema, nextReviewId, reviewPrompt, questionSchema, nextQuestionId, questionPrompt, parseSpec, completeReport, createCheckRunner, withChecks, checkText, nextSpecId, firstLine, isPhaseSpec, phaseRunFor, workAgents, type Entry } from './work.js'
 
 declare module '@deepseek-ai/dsh-llm/message' {
   interface MessageSourceMap { 'symphonai-report-nudge': { kind: 'symphonai-report-nudge' } }
@@ -472,7 +472,7 @@ export function apply(ctx: Context, config: Config): void {
           throw new Error('This round has already been reviewed or reserved for review.')
         if (review && rounds >= 2)
           throw new Error(
-            'Review cap reached: two reviews have already started for this batch. Stop and tell the person about remaining must_fix findings.',
+            `Review cap reached: two reviews have already started for this batch. Stop here. ${reviewCapGuidance}`,
           )
         if (
           review &&
