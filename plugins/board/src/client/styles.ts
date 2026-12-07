@@ -1,4 +1,19 @@
 const styles = `
+.symphonai-computer-tree,
+.symphonai-agents-panel,
+.symphonai-status-strip,
+.symphonai-settings-table {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.symphonai-agents-panel .symphonai-work-entry[id] :is(p:not([role=status]),li:not(:has(> a:only-child)),pre,code),
+.symphonai-settings-table .symphonai-memory-text,
+:is(.symphonai-computer-tree,.symphonai-agents-panel,.symphonai-status-strip,.symphonai-settings-table) :is(input,textarea,[contenteditable=true]) {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
 .symphonai-agents-panel {
   box-sizing: border-box;
   padding: 16px;
