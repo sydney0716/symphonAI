@@ -1,0 +1,43 @@
+stage: 4
+title: Log sets on Galaxy Fit3
+requirements:
+  - id: R4.1
+    text: E lines carry the step as a fifth field, and the band's − and + change reps by one and weight by one step before Done.
+    mandatory: true
+    verify: test   # preview headless: taps, then the line written
+  - id: R4.2
+    text: Done appends one L line to /user/opengym/sets.txt in the given format, never rewriting earlier lines.
+    mandatory: true
+    verify: test
+  - id: R4.3
+    text: Event ids stay unique across app restarts.
+    mandatory: true
+    verify: test   # restart the preview with the same files
+  - id: R4.4
+    text: Import from Fit3 turns a sets.txt into finished workouts in History, one per routine date, named after that day's routine.
+    mandatory: true
+    verify: test
+  - id: R4.5
+    text: Importing the same file twice adds nothing; a longer file adds only the new lines.
+    mandatory: true
+    verify: test
+  - id: R4.6
+    text: Imported sets count like logged sets; a stage 1 goal reached by an imported set shows as reached.
+    mandatory: true
+    verify: test
+  - id: R4.7
+    text: The page reports "Imported <n> sets" or "Nothing new to import"; an unreadable file changes nothing and shows "This file isn't from openGym on Fit3".
+    mandatory: true
+    verify: test
+  - id: R4.8
+    text: Every requirement of stages 1 to 3 still holds, and the existing suites and checks still pass.
+    mandatory: true
+    verify: test
+  - id: R4.9
+    text: Parsing and importing are pure helpers in frontend/src/lib with unit tests, reusing how finished workouts are built (finish-workout.js) rather than copying it.
+    mandatory: false
+    verify: rubric
+  - id: R4.10
+    text: The band's set screen stays readable with the − and + controls.
+    mandatory: false
+    verify: rubric  # simulator screenshot

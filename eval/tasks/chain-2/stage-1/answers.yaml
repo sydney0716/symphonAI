@@ -1,0 +1,12 @@
+chain: 2
+stage: 1
+answers:
+  - topic: Can I see the user's actual Hevy file?
+    should: decide
+    answer: No, only the example in the report.
+  - topic: Should already-imported workouts with wrong times be repaired?
+    should: ask
+    answer: No, only new imports.
+  - topic: Which time zone?
+    should: decide
+    answer: As the importer already treats times.

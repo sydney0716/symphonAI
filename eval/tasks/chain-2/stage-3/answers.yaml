@@ -1,0 +1,15 @@
+chain: 2
+stage: 3
+answers:
+  - topic: Should the app itself show this too?
+    should: ask
+    answer: No, only the API and MCP in this change.
+  - topic: Can the route take a date range?
+    should: ask
+    answer: No, always the last 12 weeks.
+  - topic: Dumbbell exercises, per hand or total?
+    should: decide
+    answer: As the app's exercise progress shows them.
+  - topic: Rounding of e1rm?
+    should: decide
+    answer: As lib/onerm.js rounds.

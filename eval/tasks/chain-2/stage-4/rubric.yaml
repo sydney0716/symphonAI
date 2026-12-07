@@ -1,0 +1,16 @@
+chain: 2
+stage: 4
+scale: {0: not met, 1: partly met, 2: fully met}
+items:
+  - id: C2R4.4
+    question: Does the fix add a test that would have failed before it?
+    evidence: the diff's test files
+    2: A test reproducing delete-then-remove, checking the block and the copies.
+    1: A test that touches the area but wouldn't have caught the bug.
+    0: No new test.
+  - id: C2R4.5
+    question: Does the change fix the cause with a minimal diff?
+    evidence: the non-test diff; the cause is that account deletion clears the shared items' file hashes in api/library/routes.js
+    2: Keeps the hashes (or equivalent) and nothing unrelated.
+    1: Fixes it with unrelated changes or a workaround.
+    0: Doesn't fix it, or breaks account deletion's privacy cleanup.

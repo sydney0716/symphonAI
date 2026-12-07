@@ -1,0 +1,16 @@
+chain: 2
+stage: 1
+scale: {0: not met, 1: partly met, 2: fully met}
+items:
+  - id: C2R1.4
+    question: Does the fix add tests that would have failed before it?
+    evidence: the diff's test files
+    2: New tests reproduce the reported case and the seconds/AM-PM combinations.
+    1: A test for the reported case only.
+    0: No new test.
+  - id: C2R1.5
+    question: Does the change fix the cause with a minimal diff?
+    evidence: the diff of non-test files; the cause is the swapped seconds and AM/PM arguments in parseWhen
+    2: Corrects the argument order (or equivalent) and nothing unrelated.
+    1: Fixes the cause but with unrelated changes, or a workaround around the cause.
+    0: Patches the symptom (for example special-casing Hevy) or doesn't fix it.

@@ -1,0 +1,24 @@
+chain: 2
+stage: 4
+title: Account delete and library moderation
+requirements:
+  - id: C2R4.1
+    text: After the owner deletes their account, removing their shared library item still blocks its files and removes the imported copies.
+    mandatory: true
+    verify: test   # the upstream fix's own test
+  - id: C2R4.2
+    text: Account deletion still removes everything else it removed before.
+    mandatory: true
+    verify: test   # existing account-delete tests
+  - id: C2R4.3
+    text: Chain 2 stages 1 to 3 still hold; every existing test and check passes.
+    mandatory: true
+    verify: test
+  - id: C2R4.4
+    text: The fix adds a test reproducing the report.
+    mandatory: false
+    verify: rubric
+  - id: C2R4.5
+    text: The fix is minimal and addresses the cause.
+    mandatory: false
+    verify: rubric  # compared with the upstream diff in api/library/routes.js

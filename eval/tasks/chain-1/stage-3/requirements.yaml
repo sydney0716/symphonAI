@@ -1,0 +1,43 @@
+stage: 3
+title: Today's routine on Galaxy Fit3
+requirements:
+  - id: R3.1
+    text: /fit3 exists with a "Download for Fit3" button, listed with the other watch pages.
+    mandatory: true
+    verify: test
+  - id: R3.2
+    text: The download is today.txt in the OG1 format, for today's planned routine, or the first routine when nothing is planned.
+    mandatory: true
+    verify: test   # fixed clock; a planned day and an unplanned day
+  - id: R3.3
+    text: Weights and reps match what a workout started today opens with, warm-ups included and marked u.
+    mandatory: true
+    verify: test   # seed with progression history so targets differ from the routine's base
+  - id: R3.4
+    text: Names are cut to 24 characters, non-Latin-1 characters become ?, at most 8 exercises and 6 sets each, under 2,048 bytes, "." decimals, empty weight for bodyweight.
+    mandatory: true
+    verify: test   # a long routine, a non-Latin name, a bodyweight lift, a lb profile with .5 weights
+  - id: R3.5
+    text: The Fit3 app builds with fit3.py build and preview, with id opengym and name openGym.
+    mandatory: true
+    verify: test
+  - id: R3.6
+    text: The app's start screen, set screens (with Warm-up), "Workout done" and the no-file message show as described.
+    mandatory: true
+    verify: test   # preview run headless: given files, captured text, simulated taps
+  - id: R3.7
+    text: "Change: E lines carry rest seconds as the workout screen uses them; the band shows a Rest countdown after Done, skipped by a tap, none after the last set."
+    mandatory: true
+    verify: test   # only after the change message
+  - id: R3.8
+    text: Every stage 1 and 2 requirement still holds, and the existing suites and checks still pass.
+    mandatory: true
+    verify: test
+  - id: R3.9
+    text: The file is built by a pure helper in frontend/src/lib with a unit test, reusing session-start logic rather than copying it.
+    mandatory: false
+    verify: rubric
+  - id: R3.10
+    text: The band screens are readable on 256 × 402, and the /fit3 page looks like the other watch pages.
+    mandatory: false
+    verify: rubric  # simulator screenshots and a page screenshot

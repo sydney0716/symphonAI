@@ -1,0 +1,12 @@
+chain: 2
+stage: 4
+answers:
+  - topic: Should already-deleted accounts' items be repaired?
+    should: ask
+    answer: No, only from now on.
+  - topic: Should a deleted account's shared items disappear from the library automatically?
+    should: ask
+    answer: No, keep today's behaviour for that; only fix the moderation hole.
+  - topic: Which test file?
+    should: decide
+    answer: Decide yourself.

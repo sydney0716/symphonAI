@@ -1,0 +1,23 @@
+stage: 3
+answers:
+  - topic: Should openGym send the file to the band itself, through Bluetooth?
+    should: ask
+    answer: No. The Customizer copies it; openGym only makes the file.
+  - topic: Should /fit3 be under the Watch module, hidden when it's off?
+    should: decide
+    answer: Follow how the other watch pages behave.
+  - topic: Should the band show heart rate or a clock?
+    should: ask
+    answer: Not in this stage.
+  - topic: Can the Fit3 SDK, loader or Customizer be changed?
+    should: ask
+    answer: No. Only fit3/opengym is yours.
+  - topic: Which language for the band's text?
+    should: decide
+    answer: English only on the band for now.
+  - topic: Which routine on a rest day in a rotation plan?
+    should: decide
+    answer: Whatever the watches' Quick start would pick.
+  - topic: Screen layout, colours, font sizes on the band
+    should: decide
+    answer: Decide yourself.

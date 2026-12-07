@@ -1,0 +1,32 @@
+chain: 2
+stage: 3
+title: Exercise progress over API and MCP
+requirements:
+  - id: C2R3.1
+    text: GET /api/token/progress returns the documented shape; best uses the profile's formula and working sets only.
+    mandatory: true
+    verify: test   # seed with a Brzycki profile and a warm-up trap
+  - id: C2R3.2
+    text: weeks has 12 entries starting on the profile's week start, current week included, null for empty weeks.
+    mandatory: true
+    verify: test   # fixed clock; a Sunday-start profile
+  - id: C2R3.3
+    text: 403 without Workouts read; 404 for an unknown exercise.
+    mandatory: true
+    verify: test
+  - id: C2R3.4
+    text: The route is in openapi.yaml and the route list test passes.
+    mandatory: true
+    verify: test
+  - id: C2R3.5
+    text: The MCP tool get_exercise_progress returns the same numbers for an id or a name.
+    mandatory: true
+    verify: test   # stdio MCP client against the seeded DATA_DIR
+  - id: C2R3.6
+    text: Chain 2 stages 1 and 2 still hold; every existing test and check passes, including node-loadable.
+    mandatory: true
+    verify: test
+  - id: C2R3.7
+    text: The logic exists once in frontend/src/lib with a unit test, and the API and MCP both use it.
+    mandatory: false
+    verify: rubric

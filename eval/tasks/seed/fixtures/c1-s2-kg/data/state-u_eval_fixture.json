@@ -1,0 +1,506 @@
+{
+  "_rev": 1,
+  "unit": "kg",
+  "weekStart": 1,
+  "lang": "en",
+  "theme": "dark",
+  "workouts": [
+    {
+      "id": "outside-window",
+      "d": "2026-11-04",
+      "name": "Fixture outside-window",
+      "start": 1793793600000,
+      "end": 1793797200000,
+      "routineIds": [],
+      "entries": [
+        {
+          "id": "0025",
+          "sets": [
+            {
+              "w": 130,
+              "r": 5,
+              "phase": "work",
+              "done": true
+            }
+          ]
+        },
+        {
+          "id": "1457",
+          "sets": [
+            {
+              "w": 42.5,
+              "r": 6,
+              "phase": "work",
+              "done": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "suggestion-6",
+      "d": "2026-11-19",
+      "name": "Fixture suggestion-6",
+      "start": 1795089600000,
+      "end": 1795093200000,
+      "routineIds": [],
+      "entries": [
+        {
+          "id": "0025",
+          "sets": [
+            {
+              "w": 67.5,
+              "r": 12,
+              "phase": "work",
+              "done": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "suggestion-5",
+      "d": "2026-11-22",
+      "name": "Fixture suggestion-5",
+      "start": 1795348800000,
+      "end": 1795352400000,
+      "routineIds": [],
+      "entries": [
+        {
+          "id": "0025",
+          "sets": [
+            {
+              "w": 67.5,
+              "r": 12,
+              "phase": "work",
+              "done": true
+            }
+          ]
+        },
+        {
+          "id": "0027",
+          "sets": [
+            {
+              "w": 55,
+              "r": 7,
+              "phase": "work",
+              "done": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "suggestion-4",
+      "d": "2026-11-25",
+      "name": "Fixture suggestion-4",
+      "start": 1795608000000,
+      "end": 1795611600000,
+      "routineIds": [],
+      "entries": [
+        {
+          "id": "0025",
+          "sets": [
+            {
+              "w": 67.5,
+              "r": 12,
+              "phase": "work",
+              "done": true
+            }
+          ]
+        },
+        {
+          "id": "0027",
+          "sets": [
+            {
+              "w": 54.5,
+              "r": 7,
+              "phase": "work",
+              "done": true
+            }
+          ]
+        },
+        {
+          "id": "0043",
+          "sets": [
+            {
+              "w": 52,
+              "r": 8,
+              "phase": "work",
+              "done": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "suggestion-3",
+      "d": "2026-11-28",
+      "name": "Fixture suggestion-3",
+      "start": 1795867200000,
+      "end": 1795870800000,
+      "routineIds": [],
+      "entries": [
+        {
+          "id": "0025",
+          "sets": [
+            {
+              "w": 67.5,
+              "r": 12,
+              "phase": "work",
+              "done": true
+            }
+          ]
+        },
+        {
+          "id": "0027",
+          "sets": [
+            {
+              "w": 54,
+              "r": 7,
+              "phase": "work",
+              "done": true
+            }
+          ]
+        },
+        {
+          "id": "0043",
+          "sets": [
+            {
+              "w": 51.5,
+              "r": 8,
+              "phase": "work",
+              "done": true
+            }
+          ]
+        },
+        {
+          "id": "0062",
+          "sets": [
+            {
+              "w": 49,
+              "r": 9,
+              "phase": "work",
+              "done": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "suggestion-2",
+      "d": "2026-12-01",
+      "name": "Fixture suggestion-2",
+      "start": 1796126400000,
+      "end": 1796130000000,
+      "routineIds": [],
+      "entries": [
+        {
+          "id": "0025",
+          "sets": [
+            {
+              "w": 67.5,
+              "r": 12,
+              "phase": "work",
+              "done": true
+            }
+          ]
+        },
+        {
+          "id": "0027",
+          "sets": [
+            {
+              "w": 53.5,
+              "r": 7,
+              "phase": "work",
+              "done": true
+            }
+          ]
+        },
+        {
+          "id": "0043",
+          "sets": [
+            {
+              "w": 51,
+              "r": 8,
+              "phase": "work",
+              "done": true
+            }
+          ]
+        },
+        {
+          "id": "0062",
+          "sets": [
+            {
+              "w": 48.5,
+              "r": 9,
+              "phase": "work",
+              "done": true
+            }
+          ]
+        },
+        {
+          "id": "0196",
+          "sets": [
+            {
+              "w": 46,
+              "r": 10,
+              "phase": "work",
+              "done": true
+            }
+          ]
+        },
+        {
+          "id": "0015",
+          "sets": [
+            {
+              "w": 45,
+              "r": 8,
+              "phase": "work",
+              "done": true
+            }
+          ]
+        },
+        {
+          "id": "0861",
+          "sets": [
+            {
+              "w": 55,
+              "r": 10,
+              "phase": "work",
+              "done": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "suggestion-1",
+      "d": "2026-12-04",
+      "name": "Fixture suggestion-1",
+      "start": 1796385600000,
+      "end": 1796389200000,
+      "routineIds": [],
+      "entries": [
+        {
+          "id": "0025",
+          "sets": [
+            {
+              "w": 70,
+              "r": 12,
+              "phase": "work",
+              "done": true
+            }
+          ]
+        },
+        {
+          "id": "0027",
+          "sets": [
+            {
+              "w": 53,
+              "r": 7,
+              "phase": "work",
+              "done": true
+            }
+          ]
+        },
+        {
+          "id": "0043",
+          "sets": [
+            {
+              "w": 50.5,
+              "r": 8,
+              "phase": "work",
+              "done": true
+            }
+          ]
+        },
+        {
+          "id": "0062",
+          "sets": [
+            {
+              "w": 48,
+              "r": 9,
+              "phase": "work",
+              "done": true
+            }
+          ]
+        },
+        {
+          "id": "0196",
+          "sets": [
+            {
+              "w": 45.5,
+              "r": 10,
+              "phase": "work",
+              "done": true
+            }
+          ]
+        },
+        {
+          "id": "0293",
+          "sets": [
+            {
+              "w": 43,
+              "r": 11,
+              "phase": "work",
+              "done": true
+            }
+          ]
+        },
+        {
+          "id": "0015",
+          "sets": [
+            {
+              "w": 45,
+              "r": 8,
+              "phase": "work",
+              "done": true
+            }
+          ]
+        },
+        {
+          "id": "0861",
+          "sets": [
+            {
+              "w": 55,
+              "r": 10,
+              "phase": "work",
+              "done": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "suggestion-0",
+      "d": "2026-12-07",
+      "name": "Fixture suggestion-0",
+      "start": 1796644800000,
+      "end": 1796648400000,
+      "routineIds": [],
+      "entries": [
+        {
+          "id": "0025",
+          "sets": [
+            {
+              "w": 150,
+              "r": 12,
+              "phase": "warmup",
+              "done": true
+            },
+            {
+              "w": 100,
+              "r": 1,
+              "phase": "work",
+              "done": true
+            }
+          ]
+        },
+        {
+          "id": "0027",
+          "sets": [
+            {
+              "w": 52.5,
+              "r": 7,
+              "phase": "work",
+              "done": true
+            }
+          ]
+        },
+        {
+          "id": "0043",
+          "sets": [
+            {
+              "w": 50,
+              "r": 8,
+              "phase": "work",
+              "done": true
+            }
+          ]
+        },
+        {
+          "id": "0062",
+          "sets": [
+            {
+              "w": 47.5,
+              "r": 9,
+              "phase": "work",
+              "done": true
+            }
+          ]
+        },
+        {
+          "id": "0196",
+          "sets": [
+            {
+              "w": 45,
+              "r": 10,
+              "phase": "work",
+              "done": true
+            }
+          ]
+        },
+        {
+          "id": "0293",
+          "sets": [
+            {
+              "w": 42.5,
+              "r": 11,
+              "phase": "work",
+              "done": true
+            }
+          ]
+        },
+        {
+          "id": "1457",
+          "sets": [
+            {
+              "w": 40,
+              "r": 6,
+              "phase": "work",
+              "done": true
+            }
+          ]
+        },
+        {
+          "id": "0015",
+          "sets": [
+            {
+              "w": 45,
+              "r": 8,
+              "phase": "work",
+              "done": true
+            }
+          ]
+        },
+        {
+          "id": "0861",
+          "sets": [
+            {
+              "w": 55,
+              "r": 10,
+              "phase": "work",
+              "done": true
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "routines": [],
+  "week": {},
+  "dayPlan": {},
+  "customEx": [],
+  "oneRmFormula": "brzycki",
+  "liftGoals": [
+    {
+      "id": "already-has-goal",
+      "ex": "0861",
+      "w": 100,
+      "r": 5,
+      "by": null,
+      "created": 1795262400000
+    }
+  ]
+}

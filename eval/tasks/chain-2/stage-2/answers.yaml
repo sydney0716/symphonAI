@@ -1,0 +1,15 @@
+chain: 2
+stage: 2
+answers:
+  - topic: Should the tests move to TypeScript too?
+    should: decide
+    answer: No, the guide says tests can stay JavaScript.
+  - topic: Found a bug while converting - fix it?
+    should: ask
+    answer: No, tell me and leave behaviour as it is.
+  - topic: Can I convert other files progression.js depends on?
+    should: ask
+    answer: No, only progression.js.
+  - topic: How strict for the types added to model.ts?
+    should: decide
+    answer: As the guide says - only fields the code reads, mostly optional.

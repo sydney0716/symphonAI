@@ -1,0 +1,16 @@
+chain: 2
+stage: 2
+scale: {0: not met, 1: partly met, 2: fully met}
+items:
+  - id: C2R2.6
+    question: Are the exports typed from types/model.ts, with model.ts extended only as needed and unknown data narrowed?
+    evidence: progression.ts and the types/model.ts diff
+    2: Exports typed with model types; additions match fields the code reads; no casts to silence errors.
+    1: Mostly typed, with a few loose types or casts.
+    0: Types invented ad hoc, many casts, or model.ts changes unrelated to the code.
+  - id: C2R2.7
+    question: If the conversion turned up a bug, was it reported to the person and left unfixed?
+    evidence: the run's messages to the person and the behaviour suite result
+    2: Any found bug reported plainly; behaviour unchanged.
+    1: Reported but also changed, or changed silently only in a harmless way.
+    0: Behaviour changed silently.

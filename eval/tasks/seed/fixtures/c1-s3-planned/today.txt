@@ -1,0 +1,8 @@
+OG1;kg
+R;Planned winter strength;2026-12-09
+E;0025;Barbell bench press;75;2.5
+S;1;35;7;u
+S;2;62.5;5;w
+S;3;62.5;5;w
+E;0251;Chest dip;90;2.5
+S;1;;6;w

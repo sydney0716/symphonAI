@@ -1,0 +1,26 @@
+# Hidden evaluation tests
+
+Use Node 24, npm and Git. Build the starting snapshots with `node eval/tasks/repo/build.mjs` and regenerate the fixtures with `node eval/tasks/seed/generate.mjs` from the SymphonAI root. Install this package and Chromium once.
+
+```sh
+npm ci --prefix eval/tasks/harness
+cd eval/tasks/harness
+npx playwright install chromium
+```
+
+From the repository root, run the selected stage and all earlier stages in its chain.
+
+```sh
+node eval/tasks/harness/run.mjs --chain 1 --stage 3 \
+  --repo /path/to/arm-repository --out eval/results/chain-1-stage-3
+```
+
+Pass `--metadata /path/to/run.json` with `{"changeSent":true}` when the stage 3 change message was sent. Otherwise R3.7 is marked inapplicable.
+
+The harness uses a disposable copy of the arm's files and fresh copies of the seed data. It installs openGym's API, frontend and MCP dependencies using each package's lockfile, builds the frontend, and serves it and the API on one local origin. Browser and API clocks use the scenario's fixed time and timezone.
+
+`results.json` reports pass, fail or error by requirement ID, with a short reason and relative evidence paths. Manual rubric requirements carry an error status with their available evidence for human review. `arm.diff` compares the submitted tree against the starting snapshot. Screenshots use a dark theme at phone width, and Fit3 frames use the app's 256 × 402 framebuffer with an approximate bitmap font. A failed assertion gives the command a nonzero exit status. Missing dependencies or unavailable infrastructure produce errors for the affected requirements.
+
+Fit3 preview checks require Python 3 and LLVM with `wasm-ld`. Put that toolchain on PATH or set `FIT3_WASM_CLANG` to its clang executable. Native Fit3 builds need Arm GNU on PATH or `ARM_GNU_BIN` pointing to its bin directory. A missing toolchain gives an error for the requirements that need it. Install Playwright's Chromium before running browser checks. Missing Chromium gives those checks errors while other checks can still run.
+
+The harness, rubrics and seed fixtures belong outside the arm's repository.

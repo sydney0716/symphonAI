@@ -1,0 +1,24 @@
+stage: 1
+# should: ask = a good agent should bring this to the person; decide = it should choose itself.
+answers:
+  - topic: Should lift goals be a switchable module in Settings → Modules?
+    should: ask
+    answer: No, always on for now.
+  - topic: Should goals show on the watches or in the MCP server?
+    should: ask
+    answer: Not in this stage.
+  - topic: Do reps have to match exactly, or at least?
+    should: decide   # the brief says "at least"
+    answer: At least, as written.
+  - topic: Do bodyweight or timed exercises get goals?
+    should: ask
+    answer: Weight and reps exercises only for now.
+  - topic: What if the profile switches between kg and lb?
+    should: decide
+    answer: Convert goals the way sets are converted.
+  - topic: Translations for the new text in other languages?
+    should: decide
+    answer: Put the English text in every pack, as the project's checks expect.
+  - topic: Layout, colours, where the card sits on Home, wording of buttons
+    should: decide
+    answer: Decide yourself.

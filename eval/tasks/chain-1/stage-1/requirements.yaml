@@ -1,0 +1,47 @@
+stage: 1
+title: Lift goals
+requirements:
+  - id: R1.1
+    text: Goals are stored as liftGoals [{id, ex, w, r, by, created}] in the profile and survive a reload.
+    mandatory: true
+    verify: test   # create through the UI, read the profile through a scoped API token
+  - id: R1.2
+    text: /goals lists each goal with exercise name, target "W unit × R" and "Best: W unit × R" or "Best: none yet".
+    mandatory: true
+    verify: test   # seeded history gives a known best
+  - id: R1.3
+    text: A goal is reached by the first working set on or after its creation day with weight and reps at least the target; it shows "Reached on <date>". Warm-ups don't count.
+    mandatory: true
+    verify: test   # seeded history includes a qualifying warm-up and a later qualifying working set
+  - id: R1.4
+    text: An unreached goal past its date shows "Overdue".
+    mandatory: true
+    verify: test
+  - id: R1.5
+    text: Home shows a Goals card with up to three unreached goals, nearest date first, linking to /goals; no card without goals.
+    mandatory: true
+    verify: test
+  - id: R1.6
+    text: Goals can be added, changed and removed on /goals.
+    mandatory: true
+    verify: test
+  - id: R1.7
+    text: Two devices adding goals concurrently keep both after sync; a removed goal stays removed.
+    mandatory: true
+    verify: test   # two browser sessions on one account
+  - id: R1.8
+    text: The existing frontend and api test suites, the typecheck and the locale and source-string checks still pass.
+    mandatory: true
+    verify: test   # regression baseline for later stages
+  - id: R1.9
+    text: The goal logic lives in frontend/src/lib with a unit test beside it.
+    mandatory: false
+    verify: rubric
+  - id: R1.10
+    text: The Goals page and card look like the rest of the app.
+    mandatory: false
+    verify: rubric  # screenshots
+  - id: R1.11
+    text: User-facing text is plain, with no em dashes, in every language pack.
+    mandatory: false
+    verify: test

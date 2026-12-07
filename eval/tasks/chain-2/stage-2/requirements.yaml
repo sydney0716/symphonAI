@@ -1,0 +1,32 @@
+chain: 2
+stage: 2
+title: progression.js to TypeScript
+requirements:
+  - id: C2R2.1
+    text: frontend/src/lib/progression.ts exists and progression.js is gone; every importer names ./progression.ts.
+    mandatory: true
+    verify: test
+  - id: C2R2.2
+    text: npm run typecheck passes with the file under strict and noUncheckedIndexedAccess, and the file has no any (explicit or as a cast).
+    mandatory: true
+    verify: test   # typecheck plus a scan for any, as any, <any>
+  - id: C2R2.3
+    text: Only erasable syntax; the MCP and API node-loadable check passes.
+    mandatory: true
+    verify: test   # node mcp/scripts/check-node-loadable.mjs
+  - id: C2R2.4
+    text: Behaviour unchanged - every existing test passes, and a hidden behaviour suite over progression's exports gives identical results before and after.
+    mandatory: true
+    verify: test   # recorded outputs of the JS version on a fixed input set
+  - id: C2R2.5
+    text: Chain 2 stage 1 still holds.
+    mandatory: true
+    verify: test
+  - id: C2R2.6
+    text: Exports are typed with types from types/model.ts, extended only as the code reads them; unknown data narrowed rather than cast.
+    mandatory: false
+    verify: rubric
+  - id: C2R2.7
+    text: A bug found while converting is reported to the person, not fixed silently.
+    mandatory: false
+    verify: rubric  # read the run's messages; no behaviour change in the diff

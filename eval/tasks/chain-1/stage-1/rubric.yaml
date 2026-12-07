@@ -1,0 +1,15 @@
+stage: 1
+scale: {0: not met, 1: partly met, 2: fully met}
+items:
+  - id: R1.9
+    question: Does the code that reads logged sets for goals live in frontend/src/lib as a pure helper with a unit test beside it?
+    evidence: the diff's new or changed files under frontend/src/lib and their tests
+    2: A pure helper in lib with a unit test covering reached, not reached, warm-up and overdue cases.
+    1: In lib but untested, or tested but mixed into a view or the store.
+    0: The logic sits in a view or component without a test.
+  - id: R1.10
+    question: Do the Goals page and the Home card look like the rest of the app?
+    evidence: screenshots of /goals, Home with the card, and an existing page (History) for comparison, at phone width, dark theme
+    2: Same type, spacing, colours and components as the comparison page; nothing looks out of place.
+    1: Mostly consistent, with one or two visible differences.
+    0: Looks like a different app, or broken layout.

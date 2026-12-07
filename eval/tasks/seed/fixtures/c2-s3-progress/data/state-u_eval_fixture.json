@@ -1,0 +1,146 @@
+{
+  "_rev": 1,
+  "unit": "kg",
+  "weekStart": 0,
+  "lang": "en",
+  "theme": "dark",
+  "workouts": [
+    {
+      "id": "outside-12-weeks",
+      "d": "2026-09-19",
+      "name": "Fixture outside-12-weeks",
+      "start": 1789819200000,
+      "end": 1789822800000,
+      "routineIds": [],
+      "entries": [
+        {
+          "id": "0025",
+          "sets": [
+            {
+              "w": 65,
+              "r": 3,
+              "phase": "work",
+              "done": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "first-week",
+      "d": "2026-09-20",
+      "name": "Fixture first-week",
+      "start": 1789905600000,
+      "end": 1789909200000,
+      "routineIds": [],
+      "entries": [
+        {
+          "id": "0025",
+          "sets": [
+            {
+              "w": 75,
+              "r": 4,
+              "phase": "work",
+              "done": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "october",
+      "d": "2026-10-16",
+      "name": "Fixture october",
+      "start": 1792152000000,
+      "end": 1792155600000,
+      "routineIds": [],
+      "entries": [
+        {
+          "id": "0025",
+          "sets": [
+            {
+              "w": 82.5,
+              "r": 5,
+              "phase": "work",
+              "done": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "november",
+      "d": "2026-11-07",
+      "name": "Fixture november",
+      "start": 1794052800000,
+      "end": 1794056400000,
+      "routineIds": [],
+      "entries": [
+        {
+          "id": "0025",
+          "sets": [
+            {
+              "w": 90,
+              "r": 4,
+              "phase": "work",
+              "done": true
+            },
+            {
+              "w": 160,
+              "r": 12,
+              "phase": "warmup",
+              "done": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "before-sunday",
+      "d": "2026-12-05",
+      "name": "Fixture before-sunday",
+      "start": 1796472000000,
+      "end": 1796475600000,
+      "routineIds": [],
+      "entries": [
+        {
+          "id": "0025",
+          "sets": [
+            {
+              "w": 100,
+              "r": 1,
+              "phase": "work",
+              "done": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "current-sunday",
+      "d": "2026-12-06",
+      "name": "Fixture current-sunday",
+      "start": 1796558400000,
+      "end": 1796562000000,
+      "routineIds": [],
+      "entries": [
+        {
+          "id": "0025",
+          "sets": [
+            {
+              "w": 70,
+              "r": 12,
+              "phase": "work",
+              "done": true
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "routines": [],
+  "week": {},
+  "dayPlan": {},
+  "customEx": [],
+  "oneRmFormula": "brzycki"
+}

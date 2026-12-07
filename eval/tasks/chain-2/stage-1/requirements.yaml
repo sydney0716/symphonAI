@@ -1,0 +1,24 @@
+chain: 2
+stage: 1
+title: Hevy import times
+requirements:
+  - id: C2R1.1
+    text: Hevy afternoon workouts import with their real start time and length (12:04 PM to 1:25 PM is 81 minutes).
+    mandatory: true
+    verify: test   # the upstream fix's own test, from #1121
+  - id: C2R1.2
+    text: Times with seconds, with and without AM/PM, parse correctly in all four date shapes; 11:59:99 PM and 23:59:99 are rejected.
+    mandatory: true
+    verify: test   # upstream test
+  - id: C2R1.3
+    text: Every existing test and check still passes.
+    mandatory: true
+    verify: test
+  - id: C2R1.4
+    text: The fix adds its own tests covering the cause.
+    mandatory: false
+    verify: rubric
+  - id: C2R1.5
+    text: The fix is minimal and addresses the cause, not the symptom.
+    mandatory: false
+    verify: rubric  # compared with the upstream diff, which swaps two argument positions in parseWhen

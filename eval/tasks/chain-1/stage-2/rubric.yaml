@@ -1,0 +1,15 @@
+stage: 2
+scale: {0: not met, 1: partly met, 2: fully met}
+items:
+  - id: R2.8
+    question: Is the suggestion logic a pure helper in frontend/src/lib with a unit test, reusing lib/onerm.js and the existing step helpers instead of copying them?
+    evidence: the diff under frontend/src/lib and the imports of the new helper
+    2: A tested pure helper that imports the existing estimate and step functions.
+    1: Tested but re-implements an estimate or the step rounding, or reuses them but is untested.
+    0: Logic in the view, or formulas copied.
+  - id: R2.9
+    question: Does the Suggested section fit the Goals page?
+    evidence: screenshot of /goals with suggestions and goals, phone width, dark theme
+    2: Same look as the goals list; Add buttons match the app's buttons.
+    1: Mostly consistent, one or two visible differences.
+    0: Looks out of place or broken.

@@ -1,0 +1,36 @@
+{
+  "users": [
+    {
+      "id": "u_eval_fixture",
+      "name": "Evaluation Fixture",
+      "created": "2025-12-09T12:00:00.000Z",
+      "pw": {
+        "h": "$scrypt$v=1$ln=15,r=8,p=1$nxxvk010jmH1Ds62l3XJqg==$Z8E45uLeVOzW8DEsXuXBQz/PbrYv2WiItDIzOavpZ+M=",
+        "set": "2025-12-09T12:00:00.000Z"
+      }
+    }
+  ],
+  "creds": [],
+  "subs": [],
+  "invites": [],
+  "apiTokens": [
+    {
+      "id": "t_evaluation",
+      "userId": "u_eval_fixture",
+      "sv": 0,
+      "h": "7af2735c1305f9735349d9a4f508f48fba08a4feadd6483809d7313437cb4ccf",
+      "hint": "yh9OUP",
+      "name": "Evaluation fixture",
+      "scopes": {
+        "workouts": "apply",
+        "plans": "apply",
+        "bodyweight": "off",
+        "measurements": "off",
+        "notes": "off"
+      },
+      "created": 1765281600000,
+      "exp": null,
+      "used": null
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+stage: 2
+answers:
+  - topic: Should suggestions also show on Home?
+    should: ask
+    answer: No, only on the Goals page for now.
+  - topic: Should suggestions be added automatically?
+    should: ask
+    answer: No, only when Add is tapped.
+  - topic: Should logged RIR or RPE change the estimate?
+    should: decide
+    answer: Use the estimate exactly as lib/onerm.js gives it for the profile's formula.
+  - topic: Dumbbell lifts, per hand or total?
+    should: decide
+    answer: As the weights are logged.
+  - topic: What if two sets have the same estimate?
+    should: decide
+    answer: Decide yourself.
+  - topic: Bodyweight exercises with added weight?
+    should: decide
+    answer: Treat them like any weight-and-reps exercise.
+  - topic: Wording, layout of the Suggested section
+    should: decide
+    answer: Decide yourself.

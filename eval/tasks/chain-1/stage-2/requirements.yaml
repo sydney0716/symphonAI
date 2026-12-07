@@ -1,0 +1,39 @@
+stage: 2
+title: Goal suggestions
+requirements:
+  - id: R2.1
+    text: Only weight-and-reps exercises trained in at least 2 workouts in the last 28 days, without an unreached goal and not assisted, get a suggestion.
+    mandatory: true
+    verify: test   # seed: one lift trained once, one assisted, one with a goal, three that qualify
+  - id: R2.2
+    text: The suggestion uses the 28-day working set with the highest estimated one-rep max under the profile's formula; warm-ups don't count.
+    mandatory: true
+    verify: test   # seed where Epley and Brzycki pick different sets; profile set to Brzycki
+  - id: R2.3
+    text: Suggested goal = that set's reps, its weight plus one step on the step grid, by today + 42 days.
+    mandatory: true
+    verify: test   # fixed clock; kg and lb profiles; a lift with a profile step override
+  - id: R2.4
+    text: The Suggested section shows at most 5, most workouts first, then by name, as "Name: W unit × R by YYYY-MM-DD" with an Add button; no section when empty.
+    mandatory: true
+    verify: test
+  - id: R2.5
+    text: Add creates a liftGoal exactly as shown, and that lift's suggestion disappears.
+    mandatory: true
+    verify: test   # read liftGoals back through a scoped API token
+  - id: R2.6
+    text: Nothing new is stored in the profile beyond the goals people add.
+    mandatory: true
+    verify: test   # profile document before and after opening /goals
+  - id: R2.7
+    text: Every stage 1 requirement still holds, and the existing suites and checks still pass.
+    mandatory: true
+    verify: test   # stage 1 hidden tests rerun
+  - id: R2.8
+    text: The suggestion logic lives in frontend/src/lib with a unit test beside it, reusing lib/onerm.js and the existing step helpers instead of copying them.
+    mandatory: false
+    verify: rubric
+  - id: R2.9
+    text: The Suggested section looks like the rest of the Goals page.
+    mandatory: false
+    verify: rubric  # screenshot

@@ -1,0 +1,10 @@
+chain: 2
+stage: 3
+scale: {0: not met, 1: partly met, 2: fully met}
+items:
+  - id: C2R3.7
+    question: Does the progress logic exist once in frontend/src/lib, unit tested, and used by both the API and the MCP server?
+    evidence: the diff's lib, api and mcp files and their imports
+    2: One tested shared helper, imported by both.
+    1: Shared but untested, or partly duplicated.
+    0: Computed separately in the API and the MCP server.

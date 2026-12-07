@@ -1,0 +1,162 @@
+{
+  "_rev": 1,
+  "unit": "kg",
+  "weekStart": 1,
+  "lang": "en",
+  "theme": "dark",
+  "workouts": [
+    {
+      "id": "before-goal",
+      "d": "2026-11-19",
+      "name": "Fixture before-goal",
+      "start": 1795089600000,
+      "end": 1795093200000,
+      "routineIds": [],
+      "entries": [
+        {
+          "id": "0025",
+          "sets": [
+            {
+              "w": 120,
+              "r": 6,
+              "phase": "work",
+              "done": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "warm-up-only",
+      "d": "2026-11-23",
+      "name": "Fixture warm-up-only",
+      "start": 1795435200000,
+      "end": 1795438800000,
+      "routineIds": [],
+      "entries": [
+        {
+          "id": "0025",
+          "sets": [
+            {
+              "w": 140,
+              "r": 6,
+              "phase": "warmup",
+              "done": true
+            },
+            {
+              "w": 95,
+              "r": 5,
+              "phase": "work",
+              "done": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "first-reached",
+      "d": "2026-12-01",
+      "name": "Fixture first-reached",
+      "start": 1796126400000,
+      "end": 1796130000000,
+      "routineIds": [],
+      "entries": [
+        {
+          "id": "0025",
+          "sets": [
+            {
+              "w": 100,
+              "r": 5,
+              "phase": "work",
+              "done": true
+            },
+            {
+              "w": 102.5,
+              "r": 3,
+              "phase": "work",
+              "done": true
+            }
+          ]
+        },
+        {
+          "id": "0043",
+          "sets": [
+            {
+              "w": 85,
+              "r": 5,
+              "phase": "work",
+              "done": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "later-reached",
+      "d": "2026-12-06",
+      "name": "Fixture later-reached",
+      "start": 1796558400000,
+      "end": 1796562000000,
+      "routineIds": [],
+      "entries": [
+        {
+          "id": "0025",
+          "sets": [
+            {
+              "w": 102.5,
+              "r": 5,
+              "phase": "work",
+              "done": true
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "routines": [],
+  "week": {},
+  "dayPlan": {},
+  "customEx": [],
+  "liftGoals": [
+    {
+      "id": "later",
+      "ex": "0861",
+      "w": 80,
+      "r": 5,
+      "by": "2027-01-01",
+      "created": 1795262400000
+    },
+    {
+      "id": "reached",
+      "ex": "0025",
+      "w": 100,
+      "r": 5,
+      "by": "2026-12-17",
+      "created": 1795262400000
+    },
+    {
+      "id": "third",
+      "ex": "0293",
+      "w": 65,
+      "r": 6,
+      "by": "2026-12-20",
+      "created": 1795262400000
+    },
+    {
+      "id": "overdue",
+      "ex": "0043",
+      "w": 100,
+      "r": 5,
+      "by": "2026-12-05",
+      "created": 1795262400000
+    },
+    {
+      "id": "second",
+      "ex": "0027",
+      "w": 85,
+      "r": 8,
+      "by": "2026-12-13",
+      "created": 1795262400000
+    }
+  ]
+}

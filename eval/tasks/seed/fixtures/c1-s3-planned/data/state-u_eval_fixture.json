@@ -1,0 +1,180 @@
+{
+  "_rev": 1,
+  "unit": "kg",
+  "weekStart": 1,
+  "lang": "en",
+  "theme": "dark",
+  "workouts": [
+    {
+      "id": "fit3-prior",
+      "d": "2026-12-05",
+      "name": "Fixture fit3-prior",
+      "start": 1796472000000,
+      "end": 1796475600000,
+      "routineIds": [
+        "r-fit3-planned"
+      ],
+      "entries": [
+        {
+          "id": "0025",
+          "sets": [
+            {
+              "w": 30,
+              "r": 7,
+              "phase": "warmup",
+              "done": true
+            },
+            {
+              "w": 60,
+              "r": 5,
+              "phase": "work",
+              "done": true
+            },
+            {
+              "w": 60,
+              "r": 5,
+              "phase": "work",
+              "done": true
+            },
+            {
+              "w": 60,
+              "r": 5,
+              "phase": "work",
+              "done": true
+            },
+            {
+              "w": 60,
+              "r": 5,
+              "phase": "work",
+              "done": true
+            },
+            {
+              "w": 60,
+              "r": 5,
+              "phase": "work",
+              "done": true
+            },
+            {
+              "w": 60,
+              "r": 5,
+              "phase": "work",
+              "done": true
+            },
+            {
+              "w": 60,
+              "r": 5,
+              "phase": "work",
+              "done": true
+            },
+            {
+              "w": 60,
+              "r": 5,
+              "phase": "work",
+              "done": true
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "routines": [
+    {
+      "id": "r-fit3-first",
+      "name": "First routine",
+      "ex": [
+        {
+          "id": "1457",
+          "sets": 3,
+          "reps": 8,
+          "weight": 30
+        },
+        {
+          "id": "0251",
+          "sets": 2,
+          "reps": 6
+        }
+      ]
+    },
+    {
+      "id": "r-fit3-planned",
+      "name": "Planned winter strength circuit",
+      "ex": [
+        {
+          "id": "0025",
+          "sets": 8,
+          "reps": 5,
+          "weight": 50,
+          "inc": 2.5,
+          "warmupSets": 2,
+          "prog": "linear",
+          "restSec": 75
+        },
+        {
+          "id": "0251",
+          "sets": 2,
+          "reps": 6
+        },
+        {
+          "id": "0027",
+          "sets": 2,
+          "reps": 6,
+          "weight": 30
+        },
+        {
+          "id": "0043",
+          "sets": 2,
+          "reps": 6,
+          "weight": 30
+        },
+        {
+          "id": "0062",
+          "sets": 2,
+          "reps": 6,
+          "weight": 30
+        },
+        {
+          "id": "0101",
+          "sets": 2,
+          "reps": 6,
+          "weight": 30
+        },
+        {
+          "id": "0196",
+          "sets": 2,
+          "reps": 6,
+          "weight": 30
+        },
+        {
+          "id": "0293",
+          "sets": 2,
+          "reps": 6,
+          "weight": 30
+        },
+        {
+          "id": "0861",
+          "sets": 2,
+          "reps": 6,
+          "weight": 30
+        }
+      ]
+    }
+  ],
+  "week": {
+    "3": [
+      "r-fit3-planned"
+    ]
+  },
+  "dayPlan": {},
+  "customEx": [],
+  "restSec": 90,
+  "liftGoals": [
+    {
+      "id": "fit3-log-goal",
+      "ex": "0025",
+      "w": 65,
+      "r": 5,
+      "by": null,
+      "created": 1795262400000
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "name": "@symphonai/eval-harness",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "dependencies": { "playwright": "1.56.1" }
+}

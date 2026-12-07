@@ -1,0 +1,20 @@
+stage: 4
+answers:
+  - topic: Should importing also sync the workout to the server right away?
+    should: decide
+    answer: The same as any workout logged in the app.
+  - topic: Should the band delete sets.txt after openGym imports it?
+    should: ask
+    answer: No. The band keeps appending; openGym skips what it has.
+  - topic: Should a band workout that matches a workout already logged in the app be merged?
+    should: ask
+    answer: No, keep it as its own workout.
+  - topic: Sets skipped on the band?
+    should: decide
+    answer: Only Done sets are recorded.
+  - topic: Start and end time of an imported workout?
+    should: decide
+    answer: From its first and last set times.
+  - topic: Can the Fit3 SDK, loader or Customizer be changed?
+    should: ask
+    answer: No. Only fit3/opengym is yours.
