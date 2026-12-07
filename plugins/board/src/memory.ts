@@ -7,6 +7,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-llm'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { readableToolInput } from './limits.js'
 import { z } from 'zod'
 import { validateSessionId } from './store.js'
 import { registerMemoryCheck } from './memory-check.js'
@@ -35,8 +36,8 @@ const mutationSchema = z.discriminatedUnion('action', [
   saveSchema,
   z.strictObject({ action: z.literal('forget'), scope: scopeSchema, id: memoryId }),
 ])
-const actionSchema = z.union([
-  z.strictObject({ action: z.literal('list'), scope: scopeSchema.optional() }), mutationSchema,
+const actionSchema = z.discriminatedUnion('action', [
+  z.strictObject({ action: z.literal('list'), scope: scopeSchema.optional() }), ...mutationSchema.options,
   z.strictObject({ action: z.literal('read'), scope: scopeSchema, id: memoryId }),
 ])
 const dreamClaim = z.strictObject({ scope: scopeSchema, token: z.uuid() })
@@ -71,33 +72,8 @@ function toolAction(args: Record<string, unknown>) {
   if (action !== 'list' && action !== 'read' && action !== 'save' && action !== 'forget') {
     throw new Error('Use action list, read, save, or forget.')
   }
-  let { id, scope } = args
-  if (action !== 'list') {
-    if (id === undefined && action !== 'save') throw new Error(action + ' needs an id. Use an id such as project:M1.')
-    if (id !== undefined) {
-      const match = typeof id === 'string' ? scopedId.exec(id) : null
-      if (match) [, scope, id] = match
-      else if (!memoryId.safeParse(id).success) {
-        throw new Error('Use an id such as project:M1, or M1 with scope "project".')
-      }
-    }
-  }
-  if ((action !== 'list' || scope !== undefined) && !scopeSchema.safeParse(scope).success) {
-    throw new Error('Use scope "person" or "project", or include it in an id such as project:M1.')
-  }
-  const parsed = actionSchema.safeParse({
-    ...args, action,
-    ...(id !== undefined ? { id } : {}),
-    ...(scope !== undefined ? { scope } : {}),
-  })
-  if (parsed.success) return parsed.data
-  if (action === 'save') {
-    if (!typeSchema.safeParse(args.type).success) throw new Error('save needs a type: user, feedback, project, or reference.')
-    if (!title.safeParse(args.title).success) throw new Error('save needs a one-line title of 1–100 characters.')
-    if (!text.safeParse(args.text).success) throw new Error('save needs text of 1–1,500 characters.')
-  }
-  const fields = action === 'list' ? 'optional scope' : action === 'save' ? 'scope, type, title, text, and optional id' : 'id and optional scope'
-  throw new Error(action + ' accepts ' + fields + '. Use an id such as project:M1.')
+  const match = action !== 'list' && typeof args.id === 'string' ? scopedId.exec(args.id) : null
+  return actionSchema.parse({ ...args, action, ...(match ? { scope: match[1], id: match[2] } : {}) })
 }
 
 function unknownId(scope: Scope, id: string) {
@@ -538,7 +514,7 @@ export function apply(ctx: Context) {
     }
     return next()
   })
-  ctx.tools.register(defineTool({
+  ctx.tools.register(readableToolInput(defineTool({
     name: 'memory',
     description: 'Remember the person and this project across conversations. Save when the person states a preference, corrects how you work, confirms an approach that worked, or tells you a fact about the project or an outside resource that the code and git do not show. Save when they ask you to remember something; forget when they ask you to. Types: user (who they are), feedback (how they want work done, with the reason), project (goals and constraints not in the code), reference (where outside information lives). Scope person applies in every project; project applies only here. Give each memory a one-line title. Never save code structure, anything already in the repository, secrets, keys or passwords. Update an existing memory instead of saving a near-duplicate. A memory is what was true when it was saved: check it against the current code or the person before relying on an old one.',
     parameters: {
@@ -569,5 +545,5 @@ export function apply(ctx: Context) {
         throw new Error(message)
       }
     },
-  }))
+  })))
 }

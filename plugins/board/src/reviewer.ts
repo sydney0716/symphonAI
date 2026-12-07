@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { readableToolInput } from './limits.js'
 import { leanReview, recordDelivery } from './messages.js'
 import { findingsSchema, sortFindings, type Entry } from './work.js'
 import type {} from './index.js'
@@ -19,7 +20,7 @@ export function registerReviews(ctx: Context): void {
     turns.set(agent.session, { nudged: true, concluded: false })
     agent.steer({ id: randomUUID() as Parameters<Agent['steer']>[0]['id'], role: 'user', source: { kind: 'symphonai-report-nudge' }, content: [{ type: 'text', text: 'Call submit_review now. Report specific findings with evidence; an empty list means no findings.' }] })
   })
-  ctx.tools.register(defineTool({
+  ctx.tools.register(readableToolInput(defineTool({
     name: 'submit_review', description: 'Save findings for the latest review, deliver must-fix findings first to the Leader and end your turn. An empty list means no findings.',
     parameters: { findings: { type: 'array', required: true, items: { type: 'object', additionalProperties: false, properties: {
       spec_id: { type: 'string', required: true }, severity: { type: 'string', enum: ['must_fix', 'suggestion'], required: true }, finding: { type: 'string', required: true }, evidence: { type: 'string', required: true, description: 'Short evidence, with path:line where it helps.' },
@@ -54,5 +55,5 @@ export function registerReviews(ctx: Context): void {
       exec.concludeTurn()
       return { entryId: saved.id, reviewId: saved.review_id!, saved: true, delivered, round: saved.review!.round, ...(ctx.symphonaiBoard.stops.isHeld(root.id)?{held:true}:delivered ? {} : { error: 'Review saved, but delivery to the Leader failed. Your turn is ending.' }) }
     },
-  }))
+  }), ['findings']))
 }

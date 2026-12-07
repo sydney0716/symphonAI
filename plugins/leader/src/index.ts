@@ -98,9 +98,22 @@ export function apply(ctx: Context): void {
   type Reservation = { queued?: boolean; reason?: string; target_agent?: string; role: Role; id: Child['id']; isNew: boolean; seenRunning: boolean; delivered: boolean; release?: () => void }
   type TeamState = { pending: Map<ToolExecution['token'], Reservation>; tail: Promise<void> }
   const teams = new WeakMap<Session, TeamState>()
+  const malformedRetries = new WeakMap<Session, { turn: number; step: number; count: number }>()
   const claims = new Map<Child['id'], Reservation>()
   const idleSince = new Map<Child['id'], number>()
   const running = new Set<Child['id']>()
+  // Recheck the dsh-agent request-error hook on every Harness upgrade.
+  ctx.on('agent/request-error', async ({ agent, turn, step, failure, retryPolicy, signal }, next) => {
+    if (failure.code !== 'MALFORMED_RESPONSE' ||
+        !['leader', 'implementer', 'explorer', 'reviewer'].includes(ctx.agentPresets.composedPreset(agent.ctx) ?? '') ||
+        retryPolicy?.mode === 'always' || retryPolicy?.retryableCodes.includes(failure.code)) return next()
+    if (signal.aborted) return
+    const previous = malformedRetries.get(agent.session)
+    const count = previous?.turn === turn && previous.step === step ? previous.count : 0
+    if (count >= 2) return
+    malformedRetries.set(agent.session, { turn, step, count: count + 1 })
+    return { kind: 'retry' }
+  })
   const forget = (team: TeamState, token: ToolExecution['token'], reservation: Reservation) => {
     team.pending.delete(token)
     if (claims.get(reservation.id) === reservation) claims.delete(reservation.id)

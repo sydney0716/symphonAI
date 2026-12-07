@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { validateSizes } from './limits.js'
+import { readableToolInput, validateSizes } from './limits.js'
 import { planInputSchema, nextPlanId, type Entry } from './work.js'
 import { batchFor } from './reviews.js'
 import type {} from './index.js'
@@ -30,7 +30,7 @@ export function planDocument(entry: Entry, where: string): string {
 export function registerProposals(ctx: Context): void {
   // Re-entering the same in-flight call cannot save/show/start its plan twice.
   const active = new Map<string, Promise<{ planId: string; state: string; next: string; execution?: string; note?: string }>>()
-  ctx.tools.register(defineTool({
+  ctx.tools.register(readableToolInput(defineTool({
     name: 'propose_plan', description: 'Save your plan and show it in a popup. Wait for approval or a request for changes before starting work.',
     parameters: {
       summary: { ...field(true), description: 'The plan\'s title: one short sentence naming what will be built, such as "A small Node web app with login, a dashboard and a JSON API".' },
@@ -111,5 +111,5 @@ export function registerProposals(ctx: Context): void {
       if (!pending) { pending = run(); active.set(key, pending) }
       try { return await pending } finally { if (active.get(key) === pending) active.delete(key) }
     },
-  }))
+  })))
 }

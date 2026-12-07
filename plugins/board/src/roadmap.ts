@@ -6,6 +6,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { readableToolInput } from './limits.js'
 import { z } from 'zod'
 import { validateSessionId } from './store.js'
 import { readSavedWork, roadmapWork, workspaceLeaders, type RoadmapWork } from './read-work.js'
@@ -426,7 +427,7 @@ export function roadmapHandler(ctx: Context, reject: (request: IncomingMessage) 
 export const name = 'symphonai-roadmap'
 export const inject = ['tools','agentPresets','sessionQuery','symphonaiBoard']
 export function apply(ctx: Context) {
-  ctx.tools.register(defineTool({
+  ctx.tools.register(readableToolInput(defineTool({
     name:'roadmap',
     description:"Read or change this project's roadmap of phases. Change it only after the person agrees. Start a phase only when the person asks. Phase numbers are positions and change when phases are moved or removed.",
     parameters:{
@@ -438,9 +439,9 @@ export function apply(ctx: Context) {
     },
     output:{schema:{type:'json'},render:(_args,value)=>[{type:'text',text:String(value)}]},
     async execute(args,exec) {
+      if (!exec.agent || ctx.agentPresets.composedPreset(exec.agent.ctx) !== 'leader') throw new Error('Only the Leader uses the roadmap tool.')
+      const action = actionSchema.parse({ ...args,action:args.action ?? 'list' })
       try {
-        if (!exec.agent || ctx.agentPresets.composedPreset(exec.agent.ctx) !== 'leader') throw new Error('Only the Leader uses the roadmap tool.')
-        const action = actionSchema.parse({ ...args,action:args.action ?? 'list' })
         const view = await roadmap(ctx,exec.agent.id,action,exec.agent)
         const setup = view.setup ? `Saved project setup: ${view.setup}` : 'No saved project setup.'
         if (action.action === 'setup') return setup
@@ -455,5 +456,5 @@ export function apply(ctx: Context) {
         throw new Error(messageOf(error) + guidance)
       }
     },
-  }))
+  })))
 }

@@ -9,7 +9,7 @@ import type {} from '@deepseek-ai/dsh-llm/message'
 import type {} from './index.js'
 import { phaseName } from './roadmap.js'
 import { registerReads } from './read-work.js'
-import { validateSizes } from './limits.js'
+import { readableToolInput, validateSizes } from './limits.js'
 import { requestFor, specMessageText, leanReport, recordDelivery, effectiveSpec } from './messages.js'
 import { registerStops } from './stops.js'
 import { registerCancellation } from './recovery.js'
@@ -291,7 +291,7 @@ export function apply(ctx: Context, config: Config): void {
     } catch (error) { await failed(); throw error }
   })
 
-  const definition = defineTool({
+  const definition = readableToolInput(defineTool({
     name: 'agent',
     description:
       'Delegate a spec to an implementer (default role), one code question to an explorer, spec_ids to a reviewer. Use draft to send an approved plan draft as new Implementer work. Explorer calls need question and optional context, not spec fields. Every call sets follows to an earlier S, Q or R id or new. New work reuses an idle agent of that role or starts one within its limit.',
@@ -647,7 +647,7 @@ export function apply(ctx: Context, config: Config): void {
         throw error
       }
     },
-  })
+  }))
   let dispose: (() => void) | undefined
   const mount = () => { if (dispose === undefined) dispose = ctx.effect(() => ctx.tools.register(definition)) }
   ctx.on('subagent/provider-added', provider => { if (provider.name === 'spawn') mount() })

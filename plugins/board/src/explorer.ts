@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { validateSizes } from './limits.js'
+import { readableToolInput, validateSizes } from './limits.js'
 import { leanAnswer, recordDelivery } from './messages.js'
 import { answerSchema, type Entry } from './work.js'
 import type {} from './index.js'
@@ -24,7 +24,7 @@ export function registerAnswers(ctx: Context): void {
     agent.steer({ id: randomUUID() as Parameters<Agent['steer']>[0]['id'], role: 'user', source: { kind: 'symphonai-report-nudge' },
       content: [{ type: 'text', text: 'Call submit_answer now. If you could not answer the question, explain what you found and what remains uncertain.' }] })
   })
-  ctx.tools.register(defineTool({
+  ctx.tools.register(readableToolInput(defineTool({
     name: 'submit_answer', description: 'Save your answer to the latest question, deliver it to the Leader, and end your turn.',
     parameters: { answer: { type: 'string', required: true, description: 'Lead with the answer.' }, references: { type: 'array', items: { type: 'string' }, description: 'Optional references, such as path:line.' } },
     output: { schema: { type: 'json' }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
@@ -51,5 +51,5 @@ export function registerAnswers(ctx: Context): void {
       exec.concludeTurn()
       return { entryId: saved.id, questionId: saved.question_id!, saved: true, delivered, ...(ctx.symphonaiBoard.stops.isHeld(root.id)?{held:true}:delivered ? {} : { error: 'Answer saved, but delivery to the Leader failed. Your turn is ending.' }) }
     },
-  }))
+  })))
 }
