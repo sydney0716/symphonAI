@@ -364,21 +364,33 @@ button.symphonai-team-member,
   margin: 0;
 }
 
-.symphonai-memory caption {
-  padding: 8px;
-  text-align: start;
-  font: var(--dsw-font-xs-strong-13);
-}
-
 .symphonai-memory .symphonai-settings-table :is(th,td) {
   padding: 8px;
+}
+
+.symphonai-memory .symphonai-settings-table :is(th,td):nth-child(3) {
+  width: 1%;
+  text-align: end;
 }
 
 .symphonai-memory .symphonai-settings-action-cell {
   width: 28px;
 }
 
-.symphonai-memory-title {
+.symphonai-memory .symphonai-memory-title {
+  width: 100%;
+  min-height: 28px;
+  height: auto;
+  justify-content: flex-start;
+  padding: 4px;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.symphonai-memory .symphonai-memory-text {
+  font: var(--dsw-font-s-14);
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 

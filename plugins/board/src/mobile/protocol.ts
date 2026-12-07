@@ -20,6 +20,7 @@ export const agentName = (agent: { role?: string; number?: number }, index: numb
   `${agent.role === 'planner' ? 'Planner' : agent.role === 'reviewer' ? 'Reviewer' : agent.role === 'explorer' ? 'Explorer' : 'Implementer'} ${agent.number ?? index + 1}`
 export type Agents = { agents: Agent[]; stopped?: boolean; phaseRuns: { id: string; title: string; state: string; specs: { id: string; title: string; state: string }[] }[] }
 export type MemoryRows = Record<'person' | 'project', { id: string; title: string; type: string; text: string; age: string }[]>
+export const memoryScopes = [['person', 'User'], ['project', 'Project']] as const
 export type ConversationPanel = { cost?: string; memory?: MemoryRows; memoryOffline?: boolean }
 export type WorkState = 'Planned' | 'Running' | 'Done'
 export type RoadmapSpec = { owner: string; id: string; title: string; state: WorkState }

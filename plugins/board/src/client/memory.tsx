@@ -1,6 +1,7 @@
-import { useEffect, useId, useState } from 'react'
-import { Button, IconChevronDownOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Fragment, useEffect, useId, useState } from 'react'
+import { Button, IconChevronDownOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { MemoryView } from '../memory.js'
+import { memoryScopes } from '../mobile/protocol.js'
 import { useHubSettings } from './hub-settings.js'
 import { SettingsActions, SettingsMenuItem } from './settings-controls.js'
 
@@ -24,27 +25,36 @@ async function memory(session: string, signal?: AbortSignal, removal?: { scope: 
   return { view: await response.json() as MemoryView, offline: response.headers.get('X-SymphonAI-Home-Offline') === '1' }
 }
 
-function MemoryTable({ heading, rows, readOnly, remove }: {
-  heading: string; rows: Row[]; readOnly: boolean; remove(row: Row): void
+function MemoryTable({ view, readOnly, remove }: {
+  view: MemoryView; readOnly: boolean; remove(scope: Scope, row: Row): void
 }) {
-  const caption = useId()
+  const [expanded, setExpanded] = useState<string>()
+  const details = useId()
   return <div className="symphonai-settings-table-frame">
-    <table className="symphonai-settings-table" aria-labelledby={caption}>
-      <caption id={caption}>{heading}</caption>
-      <thead><tr><th scope="col">Title</th><th scope="col">Type</th><th scope="col">Age</th>
+    <table className="symphonai-settings-table" aria-label="Saved memories">
+      <thead><tr><th scope="col">Scope</th><th scope="col">Title</th><th scope="col">Updated</th>
         {!readOnly && <th scope="col" aria-label="Actions"/>}
       </tr></thead>
-      <tbody>{rows.map(row => <tr key={row.id}>
-        <th scope="row"><Tooltip label={row.text} side="left" maxWidth={360} delayMs={250} portal>
-          <span className="symphonai-memory-title" tabIndex={0}>{row.title}</span>
-        </Tooltip></th>
-        <td>{row.type}</td><td>{row.age}</td>
-        {!readOnly && <td className="symphonai-settings-action-cell">
-          <SettingsActions label={'Actions for ' + row.title}>
-            <SettingsMenuItem onClick={() => remove(row)}>Remove</SettingsMenuItem>
-          </SettingsActions>
-        </td>}
-      </tr>)}</tbody>
+      <tbody>{memoryScopes.flatMap(([scope, label]) => view[scope].map(row => {
+        const key = scope + ':' + row.id
+        const open = expanded === key
+        const id = details + '-' + key
+        return <Fragment key={key}>
+          <tr>
+            <td>{label}</td>
+            <th scope="row"><Button variant="ghost" size="sm" className="symphonai-memory-title"
+              aria-expanded={open} aria-controls={open ? id : undefined}
+              onClick={() => setExpanded(current => current === key ? undefined : key)}>{row.title}</Button></th>
+            <td>{row.age}</td>
+            {!readOnly && <td className="symphonai-settings-action-cell">
+              <SettingsActions label={'Actions for ' + row.title}>
+                <SettingsMenuItem onClick={() => remove(scope, row)}>Remove</SettingsMenuItem>
+              </SettingsActions>
+            </td>}
+          </tr>
+          {open && <tr><td id={id} colSpan={readOnly ? 3 : 4} className="symphonai-memory-text">{row.text}</td></tr>}
+        </Fragment>
+      }))}</tbody>
     </table>
   </div>
 }
@@ -107,12 +117,8 @@ function MemorySection({ session, homeUnavailable }: { session: string; homeUnav
       {error && !(offline && error === 'Home is offline') && <p role="alert">{error}</p>}
       {!snapshot && !error && <p role="status">Loading…</p>}
       {count === 0 && <p>Nothing remembered yet. Tell the Leader what to remember.</p>}
-      {snapshot && count !== 0 && <>
-        <MemoryTable heading="About you" rows={snapshot.view.person} readOnly={offline}
-          remove={row => { setError(''); setConfirm({ scope: 'person', row }) }}/>
-        <MemoryTable heading="About this project" rows={snapshot.view.project} readOnly={offline}
-          remove={row => { setError(''); setConfirm({ scope: 'project', row }) }}/>
-      </>}
+      {snapshot && count !== 0 && <MemoryTable view={snapshot.view} readOnly={offline}
+        remove={(scope, row) => { setError(''); setConfirm({ scope, row }) }}/>}
       {confirm && !offline && <div className="symphonai-memory-confirm" role="group" aria-label="Confirm removal">
         <p>Remove “{confirm.row.title}” from memory?</p>
         <div className="symphonai-settings-form-actions">

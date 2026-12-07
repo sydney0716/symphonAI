@@ -42,7 +42,7 @@ Open **Roadmap** to see each phase’s description and specs. Muted text marks p
 
 ### Memory
 
-Ask the Leader to remember or forget a preference or project fact. Open **Agents → Memory** to see saved entries. Hover a title to read it or use its row menu to remove it. Home stores the memory. The Mac can read its last copy while Home is offline.
+Ask the Leader to remember or forget a preference or project fact. Open **Agents → Memory** to see saved entries. The **Scope** column shows **User** for memories that apply across projects and **Project** for memories that apply only to this project. Click a title (tap it on the phone) to read the memory. To remove it, use its row menu on desktop or tap **Remove** on the phone. Home stores the memory. The Mac can read its last copy while Home is offline.
 
 ### Usage and prices
 

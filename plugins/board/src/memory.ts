@@ -11,6 +11,7 @@ import { z } from 'zod'
 import { validateSessionId } from './store.js'
 import { registerMemoryCheck } from './memory-check.js'
 import { dreamBodyLimit, dreamMemory, dreamTimeout } from './memory-dream.js'
+import type { MemoryRows } from './mobile/protocol.js'
 import type {} from './index.js'
 
 const directory = () => dshHomePath('symphonai', 'memory')
@@ -304,7 +305,18 @@ function age(stamp: number, now: number) {
   return days === 0 ? 'today' : days === 1 ? 'yesterday' : days + ' days ago'
 }
 
-export type MemoryView = Record<Scope, { id: string; type: Memory['type']; title: string; text: string; age: string }[]>
+function updated(stamp: number, now: number) {
+  const hours = Math.floor((now - stamp) / 3_600_000)
+  if (hours < 1) return 'now'
+  if (hours < 24) return hours + 'h'
+  const days = Math.floor(hours / 24)
+  if (days < 7) return days + 'd'
+  if (days < 30) return Math.floor(days / 7) + 'w'
+  if (days < 365) return Math.floor(days / 30) + 'mo'
+  return Math.floor(days / 365) + 'y'
+}
+
+export type MemoryView = MemoryRows
 const removal = z.strictObject({ session: z.string().min(1).max(200), scope: scopeSchema, id: memoryId })
 
 export function memoryHandler(ctx: Context, reject: (request: IncomingMessage) => number | undefined) {
@@ -328,10 +340,10 @@ export function memoryHandler(ctx: Context, reject: (request: IncomingMessage) =
       }
       const snapshot = await access(await projectFor(await sessionFor(ctx, session)), change)
       const now = Date.now()
-      const project = (entries: Memory[]): MemoryView[Scope] => entries.map(({ id, type, title, text, updated_at }) =>
-        ({ id, type, title, text, age: age(updated_at, now) }))
+      const format = (entries: Memory[]): MemoryView[Scope] => entries.toSorted((a, b) => b.updated_at - a.updated_at)
+        .map(({ id, type, title, text, updated_at }) => ({ id, type, title, text, age: updated(updated_at, now) }))
       if (snapshot.offline) response.setHeader('X-SymphonAI-Home-Offline', '1')
-      const view: MemoryView = { person: project(snapshot.person), project: project(snapshot.project) }
+      const view: MemoryView = { person: format(snapshot.person), project: format(snapshot.project) }
       return send(response, 200, view)
     } catch (error) {
       const message = messageOf(error)

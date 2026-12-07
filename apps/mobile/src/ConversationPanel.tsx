@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ActivityIndicator, Animated, Platform, Pressable, ScrollView, View, useWindowDimensions } from 'react-native'
 import type { Agent, ConversationPanel as PanelData, MemoryRows, PhaseDetail, Roadmap, RoadmapPhase, RoadmapSpec, SpecDetail, WorkState } from '../../../plugins/board/src/mobile/protocol'
+import { memoryScopes } from '../../../plugins/board/src/mobile/protocol'
 import { get, ownerPath, post } from './api'
 import type { Mobile, Route } from './model'
 import { Action, Bar, Body, useTheme } from './ui'
@@ -35,6 +36,7 @@ export default function ConversationPanel({ route, model, close, open, toggle, p
   const remove = (scope: keyof MemoryRows, id: string) => {
     void post(ownerPath(route.computer, `memory/${root}`), { scope, id }).then(memory => {
       setData(previous => ({ ...previous, memory }))
+      setMemoryItem(current => current === scope + ':' + id ? undefined : current)
     }).catch(() => {})
   }
   const selectTab = (next: typeof tab) => {
@@ -82,23 +84,25 @@ export default function ConversationPanel({ route, model, close, open, toggle, p
           </View>
         })}
         <Body weight="bold">Memory</Body>
-        {data?.memory ? (['person', 'project'] as const).map(scope => data.memory?.[scope].length
-          ? <View key={scope} style={{ gap: theme.spacing.xs }}>
-            <Body weight="600">{scope === 'person' ? 'About you' : 'About this project'}</Body>
-            {data.memory[scope].map(item => {
-              const key = scope + ':' + item.id
-              return <View key={key} style={{ borderBottomWidth: 1, borderColor: theme.border }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.spacing.xs }}>
-                  <Pressable accessibilityRole="button" style={{ flex: 1 }} onPress={() => setMemoryItem(memoryItem === key ? undefined : key)}>
-                    <Body lines={1}>{item.title}</Body>
-                  </Pressable>
-                  <Body small>{item.type}</Body><Body small>{item.age}</Body>
-                  {!data.memoryOffline && <Action label="Remove" name={'Remove ' + item.title} onPress={() => remove(scope, item.id)} />}
-                </View>
-                {memoryItem === key ? <Body padded>{item.text}</Body> : null}
+        {data?.memory && <View>
+          {memoryScopes.flatMap(([scope, label]) => (data.memory?.[scope] ?? []).map(item => {
+            const key = scope + ':' + item.id
+            const expanded = memoryItem === key
+            return <View key={key} style={{ borderBottomWidth: 1, borderColor: theme.border }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.spacing.sm, minHeight: 44 }}>
+                <Body small style={{ width: 48 }}>{label}</Body>
+                <Pressable accessibilityRole="button" accessibilityState={{ expanded }} accessibilityLabel={item.title}
+                  style={{ flex: 1, minHeight: 44, justifyContent: 'center' }}
+                  onPress={() => setMemoryItem(current => current === key ? undefined : key)}>
+                  <Body>{item.title}</Body>
+                </Pressable>
+                <Body small>{item.age}</Body>
+                {!data.memoryOffline && <Action label="Remove" name={'Remove ' + item.title} onPress={() => remove(scope, item.id)} />}
               </View>
-            })}
-          </View> : null) : null}
+              {expanded && <Body style={{ paddingVertical: theme.spacing.sm }}>{item.text}</Body>}
+            </View>
+          }))}
+        </View>}
         {data?.cost ? <Body>{data.cost}</Body> : null}
       </ScrollView> : tab === 'Roadmap' && online ? <RoadmapTab key={route.computer + ':' + root}
         computer={route.computer} root={root} revision={model.revision} teamSpec={teamSpec} backToAgents={() => selectTab('Agents')} /> : null}
