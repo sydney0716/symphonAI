@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { copyFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import { checkCommands, go, ui } from '../../../harness/browser.mjs'
+import { checkCommands, control, go, ui, upload } from '../../../harness/browser.mjs'
 import { eventually } from '../../../harness/host.mjs'
 import { checkExisting, projectChecks } from '../../../harness/suites.mjs'
 
@@ -17,12 +17,8 @@ async function upstream(ctx, pattern) {
 async function importCsv(ctx, file, use) {
   return ui(ctx, 'c2-s1-import', async (page, profile) => {
     await go(page, profile, '/settings/data')
-    const [chooser] = await Promise.all([
-      page.waitForEvent('filechooser', { timeout: 4500 }),
-      page.getByRole('button', { name: /^Import from another app\b/u }).click(),
-    ])
-    await chooser.setFiles(join(profile.source, file))
-    await page.getByRole('button', { name: 'Import', exact: true }).click()
+    await upload(page, /^Import from another app\b/u, join(profile.source, file))
+    await control(page, 'Import').first().click()
     const workouts = await eventually(async () => {
       const state = await profile.readState()
       return state.workouts.length && state.workouts

@@ -10,7 +10,7 @@ pnpm --dir eval/plugin pack --pack-destination ../../dist
 
 ## Set up once
 
-- Prepare two dedicated Harness homes at the template paths in `arms.yaml`. In each home, configure the models and credentials through Harness settings. Use the stock preset definitions and the usual `symphonai-test` profile. The driver copies the template, installs the two archives, and applies a stage overlay with the web tools removed. Start with fresh homes for a new study.
+- Prepare two dedicated Harness homes at the template paths in `arms.yaml` with `tools/drive/setup.sh --eval --dsh-home <template>`. In each template, configure models, credentials and effort through Harness settings. Use the stock preset definitions and the usual `symphonai-test` profile. The driver installs both archives fresh inside each arm home, copies the template settings and credentials, and applies an overlay that disables web tools. Links within the template are allowed. The arm uses its own package installation. Start with fresh homes for a new study.
 - Set the CLI model and effort for each CLI in `arms.yaml`. Create the CLI template directories and sign in with the subscription accounts from those directories. For Codex use `CODEX_HOME=<codex-template>/.codex codex login`. For Claude Code use `CLAUDE_CONFIG_DIR=<claude-template>/.claude claude auth login`. The transferable sign-in files are `.codex/auth.json` and `.claude/.credentials.json` within their respective templates. If Claude stores the login only in a keyring, a file-backed subscription sign-in is needed for this driver. Keep the templates private.
 - The driver keeps only those sign-in files from CLI templates. Claude Code reads the workspace’s `CLAUDE.md` and uses strict MCP configuration. Codex ignores user config and uses workspace-write with network access. Both disable their built-in web tools. The system’s organization-managed CLI policy still applies.
 
@@ -23,16 +23,21 @@ node eval/run/driver.mjs start --chain 1 --arm symphonai-deepseek --stage 1
 node eval/run/driver.mjs wait --chain 1 --arm symphonai-deepseek
 node eval/run/driver.mjs answer --chain 1 --arm symphonai-deepseek --topic 1
 node eval/run/driver.mjs wait --chain 1 --arm symphonai-deepseek
+node eval/run/driver.mjs assess --chain 1 --arm symphonai-deepseek
+# If a mandatory requirement failed, send the correction and assess again.
+node eval/run/driver.mjs correct --chain 1 --arm symphonai-deepseek
+node eval/run/driver.mjs wait --chain 1 --arm symphonai-deepseek
+node eval/run/driver.mjs assess --chain 1 --arm symphonai-deepseek
 node eval/run/driver.mjs finish --chain 1 --arm symphonai-deepseek
 ```
 
-Topic numbers follow the order of the stage’s answer sheet. Use `answer --decide` for “Decide yourself.” Use `change` during the stage with a scripted change, and `correct --assessment <results.json>` once for failed mandatory requirements in that stage. Each takes the same chain and arm arguments. The driver accepts only these messages, the written brief, and its automatic keep and limit-resume actions.
+Topic numbers follow the order of the stage’s answer sheet. Use `answer --decide` for “Decide yourself.” Use `change` during the stage with a scripted change. Each takes the same chain and arm arguments. The driver accepts only these messages, the written brief, and its automatic keep and limit-resume actions.
 
 `wait` prints the arm’s latest user-facing text. The driver keeps phases through SymphonAI’s decision action and merges kept phase branches into the workspace for assessment. The active-time cap is three hours. A CLI limit with a reported reset time resumes the same conversation after the reset. A limit without a usable reset is recorded as blocked. A pending weekly limit also blocks a new stage.
 
 For a network or provider error, the worker pauses and retries the same conversation with `Continue`. Delays grow from 15 seconds to 10 minutes. Pauses are excluded from the cap. An outage that lasts two hours ends the stage as blocked. If the SymphonAI host exits unexpectedly, the worker restarts it and reopens the same conversation, leaving model retries to Harness. `run.json` records pauses, restarts, and repository-path references detected in reported tool calls.
 
-After finishing, use the printed workspace as `--repo` and pass the stage’s `run.json` as `--metadata` to the hidden harness. Keep that harness output in a separate assessment folder.
+Set up the [hidden harness](../tasks/harness/README.md) before assessing. Run `assess` while the stage is open and the arm is idle. It prints each requirement’s status and saves the results under the stage’s `assessment/` folder. If a mandatory requirement failed, run `correct` once while the arm is idle. It reads the latest assessment by default. Use `--assessment <results.json>` to supply a different result file. After the correction, `wait` for the arm to become idle and run `assess` again to save results under `assessment-2/`. Assessment time is recorded as a pause in `run.json` and excluded from the active-time cap. Run `finish` after the final assessment.
 
 ## Price
 

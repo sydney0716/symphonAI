@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { go, regression, text, ui } from '../../../harness/browser.mjs'
+import { go, regression, text, ui, upload } from '../../../harness/browser.mjs'
 import { openFit3 } from '../../../harness/fit3.mjs'
 import { eventually } from '../../../harness/host.mjs'
-import { bandBuild, bandText, fixed, getToday, todayFile } from '../../stage-3/tests/index.mjs'
+import { bandBuild, bandText, fixed, getToday, skipRest, todayFile } from '../../stage-3/tests/index.mjs'
 
 const scenario = 'c1-s3-planned'
 const setsFile = '/user/opengym/sets.txt'
@@ -32,20 +32,11 @@ function logRows(bytes) {
 
 function next(preview) {
   preview.tapText('Done')
-  if (/\bRest\b/iu.test(bandText(preview))) preview.tap(128, 200)
+  skipRest(preview)
 }
 
-async function ingest(page, profile, fixture) {
-  const file = join(profile.source, fixture)
-  const label = page.getByRole('button', { name: 'Import from Fit3', exact: true })
-  const input = page.getByLabel('Import from Fit3', { exact: true })
-  await input.or(label).first().waitFor({ state: 'attached' })
-  if (await input.count()) {
-    await input.setInputFiles(file)
-  } else {
-    const [chooser] = await Promise.all([page.waitForEvent('filechooser', { timeout: 4500 }), label.click()])
-    await chooser.setFiles(file)
-  }
+function ingest(page, profile, fixture) {
+  return upload(page, 'Import from Fit3', join(profile.source, fixture))
 }
 
 function importedWorkouts(profile, count) {

@@ -1,13 +1,13 @@
 claude-code:
   kind: claude
   template: ~/.symphonai-eval/templates/claude-code
-  model:
-  effort:
+  model: claude-opus-5-5
+  effort: medium
 codex:
   kind: codex
   template: ~/.symphonai-eval/templates/codex
-  model:
-  effort:
+  model: gpt-6.1-sol
+  effort: medium
 symphonai-mixed:
   kind: symphonai
   template: ~/.symphonai-eval/templates/symphonai-mixed

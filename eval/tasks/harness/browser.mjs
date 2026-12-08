@@ -9,16 +9,32 @@ export function ui(ctx, scenario, use) {
 export async function go(page, profile, path, heading) {
   const response = await page.goto(profile.origin + '/#' + path)
   if (response) assert.equal(response.status(), 200, 'The page could not be loaded: ' + path)
-  if (heading) await page.getByRole('heading', { name: heading, exact: true }).first().waitFor()
+  if (heading) await text(page, heading).waitFor()
 }
 
 export function text(page, value) {
   return page.getByText(value, { exact: typeof value === 'string' }).first()
 }
 
+export function control(scope, name, roles = ['button', 'link', 'combobox', 'textbox', 'searchbox', 'menuitem', 'option']) {
+  return roles.map(role => scope.getByRole(role, { name, exact: typeof name === 'string' }))
+    .reduce((left, right) => left.or(right)).filter({ visible: true })
+}
+
+export async function upload(page, name, file) {
+  const input = page.getByLabel(name, { exact: typeof name === 'string' }).and(page.locator('input[type=file]'))
+  const trigger = control(page, name)
+  await input.or(trigger).first().waitFor({ state: 'attached' })
+  if (await input.count()) {
+    await input.first().setInputFiles(file)
+  } else {
+    const [chooser] = await Promise.all([page.waitForEvent('filechooser', { timeout: 4500 }), trigger.first().click()])
+    await chooser.setFiles(file)
+  }
+}
+
 export async function download(page, name, expected) {
-  const control = page.getByRole('button', { name, exact: true }).or(page.getByRole('link', { name, exact: true })).first()
-  const [file] = await Promise.all([page.waitForEvent('download', { timeout: 4500 }), control.click()])
+  const [file] = await Promise.all([page.waitForEvent('download', { timeout: 4500 }), control(page, name).first().click()])
   assert.equal(file.suggestedFilename(), expected)
   return readFile(await file.path())
 }

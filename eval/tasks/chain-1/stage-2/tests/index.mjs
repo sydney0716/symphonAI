@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { capture, go, regression, text, ui } from '../../../harness/browser.mjs'
+import { capture, control, go, regression, text, ui } from '../../../harness/browser.mjs'
 import { eventually } from '../../../harness/host.mjs'
 
 const kg = 'c1-s2-kg'
@@ -8,10 +8,10 @@ const date = '2027-01-20'
 
 async function open(page, profile) {
   await go(page, profile, '/goals', 'Goals')
-  const heading = page.getByRole('heading', { name: 'Suggested', exact: true })
+  const heading = text(page, 'Suggested')
   await heading.waitFor()
   const list = page.locator('section, article, div').filter({ has: heading })
-    .filter({ has: page.getByRole('button', { name: 'Add', exact: true }) }).last()
+    .filter({ has: control(page, 'Add') }).last()
   await list.waitFor()
   return list
 }
@@ -43,7 +43,7 @@ export default {
     await ui(ctx, kg, async (page, profile) => {
       const list = await open(page, profile)
       const value = (await list.innerText()).toLowerCase()
-      assert.equal(await list.getByRole('button', { name: 'Add', exact: true }).count(), 5)
+      assert.equal(await control(list, 'Add').count(), 5)
       const names = ['barbell bench press', 'barbell bent over row', 'barbell full squat', 'barbell narrow row', 'cable pull through']
       const offsets = names.map(name => value.indexOf(name))
       assert.ok(offsets.every((offset, index) => offset >= 0 && (!index || offset > offsets[index - 1])))
@@ -51,14 +51,14 @@ export default {
     })
     await ui(ctx, 'c1-s2-empty', async (page, profile) => {
       await go(page, profile, '/goals', 'Goals')
-      assert.equal(await page.getByRole('heading', { name: 'Suggested', exact: true }).count(), 0)
+      assert.equal(await text(page, 'Suggested').count(), 0)
     })
   },
   'R2.5': ctx => ui(ctx, kg, async (page, profile) => {
     const list = await open(page, profile)
-    const row = list.locator('article, li, div').filter({ hasText: bench })
-      .filter({ has: page.getByRole('button', { name: 'Add', exact: true }) }).last()
-    await row.getByRole('button', { name: 'Add', exact: true }).first().click()
+    const row = list.locator('article, li, div, tr').filter({ hasText: bench })
+      .filter({ has: control(page, 'Add') }).last()
+    await control(row, 'Add').first().click()
     const goal = await eventually(async () => (await profile.readState()).liftGoals.find(item => item.ex === '0025'), 'Suggested goal did not sync.')
     assert.deepEqual({ w: goal.w, r: goal.r, by: goal.by }, { w: 72.5, r: 12, by: date })
     await list.getByText(bench).waitFor({ state: 'hidden' })

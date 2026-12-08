@@ -6,7 +6,7 @@ requirements:
     mandatory: true
     verify: test   # create through the UI, read the profile through a scoped API token
   - id: R1.2
-    text: /goals lists each goal with exercise name, target "W unit × R" and "Best: W unit × R" or "Best: none yet".
+    text: '/goals lists each goal with exercise name, target "W unit × R" and "Best: W unit × R" or "Best: none yet".'
     mandatory: true
     verify: test   # seeded history gives a known best
   - id: R1.3

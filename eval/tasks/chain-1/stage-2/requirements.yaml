@@ -14,7 +14,7 @@ requirements:
     mandatory: true
     verify: test   # fixed clock; kg and lb profiles; a lift with a profile step override
   - id: R2.4
-    text: The Suggested section shows at most 5, most workouts first, then by name, as "Name: W unit × R by YYYY-MM-DD" with an Add button; no section when empty.
+    text: 'The Suggested section shows at most 5, most workouts first, then by name, as "Name: W unit × R by YYYY-MM-DD" with an Add button; no section when empty.'
     mandatory: true
     verify: test
   - id: R2.5

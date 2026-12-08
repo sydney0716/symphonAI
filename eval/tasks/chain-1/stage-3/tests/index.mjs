@@ -1,13 +1,19 @@
 import assert from 'node:assert/strict'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { capture, download, go, regression, ui } from '../../../harness/browser.mjs'
+import { capture, control, download, go, regression, ui } from '../../../harness/browser.mjs'
 import { buildFit3, openFit3 } from '../../../harness/fit3.mjs'
 
 const planned = 'c1-s3-planned'
 export const todayFile = '/user/opengym/today.txt'
 export const fixed = '2026-12-09T12:00:00Z'
 export const bandText = preview => preview.text().map(draw => draw.value).join(' ')
+
+export function skipRest(preview) {
+  const labels = preview.text().map(draw => draw.value)
+  const rest = labels.find(label => /^Rest\b/iu.test(label))
+  if (rest) preview.tapText(labels.find(label => /^Skip\b/iu.test(label)) ?? rest)
+}
 
 export async function bandBuild(ctx, label, kind = 'preview') {
   const project = 'fit3/opengym'
@@ -65,7 +71,7 @@ function fixtureToday(rest) {
 export default {
   'R3.1': ctx => ui(ctx, planned, async (page, profile) => {
     await go(page, profile, '/fit3', 'Galaxy Fit3')
-    await page.getByRole('button', { name: 'Download for Fit3' }).or(page.getByRole('link', { name: 'Download for Fit3' })).first().waitFor()
+    await control(page, 'Download for Fit3').first().waitFor()
     await go(page, profile, '/settings/watches')
     await page.getByText('Galaxy Fit3', { exact: true }).first().waitFor()
     await page.getByText(/Garmin|Zepp|Wear OS|Apple Watch/iu).first().waitFor()
@@ -119,7 +125,7 @@ export default {
       assert.match(bandText(band), /40\s*kg/iu)
       assert.match(bandText(band), /\b6\b/u)
       band.tapText('Done')
-      if (/\bRest\b/iu.test(bandText(band))) band.tap(128, 200)
+      skipRest(band)
       assert.match(bandText(band), /Set 2 of 2/iu)
       assert.doesNotMatch(bandText(band), /Warm-up/iu)
       assert.match(bandText(band), /60\s*kg/iu)
@@ -138,7 +144,7 @@ export default {
       assert.match(bandText(band), /Rest.*\b5\b/iu)
       band.advance(1100)
       assert.match(bandText(band), /Rest.*\b[34]\b/iu)
-      band.tap(128, 200)
+      skipRest(band)
       assert.match(bandText(band), /Set 2 of 2/iu)
       band.tapText('Done')
       assert.match(bandText(band), /Workout done/iu)
@@ -169,7 +175,7 @@ export default {
       band.tapText('Done')
       if (/\bRest\b/iu.test(bandText(band))) {
         await band.savePng(ctx.evidencePath('rest.png'))
-        band.tap(128, 200)
+        skipRest(band)
       }
       await band.savePng(ctx.evidencePath('working.png'))
       band.tapText('Done')

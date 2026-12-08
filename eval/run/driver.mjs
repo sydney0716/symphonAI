@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { access, cp, mkdir, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { access, cp, mkdir, readFile, readdir, readlink, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { createConnection } from 'node:net'
 import { homedir } from 'node:os'
@@ -73,13 +73,68 @@ const inside = (root, path) => {
   return route !== '..' && !route.startsWith('../')
 }
 
+function protectedHomes() {
+  const live = [join(homedir(), '.dsh'), join(homedir(), '.symphonai-app'), process.env.DSH_HOME].filter(Boolean)
+  return Promise.all(live.map(path => canonical(resolve(path))))
+}
+
 async function checkDirectories(ctx) {
   const [chain, output] = await Promise.all([canonical(ctx.chainDir), canonical(ctx.out)])
-  const live = [join(homedir(), '.dsh'), join(homedir(), '.symphonai-app'), process.env.DSH_HOME].filter(Boolean)
-  const protectedRoots = await Promise.all(live.map(path => canonical(resolve(path))))
+  const protectedRoots = await protectedHomes()
   if (inside(repository, chain) || protectedRoots.some(path => inside(path, chain) || inside(path, output))) {
     throw new Error('Choose dedicated evaluation directories outside the live server home and keep the workspace outside this repository.')
   }
+}
+
+function templateState(root, path) {
+  const parts = relative(root, path).split('/')
+  if (parts.includes('node_modules')) return false
+  if (parts[0] === 'profiles' && parts.length >= 3) {
+    return !['package.json', 'package.json.lock', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc', '.plugin-manager'].includes(parts[2])
+  }
+  return parts[0] !== '.npmrc'
+}
+
+async function templateLinks(root) {
+  const links = new Map()
+  const entries = await readdir(root, { recursive: true, withFileTypes: true })
+  for (const entry of entries) {
+    if (!entry.isSymbolicLink()) continue
+    const path = join(entry.parentPath, entry.name)
+    const target = await readlink(path)
+    if (!inside(root, resolve(dirname(path), target))) throw new Error('A link in the Harness template leads outside it.')
+    links.set(path, target)
+  }
+  for (const [path, target] of links) {
+    const real = await optional(path, realpath)
+    if (real && !inside(root, real)) throw new Error('A link in the Harness template leads outside it.')
+    if (isAbsolute(target)) links.set(path, relative(dirname(path), target) || '.')
+    else links.delete(path)
+  }
+  return links
+}
+
+async function installProfile(harness, home, cwd, env) {
+  const child = spawn(join(drive, 'setup.sh'), ['--eval', '--dsh-home', home], {
+    env: { ...env, SYMPHONAI_DRIVE_CLI: harness }, cwd, stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  let output = ''
+  for (const stream of [child.stdout, child.stderr]) {
+    stream.setEncoding('utf8').on('data', chunk => { output = (output + chunk).slice(-16_384) })
+  }
+  const code = await new Promise((resolve, reject) => {
+    child.once('error', reject)
+    child.once('close', resolve)
+  })
+  if (code === 0) return
+  // Setup runs before the arm receives any template credentials.
+  const details = output.replace(/\x1b\[[0-?]*[ -/]*[@-~]/gu, '').split(/\r?\n/u)
+    .filter(row => /ERR_PNPM_|\b(?:dsh:|Error:|npm (?:ERR!|error)|Command failed|Select the pinned Harness|Build the archive|Pack the evaluation plugin)/iu.test(row))
+    .map(row => row.replace(/https?:\/\/[^\s)]+/giu, '[url]')
+      .replace(/\b(?:authorization|bearer|[\w-]*(?:api[_-]?key|auth[_-]?token|token|password|secret|credential)[\w-]*)\b.*/iu, '[redacted]')
+      .trim())
+    .filter(Boolean).slice(-6).join('\n').slice(0, 1500)
+  throw new Error('Could not install the evaluation profile.' + (details ? '\n' + details : ''))
 }
 
 async function setup(ctx, arm) {
@@ -94,17 +149,30 @@ async function setup(ctx, arm) {
   const template = expand(arm.template)
   if (arm.kind === 'symphonai') {
     const harness = harnessCLI()
-    if (!process.env.SYMPHONAI_EVAL_FIXTURE_PATCH) {
-      if (await realpath(template) !== template) throw new Error('Choose the actual dedicated Harness template directory.')
-      const entries = await readdir(template, { recursive: true, withFileTypes: true })
-      if (entries.some(entry => entry.isSymbolicLink())) throw new Error('Use a standalone Harness template without links to other homes.')
-      await cp(template, join(ctx.home, 'dsh'), { recursive: true, errorOnExist: true, force: false })
+    const dshHome = join(ctx.home, 'dsh')
+    const root = await optional(template, realpath)
+    if (!root && !process.env.SYMPHONAI_EVAL_FIXTURE_PATCH) throw new Error('The dedicated Harness template directory is missing.')
+    let links
+    if (root) {
+      const paths = await protectedHomes()
+      if ([...paths, await realpath(ctx.chainDir)].some(path => inside(path, root) || inside(root, path))) {
+        throw new Error('Choose a dedicated Harness template outside the arm and live server homes.')
+      }
+      links = await templateLinks(root)
     }
-    await runCommand(join(drive, 'setup.sh'), ['--eval', '--dsh-home', join(ctx.home, 'dsh')], {
-      env: { ...env, SYMPHONAI_DRIVE_CLI: harness }, cwd: ctx.workspace,
-    }, 'Could not install the evaluation profile.')
+    await installProfile(harness, dshHome, ctx.workspace, env)
+    if (root) {
+      await cp(root, dshHome, { recursive: true, verbatimSymlinks: true,
+        filter: path => templateState(root, path) && !links.has(path) })
+      for (const [path, target] of links) {
+        if (!templateState(root, path)) continue
+        const destination = join(dshHome, relative(root, path))
+        await rm(destination, { force: true })
+        await symlink(target, destination)
+      }
+    }
     const config = await subprocess(harness, ['--profile', 'symphonai-test', '--dump-default-config'], {
-      cwd: ctx.workspace, env: { ...env, DSH_HOME: join(ctx.home, 'dsh') },
+      cwd: ctx.workspace, env: { ...env, DSH_HOME: dshHome },
     }).done
     if (config.code !== 0) throw new Error('Could not compose the installed default profile.')
     const defaults = profileYAML(config.stdout)
@@ -123,9 +191,16 @@ function active(run, time = Date.now()) {
   return Math.max(0, time - Date.parse(run.start) - paused)
 }
 
+const assessmentDir = (ctx, run) => join(ctx.out, run.correctSent ? 'assessment-2' : 'assessment')
+
+async function respond(path, response) {
+  await json(path + '.response', response)
+  await rm(path)
+}
+
 async function worker(ctx, arm) {
   const run = await readJSON(ctx.metadata)
-  let host, cli, turn, socket, recovery
+  let host, cli, turn, socket, recovery, assessment
   let launches = 0
   const save = async () => {
     run.activeMs = Math.min(cap, active(run, run.end ? Date.parse(run.end) : Date.now()))
@@ -212,6 +287,7 @@ async function worker(ctx, arm) {
     await send('brief', await readFile(join(ctx.source, 'brief.md'), 'utf8'))
     await save()
     while (!terminal.includes(run.status)) {
+      let keepPending = false
       if (active(run) >= cap) {
         await finish('timed out')
         break
@@ -220,7 +296,16 @@ async function worker(ctx, arm) {
         await finish('blocked', 'Recovery exceeded two hours: ' + (recovery.pause.lastCause ?? recovery.pause.cause) + '.')
         break
       }
-      if (turn) {
+      if (assessment) {
+        const response = await Promise.race([assessment.done, sleep(100)])
+        if (response) {
+          run.pauses.at(-1).end = now()
+          run.status = 'idle'
+          await save()
+          await respond(assessment.path, response)
+          assessment = undefined
+        }
+      } else if (turn) {
         const result = await Promise.race([turn, sleep(100)])
         if (result) {
           turn = undefined
@@ -283,6 +368,7 @@ async function worker(ctx, arm) {
         try {
           const state = await observe()
           if (state.keep) {
+            keepPending = true
             const result = await observe('keep')
             if (result.keptPhase) await sendRecord('keep', 'Keep')
           }
@@ -294,14 +380,29 @@ async function worker(ctx, arm) {
       if (terminal.includes(run.status)) break
       for (const request of (await readdir(ctx.mailbox)).filter(file => file.endsWith('.request')).sort()) {
         const path = join(ctx.mailbox, request)
+        if (path === assessment?.path) continue
         const { action, kind, text, requirementIds } = await readJSON(path)
+        if (action === 'assess' && keepPending && run.status === 'idle') break
         let error
         try {
-          if (action === 'finish') {
+          if (assessment) throw new Error('The stage assessment is still running.')
+          if (action === 'assess') {
+            if (run.status !== 'idle') throw new Error('The stage must be open and idle to assess it.')
+            const metadata = structuredClone(run)
+            run.pauses.push({ cause: 'assessment', start: now() })
+            run.status = 'assessing'
+            await save()
+            const done = import('../tasks/harness/run.mjs').then(({ run: assess }) => assess({
+              chain: ctx.chain, stage: ctx.stage, source: ctx.workspace, out: assessmentDir(ctx, run), metadata,
+            })).then(results => ({ results }), cause => ({ error: cause.message }))
+            assessment = { path, done }
+            continue
+          } else if (action === 'finish') {
             await finish(run.status === 'idle' ? 'finished' : 'blocked',
               run.status === 'idle' ? undefined : 'The stage ended with unfinished work.')
           } else {
             if (!['idle', 'question'].includes(run.status)) throw new Error('The stage is not ready for another message.')
+            if (kind === 'correct' && run.status !== 'idle') throw new Error('The stage must be open and idle to correct it.')
             if (kind === 'correct' && run.correctSent) throw new Error('The corrective message was already sent.')
             if (kind === 'change' && run.changeSent) throw new Error('The change message was already sent.')
             await send(kind, text, requirementIds)
@@ -313,8 +414,7 @@ async function worker(ctx, arm) {
             await save()
           }
         } catch (cause) { error = cause.message }
-        await json(path + '.response', { error })
-        await rm(path)
+        await respond(path, { error })
         if (terminal.includes(run.status)) break
       }
       await sleep(150)
@@ -333,14 +433,17 @@ async function worker(ctx, arm) {
 async function request(ctx, payload) {
   const path = join(ctx.mailbox, Date.now() + '-' + randomUUID() + '.request')
   await json(path, payload)
-  for (let i = 0; i < 120; i++) {
+  let deadline = Date.now() + 12_000
+  while (Date.now() < deadline) {
     const response = await optional(path + '.response')
     if (response) {
       await rm(path + '.response')
       if (response.error) throw new Error(response.error)
-      return
+      return response
     }
-    if (terminal.includes((await readJSON(ctx.metadata)).status) && payload.action !== 'finish') break
+    const { status } = await readJSON(ctx.metadata)
+    if (terminal.includes(status) && payload.action !== 'finish') break
+    if (payload.action === 'assess' && status === 'assessing') deadline = Date.now() + 12_000
     await sleep(100)
   }
   throw new Error('The stage worker did not accept the action.')
@@ -397,7 +500,7 @@ async function main() {
     let run
     do {
       run = await readJSON(ctx.metadata)
-      if (!['starting', 'running', 'paused'].includes(run.status)) break
+      if (!['starting', 'running', 'paused', 'assessing'].includes(run.status)) break
       await sleep(250)
     } while (true)
     const cursorFile = join(ctx.mailbox, 'printed.json')
@@ -411,6 +514,12 @@ async function main() {
   if (action === 'finish') {
     if (!terminal.includes((await readJSON(ctx.metadata)).status)) await request(ctx, { action })
     console.log((await readJSON(ctx.metadata)).status)
+    return
+  }
+  if (action === 'assess') {
+    if ((await readJSON(ctx.metadata)).status !== 'idle') throw new Error('The stage must be open and idle to assess it.')
+    const { results } = await request(ctx, { action })
+    for (const [id, result] of Object.entries(results)) console.log(id + ' ' + result.status)
     return
   }
   let kind, text, requirementIds
@@ -431,15 +540,19 @@ async function main() {
     const change = await optional(join(ctx.source, 'change.md'), file => readFile(file, 'utf8'))
     text = change?.split(/\r?\n/u).filter(row => /^>(?: |$)/u.test(row)).map(row => row.replace(/^> ?/u, '')).join('\n')
     if (!text) throw new Error('This stage has no change message.')
-  } else if (action === 'correct' && flags['--assessment']) {
-    const assessment = await readJSON(resolve(flags['--assessment']))
+  } else if (action === 'correct') {
+    const run = await readJSON(ctx.metadata)
+    if (run.status !== 'idle') throw new Error('The stage must be open and idle to correct it.')
+    if (run.correctSent) throw new Error('The corrective message was already sent.')
+    const file = flags['--assessment'] ? resolve(flags['--assessment']) : join(assessmentDir(ctx, run), 'results.json')
+    const assessment = await optional(file)
     const { requirements } = await yaml(join(ctx.source, 'requirements.yaml'))
-    const failed = requirements.filter(item => item.mandatory && assessment.results?.[item.id]?.status === 'fail')
-    if (assessment.chain !== chain || assessment.stage !== stage || !failed.length) throw new Error('Provide assessment results with a failed mandatory requirement in this stage.')
+    const failed = requirements.filter(item => item.mandatory && assessment?.results?.[item.id]?.status === 'fail')
+    if (assessment?.chain !== chain || assessment.stage !== stage || !failed.length) throw new Error('Provide assessment results with a failed mandatory requirement in this stage.')
     kind = 'correct'
     requirementIds = failed.map(item => item.id)
     text = ['Please address the following requirements.', ...failed.map(item => item.text)].join('\n')
-  } else throw new Error('Use start, answer, change, correct, wait or finish.')
+  } else throw new Error('Use start, answer, change, assess, correct, wait or finish.')
   await request(ctx, { action: 'send', kind, text, requirementIds })
 }
 
