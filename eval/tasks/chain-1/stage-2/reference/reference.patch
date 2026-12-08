@@ -242,18 +242,6 @@ index a87fa3e..d7a431e 100644
    "Overdue": "Po terminie",
    "Reached on {0}": "Osiągnięto {0}",
    "Best: none yet": "Najlepszy: brak",
-diff --git a/frontend/src/locales/pt-BR.js b/frontend/src/locales/pt-BR.js
-index 6976a33..2dcff0f 100644
---- a/frontend/src/locales/pt-BR.js
-+++ b/frontend/src/locales/pt-BR.js
-@@ -4474,6 +4474,7 @@ export const PT_BR_OVERRIDES = {
- }
- 
- export default {
-+  "{0}: {1} by {2}": "{0}: {1} até {2}",
-   "Overdue": "Atrasada",
-   "Reached on {0}": "Alcançada em {0}",
-   "Best: none yet": "Melhor: ainda não há",
 diff --git a/frontend/src/locales/pt.js b/frontend/src/locales/pt.js
 index 8d5edb7..9866442 100644
 --- a/frontend/src/locales/pt.js
@@ -388,3 +376,12 @@ index deaea3d..c1fb8d7 100644
      {draft && <form className="card" onSubmit={commit}>
        <label>{t('Exercise')}<select required value={draft.ex} onChange={event => edit({ ...draft, ex: event.target.value })}>
          <option value="">{t('Exercise')}</option>
+diff --git a/frontend/src/lib/pt-br-locale.test.js b/frontend/src/lib/pt-br-locale.test.js
+index 7fd8e40..6ee85b5 100644
+--- a/frontend/src/lib/pt-br-locale.test.js
++++ b/frontend/src/lib/pt-br-locale.test.js
+@@ -43,3 +43,3 @@
+     // frontend/: node scripts/pt-br-inheritance-fingerprint.mjs --list
+-    expect(fingerprint, 'pt-PT inheritance changed; review the inherited pt-BR wording').toBe('0eb38d68293e0fffe922abee7258105696c9d56c243c547f3621bcf51a83e5d0')
++    expect(fingerprint, 'pt-PT inheritance changed; review the inherited pt-BR wording').toBe('c23a5e68875f38bdb68ff4784571a320233e8ca2233bb7dd9fa92163e886c91a')
+   })

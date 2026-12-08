@@ -212,7 +212,7 @@ index 0000000..0c8e184
 +    watch = api;
 +    Gym *gym = watch->malloc(sizeof *gym);
 +    if (!gym) return 0;
-+    *gym = (Gym){0};
++    for (unsigned i = 0; i < sizeof *gym; i++) ((volatile u8 *)gym)[i] = 0;
 +    gym->app.tick = update;
 +    gym->app.close = cleanup;
 +    gym->screen = load(gym) ? 1 : 0;
@@ -489,17 +489,13 @@ index d7a431e..3fe56e1 100644
    "Overdue": "Po terminie",
    "Reached on {0}": "Osiągnięto {0}",
 diff --git a/frontend/src/locales/pt-BR.js b/frontend/src/locales/pt-BR.js
-index 2dcff0f..2d12eea 100644
+index f2e6a7f..9aa67ec 100644
 --- a/frontend/src/locales/pt-BR.js
 +++ b/frontend/src/locales/pt-BR.js
-@@ -4474,6 +4474,7 @@ export const PT_BR_OVERRIDES = {
- }
- 
- export default {
+@@ -4476,2 +4476,3 @@
+   "Add goal": "Adicionar meta",
 +  "Download for Fit3": "Baixar para Fit3",
-   "{0}: {1} by {2}": "{0}: {1} até {2}",
-   "Overdue": "Atrasada",
-   "Reached on {0}": "Alcançada em {0}",
+ }
 diff --git a/frontend/src/locales/pt.js b/frontend/src/locales/pt.js
 index 9866442..169d20e 100644
 --- a/frontend/src/locales/pt.js

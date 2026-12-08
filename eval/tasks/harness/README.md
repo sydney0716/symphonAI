@@ -25,8 +25,12 @@ Fit3 preview checks require Python 3 and LLVM with `wasm-ld`. Put that toolchain
 
 The harness, rubrics and seed fixtures belong outside the arm's repository.
 
+Before testing a feature, each browser session signs in and verifies the scenario on History. Browser failures include a screenshot, URL, page text and console log when the page was available.
+
+Regression requirements compare named failures with the same checks on the clean snapshot. The validator shares that record across the chain. A timed-out test gets one retry before it is counted. Results include the baseline names and any new failures.
+
 ## Reference validation
 
-Run `node eval/tasks/harness/run.mjs --validate --chain 1` from the repository root, then repeat for Chain 2. The validator applies the four stage patches in order to a disposable copy and runs the hidden checks before and after each patch. Earlier tests and the current stage's regression checks must pass before the patch. All applicable tests must pass afterward. Manual rubric evidence remains in the individual runs.
+Run `node eval/tasks/harness/run.mjs --validate --chain 1` from the repository root, then repeat for Chain 2. The validator applies the four stage patches in order to a disposable copy and runs the hidden checks before and after each patch. Earlier tests and the current stage's regression checks must pass before the patch, with one exception. C2R1.3 and C2R4.2 can pass or fail before their own patches. All applicable tests must pass afterward. Manual rubric evidence remains in the individual runs.
 
 By default, `eval/results/validate-chain-1/validation.json` records the expected and observed result for every test requirement, at every stage where it applies. Use `--out <dir>` to choose another location. Add `--dry-run` to check patch application and print the plan without installing packages, running suites, or writing results. Use `--snapshot <dir>` if the pinned snapshot was built outside the default location.

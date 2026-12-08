@@ -7,8 +7,8 @@ export function ui(ctx, scenario, use) {
 }
 
 export async function go(page, profile, path, heading) {
-  const response = await page.goto(profile.origin + path)
-  assert.equal(response?.status(), 200, 'The page could not be loaded: ' + path)
+  const response = await page.goto(profile.origin + '/#' + path)
+  if (response) assert.equal(response.status(), 200, 'The page could not be loaded: ' + path)
   if (heading) await page.getByRole('heading', { name: heading, exact: true }).first().waitFor()
 }
 
@@ -50,9 +50,3 @@ export async function checkCommands(ctx, checks) {
     assert.equal(result.code, 0, 'The upstream check failed: ' + commandLabel)
   }
 }
-
-export const existingChecks = [
-  ['frontend', 'npm', 'test'], ['api', 'npm', 'test'], ['frontend', 'npm', 'run', 'typecheck'],
-  ['frontend', 'node', 'scripts/check-locales.mjs'],
-  ['frontend', 'node', 'scripts/check-source-strings.mjs', '--strict'],
-]

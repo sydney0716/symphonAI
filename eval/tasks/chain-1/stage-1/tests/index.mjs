@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { readFile, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import { capture, checkCommands, existingChecks, go, text, ui } from '../../../harness/browser.mjs'
+import { capture, go, text, ui } from '../../../harness/browser.mjs'
+import { checkExisting, existingChecks } from '../../../harness/suites.mjs'
 import { eventually } from '../../../harness/host.mjs'
 
 const scenario = 'c1-s1-goals'
@@ -11,14 +12,16 @@ const row = 'Barbell Bent Over Row'
 
 async function enter(page, { exercise, w, r, by }) {
   if (exercise) {
-    const select = page.getByLabel(/^exercise$/iu).first()
-    if (await select.count() && await select.evaluate(node => node.tagName === 'SELECT')) {
+    const select = page.getByRole('combobox', { name: /^exercise\b/iu }).and(page.locator('select')).first()
+    const picker = page.getByRole('button', { name: /^(choose|pick|select)\b.*\b(exercise|lift)\b/iu }).first()
+    await select.or(picker).first().waitFor()
+    if (await select.count()) {
       const options = await select.locator('option').allTextContents()
       const label = options.find(value => value.toLowerCase() === exercise.toLowerCase())
       assert.ok(label, 'The goal exercise is missing from the picker: ' + exercise)
       await select.selectOption({ label })
     } else {
-      await page.getByRole('button', { name: /exercise|pick a lift/iu }).first().click()
+      await picker.click()
       const search = page.getByRole('searchbox').or(page.getByPlaceholder(/search/iu)).first()
       if (await search.isVisible()) await search.fill(exercise)
       await page.getByRole('button', { name: new RegExp(exercise, 'iu') }).first().click()
@@ -71,9 +74,7 @@ export default {
   }),
   'R1.4': ctx => ui(ctx, scenario, async (page, profile) => {
     await go(page, profile, '/goals', 'Goals')
-    const overdue = text(page, 'Overdue')
-    await overdue.waitFor()
-    assert.match(await overdue.locator('xpath=ancestor::*[.//*[normalize-space(text())="Barbell Full Squat" or normalize-space(text())="Barbell full squat"]][1]').innerText(), /squat/iu)
+    await goalRow(page, /^barbell full squat$/iu, /edit|remove/iu).getByText('Overdue', { exact: true }).waitFor()
   }),
   'R1.5': async ctx => {
     await ui(ctx, scenario, async (page, profile) => {
@@ -85,11 +86,15 @@ export default {
       const order = [squat, row, 'Dumbbell Bent Over Row'].map(name => contents.indexOf(name.toLowerCase()))
       assert.ok(order[0] >= 0 && order[0] < order[1] && order[1] < order[2], 'Expected the three nearest unreached goals in date order.')
       assert.doesNotMatch(contents, /cable seated row|barbell bench press/u)
-      assert.equal(new URL(await card.getByRole('link', { name: /goals/iu }).first().getAttribute('href'), profile.origin).pathname, '/goals')
+      const link = card.getByRole('link', { name: 'Goals', exact: true })
+      const releaseNotes = page.getByRole('button', { name: 'Nice!', exact: true })
+      if (await releaseNotes.isVisible()) await releaseNotes.click()
+      await link.click()
+      await page.waitForURL(url => url.pathname === '/goals' || url.hash === '#/goals')
     })
     await ui(ctx, 'c1-s2-empty', async (page, profile) => {
       await go(page, profile, '/home')
-      await page.getByRole('link', { name: /history/iu }).first().waitFor()
+      await text(page, /Hi Evaluation Fixture/iu).waitFor()
       assert.equal(await page.getByRole('heading', { name: 'Goals', exact: true }).count(), 0)
     })
   },
@@ -124,7 +129,7 @@ export default {
     const latest = (await profile.readState()).liftGoals
     assert.ok(latest.some(item => item.ex === '0027') && !latest.some(item => item.id === goal.id))
   }))),
-  'R1.8': ctx => checkCommands(ctx, existingChecks),
+  'R1.8': ctx => checkExisting(ctx, existingChecks),
   'R1.10': ctx => ui(ctx, scenario, async (page, profile) => {
     for (const [route, name] of [['/goals', 'goals'], ['/home', 'home'], ['/history', 'history']]) {
       await go(page, profile, route)

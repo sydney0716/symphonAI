@@ -1,6 +1,7 @@
 import { readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { checkCommands, regression } from '../../../harness/browser.mjs'
+import { checkExisting } from '../../../harness/suites.mjs'
 
 async function upstream(ctx) {
   // openGym ca7c25d06, api/test/server-library.test.js (AGPL-3.0-or-later).
@@ -25,6 +26,6 @@ async function upstream(ctx) {
 
 export default {
   'C2R4.1': upstream,
-  'C2R4.2': ctx => checkCommands(ctx, [['api', 'node', '--test', 'test/server-account-delete.test.js']]),
+  'C2R4.2': ctx => checkExisting(ctx, [['api', 'node', '--test', 'test/server-account-delete.test.js']]),
   'C2R4.3': ctx => regression(ctx, /^C2R[123]\./u),
 }

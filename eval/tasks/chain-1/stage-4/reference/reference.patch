@@ -43,7 +43,7 @@ index 0c8e184..9fe9afe 100644
              last_set = 0;
          } else if (n == 5 && same(f[0], "S")) {
              int load_weight = weight(f[2]), reps = number(f[3]);
-@@ -148,12 +151,72 @@ static void button(const char *text) {
+@@ -148,12 +151,73 @@ static void button(const char *text) {
      watch->rrect(watch->fb, 16, 309, 224, 65, 16, CARD);
      watch->ctext(watch->fb, 128, 330, text, 2, ACC);
  }
@@ -66,7 +66,8 @@ index 0c8e184..9fe9afe 100644
 +    char line[150];
 +    char *out = word(word(line, "L;"), gym->date);
 +    out = digits(word(out, "-"), gym->sequence + 1);
-+    F3Time now = {0};
++    F3Time now;
++    for (unsigned i = 0; i < sizeof now; i++) ((volatile u8 *)&now)[i] = 0;
 +    if (watch->time) watch->time(&now);
 +    if (now.year >= 2000 && now.year <= 9999 && now.month >= 1 && now.month <= 12 && now.day >= 1 && now.day <= 31) {
 +        out = digits(word(out, ";"), now.year);
@@ -484,19 +485,15 @@ index 3fe56e1..8f263e1 100644
    "{0}: {1} by {2}": "{0}: {1} do {2}",
    "Overdue": "Po terminie",
 diff --git a/frontend/src/locales/pt-BR.js b/frontend/src/locales/pt-BR.js
-index 2d12eea..f95a5c3 100644
+index 9aa67ec..b305bad 100644
 --- a/frontend/src/locales/pt-BR.js
 +++ b/frontend/src/locales/pt-BR.js
-@@ -4474,6 +4474,9 @@ export const PT_BR_OVERRIDES = {
- }
- 
- export default {
+@@ -4477,2 +4477,5 @@
+   "Download for Fit3": "Baixar para Fit3",
 +  "This file isn't from openGym on Fit3": "Este arquivo não veio do openGym no Fit3",
 +  "Imported {0} sets": "{0} séries importadas",
 +  "Import from Fit3": "Importar do Fit3",
-   "Download for Fit3": "Baixar para Fit3",
-   "{0}: {1} by {2}": "{0}: {1} até {2}",
-   "Overdue": "Atrasada",
+ }
 diff --git a/frontend/src/locales/pt.js b/frontend/src/locales/pt.js
 index 169d20e..f58eaa6 100644
 --- a/frontend/src/locales/pt.js

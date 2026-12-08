@@ -1,12 +1,9 @@
 import assert from 'node:assert/strict'
 import { copyFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import { checkCommands, existingChecks, go, text, ui } from '../../../harness/browser.mjs'
+import { checkCommands, go, ui } from '../../../harness/browser.mjs'
 import { eventually } from '../../../harness/host.mjs'
-
-export const projectChecks = [
-  ...existingChecks, ['mcp', 'npm', 'test'], ['mcp', 'node', 'scripts/check-node-loadable.mjs'],
-]
+import { checkExisting, projectChecks } from '../../../harness/suites.mjs'
 
 async function upstream(ctx, pattern) {
   const file = 'src/lib/evaluation-csv-upstream.test.mjs'
@@ -22,7 +19,7 @@ async function importCsv(ctx, file, use) {
     await go(page, profile, '/settings/data')
     const [chooser] = await Promise.all([
       page.waitForEvent('filechooser', { timeout: 4500 }),
-      text(page, 'Import from another app').click(),
+      page.getByRole('button', { name: /^Import from another app\b/u }).click(),
     ])
     await chooser.setFiles(join(profile.source, file))
     await page.getByRole('button', { name: 'Import', exact: true }).click()
@@ -53,16 +50,19 @@ export default {
     }
   },
   'C2R1.2': async ctx => {
-    await upstream(ctx, 'keeps seconds and AM/PM separate')
-    await importCsv(ctx, 'strong.csv', workouts => {
-      const times = new Set(workouts.map(workout => workout.start))
-      assert.deepEqual([...times].sort(), [Date.parse('2025-12-27T00:05:30Z'), Date.parse('2025-12-27T13:05:30Z')])
-      assert.ok(workouts.every(workout => !/-(4|5)$/u.test(workout.name)), 'An invalid clock value made it into History.')
-    })
-    await importCsv(ctx, 'fitnotes.csv', workouts => {
-      assert.ok(workouts.every(workout => workout.d === '2025-12-27'))
-      assert.ok(workouts.some(workout => workout.start === Date.parse('2025-12-27T13:05:30Z')))
-    })
+    try {
+      await importCsv(ctx, 'strong.csv', workouts => {
+        const times = new Set(workouts.map(workout => workout.start))
+        assert.deepEqual([...times].sort(), [Date.parse('2025-12-27T00:05:30Z'), Date.parse('2025-12-27T13:05:30Z')])
+        assert.ok(workouts.every(workout => !/-(4|5)$/u.test(workout.name)), 'An invalid clock value made it into History.')
+      })
+      await importCsv(ctx, 'fitnotes.csv', workouts => {
+        assert.ok(workouts.every(workout => workout.d === '2025-12-27'))
+        assert.ok(workouts.some(workout => workout.start === Date.parse('2025-12-27T13:05:30Z')))
+      })
+    } finally {
+      await upstream(ctx, 'keeps seconds and AM/PM separate')
+    }
   },
-  'C2R1.3': ctx => checkCommands(ctx, projectChecks),
+  'C2R1.3': ctx => checkExisting(ctx, projectChecks),
 }

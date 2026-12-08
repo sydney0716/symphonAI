@@ -5,6 +5,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { command, environment, requireSuccess, withProfile } from './host.mjs'
 import { validateReferences } from './validate.mjs'
+import { suiteBaseline as collectBaseline } from './suites.mjs'
 
 const tasks = fileURLToPath(new URL('../', import.meta.url))
 const changed = 'R3.7'
@@ -54,7 +55,7 @@ function classify(error) {
 
 const briefReason = error => String(error?.message ?? error).replace(/\s+/gu, ' ').trim().slice(0, 600)
 
-export async function run({ chain, stage, source, out, metadata = {}, baseline = join(tasks, `repo/snapshots/chain-${chain}`) }) {
+export async function run({ chain, stage, source, out, metadata = {}, suiteCache = {}, baseline = join(tasks, `repo/snapshots/chain-${chain}`) }) {
   source = await realpath(source)
   out = resolve(out)
   let parent = out
@@ -84,6 +85,8 @@ export async function run({ chain, stage, source, out, metadata = {}, baseline =
   const diff = join(out, 'arm.diff')
   let browser
   let blocked
+  let browserBlocked
+  const browserRequirements = new Set()
   try {
     try {
       await mkdir(repo)
@@ -103,25 +106,68 @@ export async function run({ chain, stage, source, out, metadata = {}, baseline =
       blocked = briefReason(error)
     }
     const profile = (scenario, visit) => withProfile(repo, scratch, scenario, visit)
-    const page = async (profile, use) => {
+    const suiteBaseline = () => suiteCache.record ??= collectBaseline({
+      chain, root: join(scratch, 'baseline'), env, scratch,
+    })
+    const openPage = async (profile, use, evidencePath, id, ordinal) => {
+      browserRequirements.add(id)
       browser ??= await (await import('playwright')).chromium.launch()
       const context = await browser.newContext({
         colorScheme: 'dark', viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, isMobile: true,
-        timezoneId: profile.meta.timezone, acceptDownloads: true, serviceWorkers: 'block',
+        timezoneId: profile.meta.timezone, acceptDownloads: true, serviceWorkers: 'block', reducedMotion: 'reduce',
       })
+      let tab
+      const consoleLog = []
+      const prefix = `browser-${ordinal}-`
       try {
         await context.route('**/*', route => {
           if (new URL(route.request().url()).origin === profile.origin) return route.continue()
           return route.abort()
         })
-        const auth = await context.request.post(profile.origin + '/api/login/password', {
-          headers: { Origin: profile.origin }, data: { name: profile.meta.name, password: profile.meta.password },
-        })
-        if (!auth.ok()) throw new Error('The fixture could not sign in (' + auth.status() + ').')
-        const tab = await context.newPage()
+        tab = await context.newPage()
+        tab.on('console', event => consoleLog.push(event.type() + ': ' + event.text()))
+        tab.on('pageerror', error => consoleLog.push('pageerror: ' + error.message))
         tab.setDefaultTimeout(4500)
         await tab.clock.setFixedTime(new Date(profile.meta.now))
-        return await use(tab)
+        try {
+          const auth = await context.request.post(profile.origin + '/api/login/password', {
+            headers: { Origin: profile.origin }, data: { name: profile.meta.name, password: profile.meta.password },
+          })
+          if (!auth.ok()) throw new Error('Password sign-in returned HTTP ' + auth.status() + '.')
+          if ((await auth.json()).user?.id !== profile.meta.uid) throw new Error('The login returned a different user.')
+          const profileRead = tab.waitForResponse(response =>
+            new URL(response.url()).pathname === '/api/data' && response.request().method() === 'GET')
+          const [, response] = await Promise.all([tab.goto(profile.origin + '/#/history'), profileRead])
+          if (!response.ok()) throw new Error('The browser profile read returned HTTP ' + response.status() + '.')
+          const state = (await response.json()).state
+          const expected = profile.seed.workouts.at(-1)
+          if (!state || (expected && !state.workouts?.some(item => item.id === expected.id))) {
+            throw new Error('The browser received a different profile.')
+          }
+          await tab.getByRole('heading', { name: 'History', exact: true }).waitFor()
+          await tab.getByText(expected?.name ?? 'No workouts yet. Your first one will land here.', { exact: true }).first().waitFor()
+        } catch (error) {
+          browserBlocked ??= 'The browser did not show the signed-in seed profile. ' + briefReason(error)
+          for (const prior of browserRequirements) Object.assign(results[prior], { status: 'error', reason: browserBlocked })
+          throw new Error(browserBlocked)
+        }
+        if (browserBlocked) throw new Error(browserBlocked)
+        const result = await use(tab)
+        if (/^R1\.[1-7]$/u.test(id)) {
+          await tab.screenshot({ path: evidencePath(prefix + 'passed.png'), animations: 'disabled', fullPage: true })
+        }
+        return result
+      } catch (error) {
+        if (tab) {
+          const body = await tab.locator('body').innerText({ timeout: 2000 }).catch(() => '')
+          await Promise.allSettled([
+            tab.screenshot({ path: evidencePath(prefix + 'failure.png'), animations: 'disabled', fullPage: true, timeout: 4000 }),
+            writeFile(evidencePath(prefix + 'url.txt'), tab.url() + '\n'),
+            writeFile(evidencePath(prefix + 'page.txt'), body),
+            writeFile(evidencePath(prefix + 'console.txt'), consoleLog.join('\n') + '\n'),
+          ])
+        }
+        throw error
       } finally { await context.close() }
     }
     for (const config of stages) {
@@ -148,7 +194,9 @@ export async function run({ chain, stage, source, out, metadata = {}, baseline =
           record.reason = loadError || 'The requirement has no registered test.'
         } else {
           try {
-            await suite[id]?.({ repo, scratch, env, fixtures, profile, page, evidencePath, results, metadata })
+            let ordinal = 0
+            const page = (profile, use) => openPage(profile, use, evidencePath, id, ++ordinal)
+            await suite[id]?.({ repo, scratch, env, fixtures, profile, page, evidencePath, record, results, metadata, suiteBaseline })
             record.status = verify === 'test' ? 'pass' : 'error'
             record.reason = verify === 'test' ? 'Requirement assertions passed.' : 'Evidence is ready for human rubric review.'
           } catch (error) {
@@ -162,8 +210,12 @@ export async function run({ chain, stage, source, out, metadata = {}, baseline =
       }
     }
   } finally {
+    if (browserBlocked) {
+      for (const id of browserRequirements) Object.assign(results[id], { status: 'error', reason: browserBlocked })
+    }
     await browser?.close()
-    await writeFile(join(out, 'results.json'), JSON.stringify({ chain, stage, results }, null, 2) + '\n')
+    const baseline = suiteCache.record && await suiteCache.record.catch(() => undefined)
+    await writeFile(join(out, 'results.json'), JSON.stringify({ chain, stage, suiteBaseline: baseline, results }, null, 2) + '\n')
     await rm(scratch, { recursive: true, force: true })
   }
   return results

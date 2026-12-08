@@ -36,9 +36,9 @@ export function launch(program, args, options, input) {
   return { child, done, output: () => output }
 }
 
-export async function command(program, args, options, input) {
+export async function command(program, args, { timeoutMs = 360_000, ...options }, input) {
   const task = launch(program, args, options, input)
-  const timeout = setTimeout(() => task.child.kill('SIGKILL'), 360_000)
+  const timeout = setTimeout(() => task.child.kill('SIGKILL'), timeoutMs)
   try { return await task.done }
   finally { clearTimeout(timeout) }
 }
@@ -132,7 +132,8 @@ export async function withProfile(repo, scratch, scenario, visit) {
       if (!response.ok) throw new Error('The seed token could not read the profile (' + response.status + ').')
       return (await response.json()).state
     }
-    return await visit({ meta, api, origin: web.origin, env, source, readState })
+    const seed = JSON.parse(await readFile(join(source, 'data', `state-${meta.uid}.json`), 'utf8'))
+    return await visit({ meta, api, origin: web.origin, env, source, readState, seed })
   } finally {
     if (task) {
       task.child.kill('SIGKILL')

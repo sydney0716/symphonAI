@@ -38,10 +38,10 @@ function next(preview) {
 async function ingest(page, profile, fixture) {
   const file = join(profile.source, fixture)
   const label = page.getByRole('button', { name: 'Import from Fit3', exact: true })
-  const inputs = page.locator('input[type=file]')
-  if (await inputs.count() === 1) {
-    await text(page, 'Import from Fit3').waitFor()
-    await inputs.setInputFiles(file)
+  const input = page.getByLabel('Import from Fit3', { exact: true })
+  await input.or(label).first().waitFor({ state: 'attached' })
+  if (await input.count()) {
+    await input.setInputFiles(file)
   } else {
     const [chooser] = await Promise.all([page.waitForEvent('filechooser', { timeout: 4500 }), label.click()])
     await chooser.setFiles(file)

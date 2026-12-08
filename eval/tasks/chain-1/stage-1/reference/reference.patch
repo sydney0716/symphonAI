@@ -374,21 +374,15 @@ index 700ec97..a87fa3e 100644
    "New in {0}": "Nowości w {0}",
    "Shake your phone in December and the snow goes wild, like a snow globe.": "Potrząśnij telefonem w grudniu, a śnieg oszaleje jak w śnieżnej kuli.",
 diff --git a/frontend/src/locales/pt-BR.js b/frontend/src/locales/pt-BR.js
-index 29d0b5e..6976a33 100644
+index 29d0b5e..f2e6a7f 100644
 --- a/frontend/src/locales/pt-BR.js
 +++ b/frontend/src/locales/pt-BR.js
-@@ -4473,4 +4473,10 @@ export const PT_BR_OVERRIDES = {
+@@ -4473,2 +4473,5 @@
    "Save workout": "Salvar treino",
- }
- 
--export default { ...pt, ...PT_BR_OVERRIDES }
-+export default {
-+  "Overdue": "Atrasada",
 +  "Reached on {0}": "Alcançada em {0}",
-+  "Best: none yet": "Melhor: ainda não há",
 +  "Target date": "Data da meta",
 +  "Add goal": "Adicionar meta",
-+ ...pt, ...PT_BR_OVERRIDES }
+ }
 diff --git a/frontend/src/locales/pt.js b/frontend/src/locales/pt.js
 index c5edea5..8d5edb7 100644
 --- a/frontend/src/locales/pt.js
@@ -627,3 +621,12 @@ index 6d7a287..ec5f0c8 100644
      <div className="hdr">
        <SeasonDeco spot="header-bats" />
        <div><h1>{user ? t('Hi {0}', user.name) : 'openGym'}</h1><div className="sub">{today.toLocaleDateString(dateLocale(), { weekday: 'long', day: 'numeric', month: 'long' })}</div></div>
+diff --git a/frontend/src/lib/pt-br-locale.test.js b/frontend/src/lib/pt-br-locale.test.js
+index f634841..7fd8e40 100644
+--- a/frontend/src/lib/pt-br-locale.test.js
++++ b/frontend/src/lib/pt-br-locale.test.js
+@@ -43,3 +43,3 @@
+     // frontend/: node scripts/pt-br-inheritance-fingerprint.mjs --list
+-    expect(fingerprint, 'pt-PT inheritance changed; review the inherited pt-BR wording').toBe('356f5208ef2cd24633809a2e82e5f03ce5f9af428608f283496829be670d4ac4')
++    expect(fingerprint, 'pt-PT inheritance changed; review the inherited pt-BR wording').toBe('0eb38d68293e0fffe922abee7258105696c9d56c243c547f3621bcf51a83e5d0')
+   })

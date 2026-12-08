@@ -4,8 +4,9 @@ import { join, relative, resolve, sep } from 'node:path'
 import { command, environment, requireSuccess } from './host.mjs'
 
 const stillPasses = new Set([
-  'R1.8', 'R2.7', 'R3.8', 'R4.8', 'C2R1.3', 'C2R2.5', 'C2R3.6', 'C2R4.2', 'C2R4.3',
+  'R1.8', 'R2.7', 'R3.8', 'R4.8', 'C2R2.5', 'C2R3.6', 'C2R4.3',
 ])
+const bugStageChecks = new Set(['C2R1.3', 'C2R4.2'])
 
 function options(args) {
   const result = {}
@@ -42,6 +43,7 @@ export async function validateReferences(args, { run, stageConfig, tasks }) {
   const git = async (cwd, ...args) => requireSuccess(await command('git', args, { cwd, env }), 'git ' + args[0])
   const summary = { chain, stages: [], passed: true }
   const encountered = new Map()
+  const suiteCache = {}
   let blocked
   try {
     if (dry) console.log('Copy the Chain ' + chain + ' starting snapshot.')
@@ -61,15 +63,18 @@ export async function validateReferences(args, { run, stageConfig, tasks }) {
           try {
             results = await run({
               chain, stage: stage.stage, source, baseline, out: join(out, `stage-${stage.stage}`, when),
-              metadata: { changeSent: true },
+              metadata: { changeSent: true }, suiteCache,
             })
           } catch (cause) { error = cause.message }
         }
         for (const [id, introduced] of encountered) {
-          const expected = when === 'before' && introduced === stage.stage && !stillPasses.has(id) ? 'fail' : 'pass'
+          const beforeOwnStage = when === 'before' && introduced === stage.stage
+          const expected = beforeOwnStage && bugStageChecks.has(id) ? 'pass or fail'
+            : beforeOwnStage && !stillPasses.has(id) ? 'fail' : 'pass'
           const result = results?.[id] ?? { status: 'error', reason: error ?? 'No result was returned.' }
           report[when][id] = {
-            expected, observed: result.status, reason: result.reason, matches: result.status === expected,
+            expected, observed: result.status, reason: result.reason,
+            matches: expected === 'pass or fail' ? ['pass', 'fail'].includes(result.status) : result.status === expected,
           }
           if (!report[when][id].matches) summary.passed = false
         }

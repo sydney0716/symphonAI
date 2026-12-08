@@ -152,7 +152,7 @@ export default {
       await capture(page, ctx.evidencePath('fit3.png'))
       await go(page, profile, '/settings/garmin')
       await page.getByText(/Garmin/iu).first().waitFor({ timeout: 2000 }).catch(() => {})
-      if (new URL(page.url()).pathname === '/settings/garmin') {
+      if (new URL(page.url()).hash === '#/settings/garmin') {
         await capture(page, ctx.evidencePath('garmin.png'))
       } else {
         await go(page, profile, '/settings/watches')
