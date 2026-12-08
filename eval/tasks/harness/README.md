@@ -21,7 +21,7 @@ The harness uses a disposable copy of the arm's files and fresh copies of the se
 
 `results.json` reports pass, fail or error by requirement ID, with a short reason and relative evidence paths. Manual rubric requirements carry an error status with their available evidence for human review. `arm.diff` compares the submitted tree against the starting snapshot. Screenshots use a dark theme at phone width, and Fit3 frames use the app's 256 × 402 framebuffer with an approximate bitmap font. A failed assertion gives the command a nonzero exit status. Missing dependencies or unavailable infrastructure produce errors for the affected requirements.
 
-Fit3 preview checks require Python 3 and LLVM with `wasm-ld`. Put that toolchain on PATH or set `FIT3_WASM_CLANG` to its clang executable. Native Fit3 builds need Arm GNU on PATH or `ARM_GNU_BIN` pointing to its bin directory. A missing toolchain gives an error for the requirements that need it. Install Playwright's Chromium before running browser checks. Missing Chromium gives those checks errors while other checks can still run.
+Fit3 preview checks require Python 3 and LLVM with `wasm-ld`. On Linux, set `FIT3_WASM_CLANG` to the clang executable and `ARM_GNU_BIN` to the Arm GNU toolchain's bin directory. On macOS those variables can override the toolchains on PATH. A missing toolchain gives an error for the requirements that need it. Install Playwright's Chromium before running browser checks. Missing Chromium gives those checks errors while other checks can still run.
 
 The harness, rubrics and seed fixtures belong outside the arm's repository.
 

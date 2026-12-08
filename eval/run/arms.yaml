@@ -1,0 +1,16 @@
+claude-code:
+  kind: claude
+  template: ~/.symphonai-eval/templates/claude-code
+  model:
+  effort:
+codex:
+  kind: codex
+  template: ~/.symphonai-eval/templates/codex
+  model:
+  effort:
+symphonai-mixed:
+  kind: symphonai
+  template: ~/.symphonai-eval/templates/symphonai-mixed
+symphonai-deepseek:
+  kind: symphonai
+  template: ~/.symphonai-eval/templates/symphonai-deepseek

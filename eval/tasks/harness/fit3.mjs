@@ -1,4 +1,5 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { access, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { constants } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { crc32, deflateSync } from 'node:zlib'
 import { command } from './host.mjs'
@@ -28,6 +29,15 @@ function pngChunk(name, data) {
 }
 
 export async function buildFit3(repo, project, destination, env, kind = 'preview') {
+  if (process.platform === 'linux') {
+    const variable = kind === 'preview' ? 'FIT3_WASM_CLANG' : 'ARM_GNU_BIN'
+    const path = env[variable]
+    if (!path) throw new Error('Set ' + variable + ' for Fit3 on Linux.')
+    const programs = kind === 'preview' ? [path] : ['gcc', 'ld', 'nm', 'objcopy', 'objdump'].map(name => join(path, 'arm-none-eabi-' + name))
+    for (const program of programs) await access(program, constants.X_OK).catch(() => {
+      throw new Error('Check ' + variable + ': missing executable ' + program)
+    })
+  }
   const result = await command('python3', [
     join(repo, 'fit3/sdk/fit3.py'), kind, join(repo, project), '--output', destination,
   ], { cwd: repo, env })

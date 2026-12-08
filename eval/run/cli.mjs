@@ -1,0 +1,169 @@
+import { copyFile, mkdir } from 'node:fs/promises'
+import { createInterface } from 'node:readline'
+import { spawn } from 'node:child_process'
+import { join } from 'node:path'
+import { now } from './common.mjs'
+
+export function armEnvironment(home) {
+  const { PATH, LANG, LC_ALL, TZ, TMPDIR } = process.env
+  return Object.fromEntries(Object.entries({
+    PATH, LANG, LC_ALL, TZ, TMPDIR, HOME: home, XDG_CONFIG_HOME: join(home, '.config'),
+    XDG_DATA_HOME: join(home, '.local/share'), GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_SYSTEM: '/dev/null',
+  }).filter(([, value]) => value !== undefined))
+}
+
+export async function signIn(kind, template, home) {
+  const folder = kind === 'codex' ? '.codex' : '.claude'
+  const file = kind === 'codex' ? 'auth.json' : '.credentials.json'
+  await mkdir(join(home, folder), { recursive: true, mode: 0o700 })
+  await copyFile(join(template, folder, file), join(home, folder, file)).catch(() => {
+    throw new Error('The dedicated sign-in template has no transferable sign-in file.')
+  })
+}
+
+export function cliCommand({ kind, model, effort }, home, session) {
+  if (!model || !effort) throw new Error('Set the CLI model and effort in arms.yaml.')
+  const env = armEnvironment(home)
+  if (kind === 'claude') {
+    env.CLAUDE_CONFIG_DIR = join(home, '.claude')
+    return {
+      program: 'claude', env,
+      args: ['-p', '--verbose', '--output-format', 'stream-json', '--model', model, '--effort', effort,
+        '--dangerously-skip-permissions', '--disallowedTools', 'WebFetch,WebSearch', '--strict-mcp-config',
+        ...(session ? ['--resume', session] : [])],
+    }
+  }
+  env.CODEX_HOME = join(home, '.codex')
+  return {
+    program: 'codex', env,
+    args: ['exec', ...(session ? ['resume'] : []), '--json', '--ignore-user-config', '--ignore-rules', '-m', model,
+      '-c', 'model_reasoning_effort=' + JSON.stringify(effort), '-c', 'web_search="disabled"',
+      '-c', 'approval_policy="never"', '-c', 'sandbox_mode="workspace-write"',
+      '-c', 'sandbox_workspace_write.network_access=true', ...(session ? [session] : []), '-'],
+  }
+}
+
+function resetTime(value) {
+  if (value == null) return NaN
+  if (Number.isFinite(Number(value))) return Number(value) * (Number(value) < 1e12 ? 1000 : 1)
+  return Date.parse(value)
+}
+
+export function limitFrom(event) {
+  const source = event.rate_limit_info ?? event.rate_limits ?? event.error ?? event
+  const message = typeof source === 'string' ? source : source.message ?? event.message ?? event.result ?? ''
+  const typed = /rate.limit|usage.limit/u.test(source.type ?? source.code ?? '') ||
+    event.type === 'rate_limit_event' && ['rejected', 'blocked'].includes(source.status)
+  if (!typed && !/usage limit|rate limit|weekly limit|5.hour limit|hit your limit/u.test(String(message).toLowerCase())) return
+  if (event.type === 'rate_limit_event' && !['rejected', 'blocked'].includes(source.status)) return
+  const kind = source.rateLimitType ?? source.limit_type ?? source.limit ?? message
+  const stamp = source.resetsAt ?? source.resets_at ?? source.reset_at ??
+    String(message).match(/\b\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:\d{2})/u)?.[0]
+  const reset = resetTime(stamp)
+  return {
+    cause: /weekly|seven.day|7.day/u.test(String(kind).toLowerCase()) ? 'weekly limit' : 'usage limit',
+    resetAt: Number.isFinite(reset) ? new Date(reset).toISOString() : null,
+  }
+}
+
+function transientFrom(event) {
+  const source = event.error ?? event
+  const code = String(source.code ?? source.type ?? '').toUpperCase()
+  const status = Number(source.statusCode ?? source.status_code ?? source.status ?? 0)
+  if (status >= 400 && status < 500 || /^(?:AUTH_REQUIRED|AUTHENTICATION_ERROR|PERMISSION_DENIED|INVALID_REQUEST_ERROR)$/u.test(code)) return
+  const message = typeof source === 'string' ? source
+    : [source.message, event.message, event.result, ...(Array.isArray(event.errors) ? event.errors : [])].filter(Boolean).join(' ')
+  if (/^(?:EAI_AGAIN|ECONNRESET|ECONNREFUSED|ENOTFOUND|ENETUNREACH|EHOSTUNREACH|ETIMEDOUT|UND_ERR_SOCKET)$/u.test(code) ||
+      /\b(?:EAI_AGAIN|ECONNRESET|ECONNREFUSED|ENOTFOUND|ENETUNREACH|EHOSTUNREACH|ETIMEDOUT)\b|network (?:connection|error|request)|failed to (?:fetch|connect)|connection (?:reset|refused|closed)|stream disconnected|fetch failed/iu.test(message)) {
+    return 'network error'
+  }
+  if ([500, 502, 503, 504, 529].includes(status) || /^(?:SERVER_ERROR|INTERNAL_SERVER_ERROR|OVERLOADED_ERROR|SERVICE_UNAVAILABLE)$/u.test(code) ||
+      /\b(?:HTTP|API Error:|status(?: code)?)\s*[:=]?\s*(?:500|502|503|504|529)\b|server (?:is )?(?:overloaded|unavailable)|provider (?:error|outage)/iu.test(message)) {
+    return 'provider error'
+  }
+}
+
+function tokens(source, mapping) {
+  if (!source) return undefined
+  return Object.fromEntries(Object.entries(mapping).flatMap(([key, field]) =>
+    Number.isSafeInteger(source[field]) && source[field] >= 0 ? [[key, source[field]]] : []))
+}
+
+export async function cliTurn(arm, home, cwd, text, session, { onChild, textOutput, usageOutput, protectedPath }) {
+  const { program, args, env } = cliCommand(arm, home, session)
+  const child = spawn(program, args, { cwd, env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] })
+  onChild(child)
+  child.stdin.on('error', () => {})
+  let stderr = ''
+  child.stderr.setEncoding('utf8').on('data', chunk => { stderr = (stderr + chunk).slice(-4096) })
+  child.stdin.end(text)
+  const completion = new Promise((resolve, reject) => {
+    child.once('error', reject)
+    child.once('close', resolve)
+  })
+  completion.catch(() => {})
+  let limit, transient, ownCost, failure, leak = false
+  const startedAt = now()
+  const started = performance.now()
+  const calls = new Map()
+  for await (const row of createInterface({ input: child.stdout })) {
+    let event
+    try { event = JSON.parse(row) } catch { continue }
+    if (event.session_id || event.thread_id) session = event.session_id ?? event.thread_id
+    if (['error', 'turn.failed', 'rate_limit_event', 'result'].includes(event.type)) {
+      if (event.type === 'rate_limit_event' || event.is_error || ['error', 'turn.failed'].includes(event.type)) {
+        const eventLimit = limitFrom(event)
+        limit = eventLimit ?? limit
+        transient = eventLimit ? undefined : transientFrom(event) ?? (event.type === 'error' ? undefined : transient)
+        if (event.is_error || event.type !== 'rate_limit_event') failure = true
+      } else if (event.type === 'result') {
+        failure = false
+        transient = undefined
+        limit = undefined
+      }
+    }
+    const item = event.item
+    const tool = item?.type === 'command_execution' || item?.type === 'mcp_tool_call' || item?.type === 'file_change'
+      ? item : event.message?.content?.filter(block => block.type === 'tool_use')
+    const access = JSON.stringify(tool)
+    if (access?.includes(protectedPath) || /eval[\\/]+tasks/u.test(access ?? '')) leak = true
+    if (arm.kind === 'claude' && event.type === 'assistant') {
+      if (event.error) transient = transientFrom({ error: event.error, result: event.message?.content?.map(block => block.text ?? '').join(' ') }) ?? transient
+      const message = event.message
+      for (const block of message?.content ?? []) if (block.type === 'text' && block.text.trim()) await textOutput(block.text)
+      const usage = tokens(message?.usage, {
+        inputTokens: 'input_tokens', cacheReadTokens: 'cache_read_input_tokens',
+        cacheWriteTokens: 'cache_creation_input_tokens', outputTokens: 'output_tokens',
+        reasoningTokens: 'reasoning_tokens',
+      })
+      if (usage) calls.set(message.id ?? calls.size, { model: message.model ?? arm.model, usage })
+    }
+    if (arm.kind === 'claude' && event.type === 'result' && Number.isFinite(event.total_cost_usd)) ownCost = event.total_cost_usd
+    if (arm.kind === 'codex' && event.type === 'item.completed' && item?.type === 'agent_message' && item.text?.trim()) await textOutput(item.text)
+    if (arm.kind === 'codex' && event.type === 'turn.completed') {
+      failure = false
+      transient = undefined
+      limit = undefined
+      const usage = tokens(event.usage, {
+        inputTokens: 'input_tokens', cacheReadTokens: 'cached_input_tokens',
+        cacheWriteTokens: 'cache_write_input_tokens', outputTokens: 'output_tokens', reasoningTokens: 'reasoning_output_tokens',
+      })
+      if (usage) {
+        if (usage.inputTokens !== undefined) usage.inputTokens = Math.max(0, usage.inputTokens - (usage.cacheReadTokens ?? 0))
+        if (usage.outputTokens !== undefined) usage.outputTokens = Math.max(0, usage.outputTokens - (usage.reasoningTokens ?? 0))
+        calls.set(calls.size, { model: arm.model, usage })
+      }
+    }
+  }
+  const code = await completion
+  for (const call of calls.values()) await usageOutput({
+    startedAt, durationMs: performance.now() - started, provider: arm.kind === 'claude' ? 'anthropic' : 'openai',
+    reasoningEffort: arm.effort, purpose: 'agent-loop', sessionId: session,
+    outcome: failure || code ? 'error' : 'completed', ...call,
+  })
+  const failed = failure || code !== 0
+  if (failed && !failure && !limit && !transient) transient = transientFrom({ message: stderr })
+  return { session, limit, transient: !limit && failed ? transient : undefined,
+    ownCost, leak, blocked: !limit && failed }
+}

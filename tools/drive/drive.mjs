@@ -2,9 +2,10 @@
 import { spawn, execFileSync } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { createConnection } from 'node:net'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
+import { pathToFileURL } from 'node:url'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 const stateDirectory = process.env.SYMPHONAI_DRIVE_STATE ?? `/tmp/symphonai-drive-${process.getuid()}`
@@ -22,7 +23,7 @@ function options(args, keys) {
 }
 
 async function serve(args) {
-  const parsed = options(args, ['--cwd', '--dsh-home', '--fixture-patch', '--usage-ledger'])
+  const parsed = options(args, ['--cwd', '--dsh-home', '--fixture-patch', '--usage-ledger', '--driver-plugin', '--config-patch'])
   if (!parsed['--cwd']) throw new Error('Usage: drive serve --cwd <project> [--dsh-home <dir>] [--usage-ledger <file>]')
   const cwd = await realpath(parsed['--cwd'])
   if (!(await stat(cwd)).isDirectory()) throw new Error('The project must be a directory.')
@@ -43,13 +44,18 @@ async function serve(args) {
   process.on('SIGINT', shutdown)
   process.on('SIGTERM', shutdown)
   try {
-    directory = await mkdtemp('/tmp/sd-')
+    const temporary = tmpdir()
+    const socketRoot = Buffer.byteLength(join(temporary, 'sd-000000/control.sock')) < 104 ? temporary : '/tmp'
+    directory = await mkdtemp(join(socketRoot, 'sd-'))
     const overlay = join(directory, 'driver.json')
     await writeFile(overlay, JSON.stringify([{ insert: [{
-      id: 'symphonai-drive', name: new URL('./driver-plugin.mjs', import.meta.url).href,
+      id: 'symphonai-drive', name: parsed['--driver-plugin']
+        ? pathToFileURL(await realpath(parsed['--driver-plugin'])).href
+        : new URL('./driver-plugin.mjs', import.meta.url).href,
       config: { directory, cwd },
     }] }]), { mode: 0o600 })
     const flags = ['--profile', 'symphonai-test']
+    if (parsed['--config-patch']) flags.push('--patch', await realpath(parsed['--config-patch']))
     if (parsed['--fixture-patch']) flags.push('--patch', await realpath(parsed['--fixture-patch']))
     flags.push('--patch', overlay, '--no-open', '--port', '0')
     const env = { ...process.env, DSH_HOME: dshHome }
@@ -70,7 +76,7 @@ async function serve(args) {
     }
     const deadline = Date.now() + 45_000
     let ready
-    while (!ready || !url) {
+    while (!ready || (!url && !parsed['--driver-plugin'])) {
       const done = await Promise.race([exited.then(result => ({ result })), sleep(100)])
       if (done) throw new Error('Host exited during startup. ' + (failure || JSON.stringify(done.result)))
       if (Date.now() >= deadline) throw new Error('Driver did not become ready. ' + failure)
@@ -84,7 +90,7 @@ async function serve(args) {
     await writeFile(stateFile, JSON.stringify(ready), { mode: 0o600, flag: 'wx' })
     console.log('Session ' + ready.sessionId)
     console.log('Socket ' + ready.socketPath)
-    console.log('Web ' + url)
+    if (url && !parsed['--driver-plugin']) console.log('Web ' + url)
     const result = await exited
     if (result.code !== 0) throw new Error('Host exited unexpectedly. ' + (failure || JSON.stringify(result)))
   } finally {

@@ -1,0 +1,38 @@
+# Fill model IDs, date, source and USD per million tokens on the run date.
+# Add one row for each model used by the mixed arm.
+- arms: [claude-code]
+  provider: anthropic
+  model:
+  date:
+  source:
+  input:
+  cacheRead:
+  cacheWrite:
+  output:
+- arms: [codex]
+  provider: openai
+  model:
+  date:
+  source:
+  input:
+  cacheRead:
+  cacheWrite:
+  output:
+- arms: [symphonai-mixed]
+  provider:
+  model:
+  date:
+  source:
+  input:
+  cacheRead:
+  cacheWrite:
+  output:
+- arms: [symphonai-deepseek]
+  provider: deepseek
+  model:
+  date:
+  source:
+  input:
+  cacheRead:
+  cacheWrite:
+  output:

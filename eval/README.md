@@ -20,3 +20,26 @@ Run output belongs in `eval/results/`, which Git ignores.
 Build the starting repositories for both task chains with `node eval/tasks/repo/build.mjs`. The [snapshot guide](tasks/repo/README.md) lists the pinned inputs and build limitations.
 
 Generate the [seed scenarios](tasks/seed/README.md) with `node eval/tasks/seed/generate.mjs`. Run the [hidden evaluation harness](tasks/harness/README.md) against an arm's repository after each stage.
+
+## Run the study on Home
+
+Use a separate checkout, run directory, and arm homes on Ubuntu 24.04 x86_64. Install Node 24.9 or later, pnpm 10.28.2, Git, Python 3, and the pinned Linux Harness CLI from `bundle/package.json`. Install `clang`, `lld`, `gcc-arm-none-eabi`, and `binutils-arm-none-eabi` for the Fit3 checks. Install the harness dependencies and Playwright’s Chromium with `npm ci --prefix eval/tasks/harness` and `(cd eval/tasks/harness && npx playwright install --with-deps chromium)`. Install `claude` and `codex` for the CLI arms, and `agy` and `tesseract` for blind judging.
+
+Keep these exports in a dedicated environment file on Home, such as `~/.config/symphonai-eval/home.env`. Use absolute paths to the binaries installed on Home.
+
+```sh
+export SYMPHONAI_DRIVE_CLI=/path/to/pinned/dsh
+export SYMPHONAI_EVAL_HOME="$HOME/eval-phase29/arms"
+export SYMPHONAI_EVAL_RESULTS="$HOME/eval-phase29/results"
+export FIT3_WASM_CLANG=/usr/bin/clang
+export ARM_GNU_BIN=/usr/bin
+```
+
+Prepare templates and build archives as described in the [run guide](run/README.md). From the Mac use plain SSH with the same environment for each command.
+
+```sh
+ssh -T home '. ~/.config/symphonai-eval/home.env && cd ~/src/symphonai-harness && node eval/run/driver.mjs start --chain 1 --arm symphonai-deepseek --stage 1'
+ssh -T home '. ~/.config/symphonai-eval/home.env && cd ~/src/symphonai-harness && node eval/run/driver.mjs wait --chain 1 --arm symphonai-deepseek'
+```
+
+Reissue `wait` after reconnecting. The detached worker continues on Home, and messages, metadata and usage remain in `$SYMPHONAI_EVAL_RESULTS/chain-1/symphonai-deepseek/stage-1/`. Use the same pattern for `answer`, `change`, `correct`, and `finish`.
