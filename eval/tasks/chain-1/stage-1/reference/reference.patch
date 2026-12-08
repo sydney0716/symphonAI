@@ -1,3 +1,26 @@
+diff --git a/api/sync-stamps.js b/api/sync-stamps.js
+index c328149..6d5c99a 100644
+--- a/api/sync-stamps.js
++++ b/api/sync-stamps.js
+@@ -50,2 +50,3 @@ const workoutTime = w => Number(w?._ts) || Number(w?.end) || Number(w?.start) ||
+ export const DEL_LISTS = {
++  liftGoals: x => x?.id,
+   workouts: workoutKey, routines: x => x?.id, customEx: x => x?.id, bodyweight: e => e?.d,
+@@ -54,2 +55,3 @@ export const DEL_LISTS = {
+ const DEL_TIME = {
++  liftGoals: x => Number(x?._ts) || 0,
+   workouts: workoutTime, routines: x => Number(x?._ts) || 0, customEx: x => Number(x?._ts) || 0,
+@@ -68,3 +70,3 @@ const OWN_MERGE = new Set([
+   '_ts', '_rev', '_wid', '_wids', '_unstamped', '_prior', 'active', 'unit', 'unitSet', 'resetAt', 'resetIds', 'deleted', 'edited', 'undone', 'routineOrder',
+-  'workouts', 'routines', 'customEx', 'equipProfiles', 'gymCards', 'bodyweight', 'measurements', 'favEx',
++  'workouts', 'routines', 'customEx', 'equipProfiles', 'gymCards', 'liftGoals', 'bodyweight', 'measurements', 'favEx',
+   'exWeights', 'balanceOverrides', 'loadKind', 'plates', 'dbLoad', 'dumbbells', 'stackWeights', 'exUnit', 'dayNotes', 'dayPhotos', 'exMerged', 'exGym', 'sessionTargets', 'exMedia', 'recoverySessions', 'gymNotes', 'journalFolders', 'dayForm', 'activities',
+@@ -78,4 +80,4 @@ export const STAMPED_MAPS = ['balanceOverrides', 'loadKind', 'plates', 'dbLoad',
+ const ENTRY_META = new Set(['id', '_ts', '_f', '_u']);
+-const ENTRY_LISTS = ['routines', 'customEx', 'equipProfiles', 'gymCards', 'workouts'];
++const ENTRY_LISTS = ['routines', 'customEx', 'equipProfiles', 'gymCards', 'workouts', 'liftGoals'];
+
+ // Whether removal record `v` replaces `cur`: the later stamp, and on a tie the add-back.
 diff --git a/frontend/src/App.jsx b/frontend/src/App.jsx
 index 46819a9..746e927 100644
 --- a/frontend/src/App.jsx
@@ -67,7 +90,7 @@ index 0000000..289be18
 +  expect(liftGoalProgress(history, goal, '2026-01-07')).toEqual({ best: { w: 105, r: 5 }, reached: '2026-01-05', overdue: false })
 +})
 diff --git a/frontend/src/lib/sync-merge.js b/frontend/src/lib/sync-merge.js
-index 598e191..7903648 100644
+index 598e191..0d56b0e 100644
 --- a/frontend/src/lib/sync-merge.js
 +++ b/frontend/src/lib/sync-merge.js
 @@ -498,7 +498,7 @@ const workoutTime = w => Number(w?._ts) || Number(w?.end) || Number(w?.start) ||
@@ -123,6 +146,15 @@ index 598e191..7903648 100644
        if (!out[f]) continue
        const other = new Map(list(o[f]).filter(x => x?.id != null).map(x => [x.id, x]))
        out[f] = out[f].map(x => {
+@@ -1135,7 +1135,7 @@ export function highestStamp(S) {
+   see(S.resetAt)
+   if (isMap(S.edited)) for (const v of Object.values(S.edited)) see(v)
+   if (isMap(S.deleted)) for (const f of Object.values(S.deleted)) if (isMap(f)) for (const v of Object.values(f)) see(v)
+-  for (const f of ['workouts', 'routines', 'customEx', 'equipProfiles', 'gymCards']) {
++  for (const f of ['workouts', 'routines', 'customEx', 'equipProfiles', 'gymCards', 'liftGoals']) {
+     for (const x of list(S[f])) {
+       if (!x || typeof x !== 'object') continue
+       see(x._ts)
 @@ -1210,6 +1210,7 @@ export function stampChange(prev, next, wall = Date.now()) {
    stampCustomEx(prev?.customEx, next.customEx, now)
    stampEntries(prev?.equipProfiles, next.equipProfiles, now)

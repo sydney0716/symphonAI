@@ -1,5 +1,5 @@
-import { join, relative } from 'node:path'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { join, relative, resolve } from 'node:path'
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { command } from './host.mjs'
 
 export const existingChecks = [
@@ -24,7 +24,8 @@ const isNodeTest = ([part, executable, ...args]) =>
 
 async function one(check, root, env, scratch, retryFile) {
   const [part, executable, ...args] = check
-  const cwd = join(root, part)
+  const cwd = await realpath(join(root, part))
+  const filePath = file => relative(cwd, resolve(cwd, file))
   if (executable === 'vitest') {
     const report = join(scratch, 'vitest.json')
     await rm(report, { force: true })
@@ -34,12 +35,12 @@ async function one(check, root, env, scratch, retryFile) {
     if (result.code === null) throw new Error(label(check) + ' did not finish within the suite time limit.')
     const json = await readFile(report, 'utf8').then(JSON.parse, () => null)
     if (!json) throw new Error(label(check) + ' did not produce a test report. ' + result.output.trim().split('\n').at(-1))
-    if (retryFile && !json.testResults.some(file => relative(cwd, file.name) === retryFile)) {
+    if (retryFile && !json.testResults.some(file => filePath(file.name) === retryFile)) {
       throw new Error('The Vitest retry did not run ' + retryFile + '.')
     }
     const failures = []
     for (const file of json.testResults) {
-      const path = relative(cwd, file.name)
+      const path = filePath(file.name)
       const failed = file.assertionResults.filter(test => test.status === 'failed')
       for (const test of failed) failures.push({ file: path, name: test.fullName, timeout: test.failureMessages.some(text => timeout.test(text)) })
       if (!failed.length && file.status === 'failed') failures.push({ file: path, name: 'File could not run' })
@@ -66,7 +67,7 @@ async function one(check, root, env, scratch, retryFile) {
       if (/failureType: 'subtestsFailed'/u.test(details)) continue
       const location = /^\s*location: '(.*):(\d+):(\d+)'/mu.exec(details)?.[1]
       failures.push({
-        file: location ? relative(cwd, location) : name,
+        file: filePath(location ?? name),
         name: location ? name : 'File could not run',
         timeout: !!location && timeout.test(details),
       })
