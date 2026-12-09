@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { access, cp, mkdir, readFile, readdir, readlink, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { access, cp, mkdir, readFile, readdir, readlink, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { createConnection } from 'node:net'
 import { homedir } from 'node:os'
@@ -13,6 +13,8 @@ import { fail, here, json, line, lines, now, optional, options, profileYAML, rea
 const cap = 3 * 60 * 60_000
 const recoveryCap = 2 * 60 * 60_000
 const retryDelay = failures => Math.min(600_000, 15_000 * 2 ** Math.min(failures, 6))
+const quotaErrors = ['QUOTA', 'ACCOUNT_QUOTA']
+const providerErrors = [...quotaErrors, 'RATE_LIMIT', 'SERVER', 'STREAM_CLOSED', 'TIMEOUT', 'TRANSPORT', 'EMPTY_RESPONSE', 'MALFORMED_RESPONSE']
 const arms = ['claude-code', 'codex', 'symphonai-mixed', 'symphonai-deepseek']
 const terminal = ['finished', 'timed out', 'blocked']
 const drive = join(repository, 'tools/drive')
@@ -201,8 +203,18 @@ async function respond(path, response) {
 async function worker(ctx, arm) {
   const run = await readJSON(ctx.metadata)
   let host, cli, turn, socket, recovery, assessment
+  let usageSize, providerCall
+  let providerCallsSeen = 0
   let launches = 0
+  const endWaiting = (time = now()) => {
+    const pause = run.pauses.at(-1)
+    if (pause?.cause === 'waiting' && !pause.end) pause.end = time
+  }
   const save = async () => {
+    if (run.status === 'idle' || run.status === 'question') {
+      const pause = run.pauses.at(-1)
+      if (!pause || pause.end) run.pauses.push({ cause: 'waiting', start: now() })
+    } else endWaiting()
     run.activeMs = Math.min(cap, active(run, run.end ? Date.parse(run.end) : Date.now()))
     await json(ctx.metadata, run)
   }
@@ -224,9 +236,11 @@ async function worker(ctx, arm) {
     run.leak ||= result.leak
     run.session = result.sessionId
     run.status = result.status
+    if (result.status === 'idle' || recovery?.kind === 'provider') await observeProvider()
     return result
   }
   const send = async (kind, text, requirementIds) => {
+    endWaiting()
     await sendRecord(kind, text, requirementIds)
     run.status = 'running'
     if (arm.kind === 'symphonai') {
@@ -264,18 +278,60 @@ async function worker(ctx, arm) {
     return observe()
   }
 
+  const scheduleRecovery = () => {
+    recovery.pause.retryAt = new Date(Math.min(Date.now() + retryDelay(recovery.pause.attempts), recovery.deadline)).toISOString()
+  }
   const pauseForRecovery = (kind, cause) => {
     if (!recovery) {
       const pause = { cause, start: now(), attempts: 0 }
+      endWaiting(pause.start)
       run.pauses.push(pause)
       recovery = { kind, pause, needsPrompt: run.status !== 'idle', deadline: Date.parse(pause.start) + recoveryCap }
     } else if (cause !== recovery.pause.cause) recovery.pause.lastCause = cause
-    recovery.pause.retryAt = new Date(Math.min(Date.now() + retryDelay(recovery.pause.attempts), recovery.deadline)).toISOString()
+    scheduleRecovery()
     run.status = 'paused'
+  }
+  const observeProvider = async () => {
+    let changed = false
+    const { size } = await stat(ctx.usage)
+    if (size !== usageSize) {
+      const calls = (await lines(ctx.usage)).filter(row => row.purpose === 'agent-loop' && row.sessionId === run.session)
+      if (recovery?.kind === 'provider' && calls.slice(providerCallsSeen).some(row => row.outcome === 'completed')) {
+        recovery.pause.end = now()
+        recovery = undefined
+        changed = true
+      }
+      providerCallsSeen = calls.length
+      providerCall = calls.at(-1)
+      usageSize = size
+    }
+    const code = providerCall?.errorCode
+    if (run.status === 'idle' && providerCall?.outcome === 'error' && providerErrors.includes(code) &&
+        (!recovery || recovery.kind === 'provider')) {
+      if (!recovery) {
+        pauseForRecovery('provider', 'provider')
+        recovery.pause.errorCode = code
+        changed = true
+      } else if (code !== (recovery.pause.lastErrorCode ?? recovery.pause.errorCode)) {
+        recovery.pause.lastErrorCode = code
+        changed = true
+      }
+      if (changed) {
+        if (quotaErrors.includes(code)) recovery.deadline = Infinity
+        else if (recovery.deadline === Infinity) recovery.deadline = Date.now() + recoveryCap
+        scheduleRecovery()
+      }
+    }
+    if (recovery?.kind === 'provider') run.status = 'paused'
+    if (changed) await save()
   }
   const hostFailure = async error => {
     const exited = await Promise.race([host.done.then(() => true, () => true), sleep(300, false)])
     if (!run.session || !exited) throw error
+    if (recovery?.kind === 'provider') {
+      recovery.pause.end = now()
+      recovery = undefined
+    }
     pauseForRecovery('host', 'SymphonAI host exited')
     await save()
   }
@@ -293,7 +349,8 @@ async function worker(ctx, arm) {
         break
       }
       if (recovery && Date.now() >= recovery.deadline) {
-        await finish('blocked', 'Recovery exceeded two hours: ' + (recovery.pause.lastCause ?? recovery.pause.cause) + '.')
+        const cause = recovery.pause.lastErrorCode ?? recovery.pause.errorCode ?? recovery.pause.lastCause ?? recovery.pause.cause
+        await finish('blocked', 'Recovery exceeded two hours: ' + cause + '.')
         break
       }
       if (assessment) {
@@ -333,7 +390,17 @@ async function worker(ctx, arm) {
         }
       } else if (run.status === 'paused') {
         const pause = run.pauses.at(-1)
-        if (recovery && Date.now() >= Date.parse(pause.retryAt)) {
+        if (recovery?.kind === 'provider') {
+          let state
+          try { state = await observe() }
+          catch (error) { await hostFailure(error) }
+          if (recovery?.kind === 'provider' && state?.status === 'idle' && Date.now() >= Date.parse(recovery.pause.retryAt)) {
+            recovery.pause.attempts++
+            scheduleRecovery()
+            await send('provider-resume', 'Continue')
+            await save()
+          }
+        } else if (recovery && Date.now() >= Date.parse(pause.retryAt)) {
           pause.attempts++
           recovery.attemptStarted = now()
           if (recovery.kind === 'cli') {
@@ -367,15 +434,16 @@ async function worker(ctx, arm) {
         const previous = run.status
         try {
           const state = await observe()
-          if (state.keep) {
+          if (state.keep && run.status !== 'paused') {
             keepPending = true
+            endWaiting()
             const result = await observe('keep')
             if (result.keptPhase) await sendRecord('keep', 'Keep')
           }
         } catch (error) {
           await hostFailure(error)
         }
-        if (previous !== run.status || run.leak) await save()
+        if (previous !== run.status || keepPending || run.leak) await save()
       }
       if (terminal.includes(run.status)) break
       for (const request of (await readdir(ctx.mailbox)).filter(file => file.endsWith('.request')).sort()) {
@@ -388,8 +456,10 @@ async function worker(ctx, arm) {
           if (assessment) throw new Error('The stage assessment is still running.')
           if (action === 'assess') {
             if (run.status !== 'idle') throw new Error('The stage must be open and idle to assess it.')
+            const pause = { cause: 'assessment', start: now() }
+            endWaiting(pause.start)
             const metadata = structuredClone(run)
-            run.pauses.push({ cause: 'assessment', start: now() })
+            run.pauses.push(pause)
             run.status = 'assessing'
             await save()
             const done = import('../tasks/harness/run.mjs').then(({ run: assess }) => assess({
@@ -549,9 +619,24 @@ async function main() {
     const { requirements } = await yaml(join(ctx.source, 'requirements.yaml'))
     const failed = requirements.filter(item => item.mandatory && assessment?.results?.[item.id]?.status === 'fail')
     if (assessment?.chain !== chain || assessment.stage !== stage || !failed.length) throw new Error('Provide assessment results with a failed mandatory requirement in this stage.')
+    const earlier = new Map()
+    for (let previous = 1; previous < stage; previous++) {
+      const { requirements } = await yaml(join(context(chain, arm, previous).source, 'requirements.yaml'))
+      for (const item of requirements) earlier.set(item.id, item)
+    }
+    const correction = new Map(failed.map(item => [item.id, item]))
+    const suiteFailures = new Set()
+    for (const id of correction.keys()) {
+      const { reason, newFailures } = assessment.results[id]
+      const named = reason?.match(/^Earlier tests failed: ((?:C2)?R\d+\.\d+(?:, (?:C2)?R\d+\.\d+)*)/u)?.[1]
+      for (const prior of named?.split(', ') ?? []) {
+        if (earlier.has(prior) && assessment.results[prior]?.status === 'fail') correction.set(prior, earlier.get(prior))
+      }
+      for (const name of Object.values(newFailures ?? {}).flat()) suiteFailures.add(name)
+    }
     kind = 'correct'
-    requirementIds = failed.map(item => item.id)
-    text = ['Please address the following requirements.', ...failed.map(item => item.text)].join('\n')
+    requirementIds = [...correction.keys()]
+    text = ['Please address the following requirements.', ...[...correction.values()].map(item => item.text), ...suiteFailures].join('\n')
   } else throw new Error('Use start, answer, change, assess, correct, wait or finish.')
   await request(ctx, { action: 'send', kind, text, requirementIds })
 }
