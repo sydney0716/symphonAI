@@ -14,6 +14,18 @@ export const projectChecks = [
   ...existingChecks, ['mcp', 'vitest'], ['mcp', 'node', 'scripts/check-node-loadable.mjs'],
 ]
 
+const sharedSetup = /(?:^|\/)(?:package\.json|package-lock\.json|npm-shrinkwrap\.json|[^/]*\.lockb?|pnpm-lock\.yaml|tsconfig(?:\.[^/]+)?\.json|(?:vite|vitest|jest|playwright|webpack|rollup|eslint|babel|test|build)\.config\.[^/]+|(?:vitest\.setup|setupTests)\.[^/]+|(?:tests?|build)\/setup\.[^/]+|Dockerfile(?:\.[^/]+)?)$/iu
+
+export function selectExisting(paths) {
+  const full = paths.some(path => sharedSetup.test(path))
+  const related = paths.filter(path => path.startsWith('frontend/')).map(path => path.slice('frontend/'.length))
+  const selected = projectChecks.filter(([part, executable]) => full || (part === 'frontend'
+    ? executable !== 'vitest' || related.length > 0 : paths.some(path => path.startsWith(part + '/'))))
+  return { checks: selected, related: full ? undefined : related,
+    evidence: { changedFiles: paths, full, related: full ? [] : related,
+      selected: selected.map(label), skipped: projectChecks.filter(check => !selected.includes(check)).map(label) } }
+}
+
 const timeout = /timed out|test timeout|ERR_TEST_TIMEOUT/iu
 const suiteTimeoutMs = 15 * 60_000
 const label = ([part, ...args]) => [part, ...args].join('-').replace(/[^a-z0-9.-]+/giu, '-')
@@ -22,15 +34,17 @@ const keyOf = ([part, executable, ...args]) =>
 const isNodeTest = ([part, executable, ...args]) =>
   part === 'api' && (executable === 'npm' || args[0] === '--test')
 
-async function one(check, root, env, scratch, retryFile) {
+async function one(check, root, env, scratch, retryFile, related) {
   const [part, executable, ...args] = check
   const cwd = await realpath(join(root, part))
   const filePath = file => relative(cwd, resolve(cwd, file))
   if (executable === 'vitest') {
     const report = join(scratch, 'vitest.json')
     await rm(report, { force: true })
-    const result = await command(process.execPath, ['node_modules/vitest/vitest.mjs', 'run',
-      ...(retryFile ? [join(cwd, retryFile)] : []),
+    const args = !retryFile && part === 'frontend' && related
+      ? ['related', '--run', '--passWithNoTests', ...related.map(file => join(cwd, file))]
+      : ['run', ...(retryFile ? [join(cwd, retryFile)] : [])]
+    const result = await command(process.execPath, ['node_modules/vitest/vitest.mjs', ...args,
       '--maxWorkers=4', '--reporter=json', '--outputFile=' + report], { cwd, env, timeoutMs: suiteTimeoutMs })
     if (result.code === null) throw new Error(label(check) + ' did not finish within the suite time limit.')
     const json = await readFile(report, 'utf8').then(JSON.parse, () => null)
@@ -86,10 +100,10 @@ async function one(check, root, env, scratch, retryFile) {
 
 const identity = failure => failure.file + ' › ' + failure.name
 
-async function collect(check, root, env, scratch, baseline) {
+async function collect(check, root, env, scratch, baseline, related) {
   const temp = await mkdtemp(join(scratch, 'suite-'))
   try {
-    const first = await one(check, root, env, temp)
+    const first = await one(check, root, env, temp, undefined, related)
     const rerun = check[1] === 'vitest' || isNodeTest(check)
     const candidates = first.failures.filter(failure => rerun &&
       (baseline === undefined ? failure.timeout : !baseline.includes(identity(failure))))
@@ -116,21 +130,28 @@ async function collect(check, root, env, scratch, baseline) {
   } finally { await rm(temp, { recursive: true, force: true }) }
 }
 
-export async function suiteBaseline({ chain, root, env, scratch }) {
-  for (const part of ['frontend', 'api', ...(chain === 2 ? ['mcp'] : [])]) {
+export async function suiteBaseline({ chain, root, env, scratch, selection }) {
+  const checks = selection?.checks ?? (chain === 2 ? projectChecks : existingChecks)
+  for (const part of new Set(checks.map(([part]) => part))) {
     const result = await command('npm', ['ci', '--no-audit', '--no-fund'], { cwd: join(root, part), env })
     if (result.code !== 0) throw new Error('Clean snapshot npm ci failed in ' + part + '.')
   }
   const build = await command('npm', ['run', 'build'], { cwd: join(root, 'frontend'), env })
   if (build.code !== 0) throw new Error('The clean snapshot frontend did not build.')
   const entries = {}
-  for (const check of (chain === 2 ? projectChecks : existingChecks)) {
-    entries[keyOf(check)] = (await collect(check, root, env, scratch)).failures
+  for (const check of checks) {
+    entries[keyOf(check)] = (await collect(check, root, env, scratch, undefined, selection?.related)).failures
   }
   return entries
 }
 
 export async function checkExisting(ctx, checks) {
+  if (ctx.suiteSelection) {
+    const selection = ctx.suiteSelection
+    ctx.record.suites = selection.evidence
+    await writeFile(ctx.evidencePath('suite-selection.json'), JSON.stringify(selection.evidence, null, 2) + '\n')
+    checks = selection.checks
+  }
   const baseline = await ctx.suiteBaseline()
   const firstFailures = {}
   const retries = {}
@@ -140,7 +161,7 @@ export async function checkExisting(ctx, checks) {
     const log = ctx.evidencePath(label(check) + '.log')
     const key = keyOf(check)
     const known = baseline[key] ?? []
-    const result = await collect(check, ctx.repo, ctx.env, ctx.scratch, known).catch(async error => {
+    const result = await collect(check, ctx.repo, ctx.env, ctx.scratch, known, ctx.suiteSelection?.related).catch(async error => {
       if (error.output) await writeFile(log, error.output)
       throw error
     })

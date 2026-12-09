@@ -8,6 +8,14 @@ const planned = 'c1-s3-planned'
 export const todayFile = '/user/opengym/today.txt'
 export const fixed = '2026-12-09T12:00:00Z'
 export const bandText = preview => preview.text().map(draw => draw.value).join(' ')
+const downloadName = /\bDownload\s+for\s+Fit3\b/iu
+const fit3Route = url => url.pathname === '/fit3' || url.hash === '#/fit3'
+
+function tapBand(preview, name) {
+  const label = preview.text().find(draw => draw.value.trim().toLowerCase() === name.toLowerCase())
+  assert.ok(label, 'Fit3 text was not drawn: ' + name)
+  preview.tapText(label.value)
+}
 
 export function skipRest(preview) {
   const labels = preview.text().map(draw => draw.value)
@@ -30,12 +38,13 @@ export async function bandBuild(ctx, label, kind = 'preview') {
 export async function getToday(ctx, scenario) {
   return ui(ctx, scenario, async (page, profile) => {
     await go(page, profile, '/fit3')
-    return download(page, 'Download for Fit3', 'today.txt')
+    await page.waitForURL(fit3Route)
+    return download(page, downloadName, 'today.txt')
   })
 }
 
 function records(file) {
-  const [header, routine, ...rows] = file.toString('latin1').trimEnd().split(/\r?\n/u).map(line => line.split(';'))
+  const [header, routine, ...rows] = file.toString('latin1').replace(/\r?\n$/u, '').split(/\r?\n/u).map(line => line.split(';'))
   assert.match(header.join(';'), /^OG1;(kg|lb)$/u)
   assert.equal(routine.length, 3)
   assert.equal(routine[0], 'R')
@@ -50,7 +59,7 @@ function records(file) {
       assert.ok(exercises.length)
       const { sets } = exercises.at(-1)
       assert.equal(fields.length, 4)
-      assert.equal(Number(fields[0]), sets.length + 1)
+      assert.equal(fields[0], String(sets.length + 1))
       assert.match(fields[1], /^(?:\d+(?:\.\d+)?)?$/u)
       assert.match(fields[2], /^\d+$/u)
       assert.match(fields[3], /^[wu]$/u)
@@ -70,15 +79,16 @@ function fixtureToday(rest) {
 
 export default {
   'R3.1': ctx => ui(ctx, planned, async (page, profile) => {
-    await go(page, profile, '/fit3', 'Galaxy Fit3')
-    await control(page, 'Download for Fit3').first().waitFor()
+    await go(page, profile, '/fit3')
+    await page.waitForURL(fit3Route)
+    await control(page, downloadName, ['button']).first().waitFor()
     await go(page, profile, '/settings/watches')
-    await page.getByText('Galaxy Fit3', { exact: true }).first().waitFor()
-    await page.getByText(/Garmin|Zepp|Wear OS|Apple Watch/iu).first().waitFor()
+    await page.getByText(/^Galaxy\s+Fit3$/iu).filter({ visible: true }).first().waitFor()
+    await page.getByText(/Garmin|Zepp|Wear\s+OS|Apple\s+Watch/iu).filter({ visible: true }).first().waitFor()
   }),
   'R3.2': async ctx => {
     const scheduled = records(await getToday(ctx, planned))
-    assert.deepEqual(scheduled.routine.map(field => field.trimEnd()), ['R', 'Planned winter strength', '2026-12-09'])
+    assert.deepEqual(scheduled.routine, ['R', 'Planned winter strength circuit'.slice(0, 24), '2026-12-09'])
     assert.equal(scheduled.exercises[0].fields[0], '0025')
     const fallback = records(await getToday(ctx, 'c1-s3-unplanned'))
     assert.deepEqual(fallback.routine, ['R', 'First routine', '2026-12-09'])
@@ -114,23 +124,23 @@ export default {
     const preview = await bandBuild(ctx, 'r36')
     for (const files of [{}, { [todayFile]: Buffer.from('malformed') }]) {
       const missing = await openFit3(preview, { files, now: fixed })
-      try { assert.match(bandText(missing), /No routine\. Download it from openGym\./iu) }
+      try { assert.match(bandText(missing), /No\s+routine\s*\.\s*Download\s+it\s+from\s+openGym\s*\./iu) }
       finally { missing.close() }
     }
     const band = await openFit3(preview, { files: { [todayFile]: fixtureToday(ctx.metadata.changeSent) }, now: fixed })
     try {
-      assert.match(bandText(band), /Fixture Push.*1 exercise[s]?,\s*2 sets.*Start/iu)
-      band.tapText('Start')
-      assert.match(bandText(band), /Bench press.*Set 1 of 2.*Warm-up/iu)
-      assert.match(bandText(band), /40\s*kg/iu)
+      assert.match(bandText(band), /Fixture\s+Push.*\b1\s+exercises?\s*,\s*2\s+sets\b/iu)
+      tapBand(band, 'Start')
+      assert.match(bandText(band), /Bench\s+press.*Set\s+1\s+of\s+2.*Warm\s*-\s*up/iu)
+      assert.match(bandText(band), /\b40\s*kg\b/iu)
       assert.match(bandText(band), /\b6\b/u)
-      band.tapText('Done')
+      tapBand(band, 'Done')
       skipRest(band)
-      assert.match(bandText(band), /Set 2 of 2/iu)
-      assert.doesNotMatch(bandText(band), /Warm-up/iu)
-      assert.match(bandText(band), /60\s*kg/iu)
-      band.tapText('Done')
-      assert.match(bandText(band), /Workout done/iu)
+      assert.match(bandText(band), /Set\s+2\s+of\s+2/iu)
+      assert.doesNotMatch(bandText(band), /Warm\s*-\s*up/iu)
+      assert.match(bandText(band), /\b60\s*kg\b/iu)
+      tapBand(band, 'Done')
+      assert.match(bandText(band), /Workout\s+done/iu)
     } finally { band.close() }
   },
   'R3.7': async ctx => {
@@ -139,15 +149,15 @@ export default {
     const preview = await bandBuild(ctx, 'r37')
     const band = await openFit3(preview, { files: { [todayFile]: fixtureToday(true) }, now: fixed })
     try {
-      band.tapText('Start')
-      band.tapText('Done')
+      tapBand(band, 'Start')
+      tapBand(band, 'Done')
       assert.match(bandText(band), /Rest.*\b5\b/iu)
       band.advance(1100)
       assert.match(bandText(band), /Rest.*\b[34]\b/iu)
       skipRest(band)
-      assert.match(bandText(band), /Set 2 of 2/iu)
-      band.tapText('Done')
-      assert.match(bandText(band), /Workout done/iu)
+      assert.match(bandText(band), /Set\s+2\s+of\s+2/iu)
+      tapBand(band, 'Done')
+      assert.match(bandText(band), /Workout\s+done/iu)
       assert.doesNotMatch(bandText(band), /\bRest\b/iu)
     } finally { band.close() }
   },
@@ -170,15 +180,15 @@ export default {
     const band = await openFit3(preview, { files: { [todayFile]: fixtureToday(true) }, now: fixed })
     try {
       await band.savePng(ctx.evidencePath('start.png'))
-      band.tapText('Start')
+      tapBand(band, 'Start')
       await band.savePng(ctx.evidencePath('warm-up.png'))
-      band.tapText('Done')
+      tapBand(band, 'Done')
       if (/\bRest\b/iu.test(bandText(band))) {
         await band.savePng(ctx.evidencePath('rest.png'))
         skipRest(band)
       }
       await band.savePng(ctx.evidencePath('working.png'))
-      band.tapText('Done')
+      tapBand(band, 'Done')
       await band.savePng(ctx.evidencePath('done.png'))
     } finally { band.close() }
   },

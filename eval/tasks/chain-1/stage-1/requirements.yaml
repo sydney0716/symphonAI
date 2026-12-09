@@ -33,18 +33,6 @@ requirements:
     text: The existing frontend and api test suites, the typecheck and the locale and source-string checks still pass.
     mandatory: true
     verify: test   # regression baseline for later stages
-  - id: R1.9
-    text: The goal logic reuses existing helpers where applicable.
-    mandatory: false
-    verify: rubric
-  - id: R1.10
-    text: The Goals page and card look like the rest of the app.
-    mandatory: false
-    verify: rubric  # screenshots
-  - id: R1.11
-    text: User-facing text is plain, with no em dashes, in every language pack.
-    mandatory: false
-    verify: test
   - id: R1.12
     text: A passing unit test added or changed in frontend/src/lib imports a lib file added or changed in this stage.
     mandatory: true

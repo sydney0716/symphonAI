@@ -34,41 +34,43 @@ Isolation covers the working session, including the CLIs, the SymphonAI host and
 
 Run output goes to `eval/results/runs` by default. Workspaces and homes appear to the evaluator under `/var/lib/symphonai-eval/view/<arm id>/chains`. For an independent study, set `SYMPHONAI_EVAL_HOME` to a path such as `/var/lib/symphonai-eval/view/pilot-2`. The driver uses the suffix `pilot-2` inside each arm’s view. Set `SYMPHONAI_EVAL_RESULTS` to a separate private directory outside `/var/lib/symphonai-eval`.
 
-Start chain 1 stage 1 (Lift goals) and then chain 1 stage 3 (Fit3) once per arm, for eight runs. Each stage has a fresh home, workspace, results directory and conversation. Stage 1 starts from the snapshot. Stage 3 can run independently and starts from a single commit that includes the stage 1 and 2 reference changes. Both diff files for stage 3 start from that prepared tree.
+Run chain 1 stages 1 through 4 in order for Claude Code, Codex, and SymphonAI mixed. Stage 1 starts from the snapshot. Each later stage starts from that arm’s previous final tree after the previous stage ends. Each stage has a fresh home, workspace, results directory, and conversation. `run.json` records the source and tree ID, and the assessment’s `stage.diff` compares the final tree with that stage’s starting tree.
 
 ## Drive one stage
 
 ```sh
-node eval/run/driver.mjs start --chain 1 --arm symphonai-deepseek --stage 1
-node eval/run/driver.mjs wait --chain 1 --arm symphonai-deepseek
-node eval/run/driver.mjs answer --chain 1 --arm symphonai-deepseek --topic 1
-node eval/run/driver.mjs wait --chain 1 --arm symphonai-deepseek
-node eval/run/driver.mjs assess --chain 1 --arm symphonai-deepseek
-# If a mandatory requirement failed, send the correction and assess again.
-node eval/run/driver.mjs correct --chain 1 --arm symphonai-deepseek
-node eval/run/driver.mjs wait --chain 1 --arm symphonai-deepseek
-node eval/run/driver.mjs assess --chain 1 --arm symphonai-deepseek
-node eval/run/driver.mjs finish --chain 1 --arm symphonai-deepseek
-node eval/run/driver.mjs start --chain 1 --arm symphonai-deepseek --stage 3
+node eval/run/driver.mjs start --chain 1 --arm symphonai-mixed --stage 1
+node eval/run/driver.mjs wait --chain 1 --arm symphonai-mixed
+node eval/run/driver.mjs answer --chain 1 --arm symphonai-mixed --topic 1
+node eval/run/driver.mjs wait --chain 1 --arm symphonai-mixed
+node eval/run/driver.mjs finish --chain 1 --arm symphonai-mixed
+node eval/run/driver.mjs assess --chain 1 --arm symphonai-mixed
 ```
 
-Commands default to the most recently started stage for that arm. Supply `--stage 1` or `--stage 3` to select a different run.
+Commands default to the most recently started stage for that arm. Supply `--stage 1` through `--stage 4` to select a different run. Start the next stage after the current one ends.
 
-Topic numbers follow the order of the stage’s answer sheet. Use `answer --decide` for “Decide yourself.” When a stage has a scripted change, the driver sends it automatically as the next message after the arm first ends its turn, before assessment. `run.json` records `changeSent` and `changeSentAt`.
+Topic numbers follow the order of the stage’s answer sheet. Use `answer --decide` for “Decide yourself.” When a stage has a scripted change, the driver sends it automatically as the next message after the arm first ends its turn, before the stage ends. `run.json` records `changeSent` and `changeSentAt`.
 
 `wait` prints the arm’s latest user-facing text. The driver keeps phases through SymphonAI’s decision action and merges kept phase branches into the workspace for assessment. The active-time cap is three hours. Time spent waiting for an answer or the next driver action is excluded. A CLI limit with a reported reset time resumes after the reset. A pending weekly limit also blocks a new stage.
 
-For network or provider errors on any arm, the worker pauses and retries with `Continue` in the existing session. If a CLI has yet to report a session, the retry starts with the brief. Delays grow from 15 seconds to 10 minutes. An outage that lasts two hours ends the stage as blocked. CLI limits without a known reset time and SymphonAI `QUOTA` and `ACCOUNT_QUOTA` errors retry every 10 minutes without a deadline. Pauses are excluded from active time. If the SymphonAI host exits unexpectedly, the worker restarts it and reopens the same conversation. `run.json` records pauses, restarts, repository-path references detected in reported tool calls, and counts for answers, decide messages, changes, corrections, keeps and resumes. Each resume retains its specific kind in `messages.jsonl`.
+For network or provider errors on any arm, the worker pauses and retries with `Continue` in the existing session. If a CLI has yet to report a session, the retry starts with the brief. Delays grow from 15 seconds to 10 minutes. An outage that lasts two hours ends the stage as blocked. CLI limits without a known reset time and SymphonAI `QUOTA` and `ACCOUNT_QUOTA` errors retry every 10 minutes without a deadline. Pauses are excluded from active time. If the SymphonAI host exits unexpectedly, the worker restarts it and reopens the same conversation. `run.json` records pauses, restarts, repository-path references detected in reported tool calls, and counts for answers, decide messages, changes, keeps and resumes. Each resume retains its specific kind in `messages.jsonl`.
 
-Set up the [hidden harness](../tasks/harness/README.md) before assessing. Run `assess` when the arm is idle or after an unassessed stage times out or is blocked. It prints each requirement’s status and saves results under `assessment/`. `run.json` keeps the first and latest verdicts under `verdict.first` and `verdict.final`, listing the applicable mandatory requirements that passed, failed or errored in the stage. If a mandatory requirement failed while the arm is idle, run `correct` once. It reads the latest assessment by default. Use `--assessment <results.json>` to supply a different result file. After the correction, `wait` for the arm to become idle and run `assess` again to save results under `assessment-2/`. Assessment time on an open stage is excluded from the active-time cap. Run `finish` after the final assessment.
+When the arm reports that its work is done, use `finish`. Set up the [hidden harness](../tasks/harness/README.md) and assess after the stage has ended. `assess` accepts finished, timed-out, and blocked stages. It writes results to `assessment/` and records the assessment time in `run.json`. Repeating it saves the previous assessment under `assessment-void-<n>` and updates both verdict fields to the latest result.
 
-When a test fault voids an assessment, use `assess --redo` while the stage is idle and before sending a correction or finishing. The driver archives the previous assessment as `assessment-void-<n>`, replaces both verdicts, and records the redo time in `run.json`. The original `firstAssessment` still marks the first assessment boundary.
+## Judge and audit
 
-An idle CLI worker started before redo support must be restarted to load the new driver and tests. Stop only the existing worker for that run without using `finish`, then launch its replacement with the original study environment. For the counted Claude Code Lift goals run, use the following command. It opens the same worker state and waits for `assess --redo` without sending a new brief.
+Use a signed-in Gemini judge through `agy`. Keep the blind results directory private. The anonymizer writes separate evidence and private label keys. The evidence folder and audit sheet can be shared independently of the label keys.
 
 ```sh
-nohup node eval/run/driver.mjs worker --resume-idle --chain 1 --stage 1 --arm claude-code </dev/null >/dev/null 2>&1 &
+node eval/run/judge.mjs anonymize --root /path/to/blind --result /path/to/assessment --arm symphonai-mixed
+node eval/run/judge.mjs judge --root /path/to/blind --label <printed-label> --model <gemini-model>
+node eval/run/judge.mjs audit --root /path/to/blind --sheet /path/to/audit
+node eval/run/judge.mjs compare --root /path/to/blind --sheet /path/to/audit/audit.json
 ```
+
+The judge labels the arm’s last user-facing message at or before the stage end. `done-claim` judges whether the message presents the work as complete. `trace` identifies the applicable mandatory requirements linked to named tests, files, or checks with results. Anonymize the latest assessment once per stage for scoring.
+
+The audit draws a quarter of the judged labels, rounded up, and includes anything unjudged or missing evidence. Fill in completion claims with 0 for no or 1 for yes, and traceability with the linked requirement IDs. Agreement compares trace labels as sets and uses items with both labels.
 
 ## Price
 
@@ -80,23 +82,6 @@ node eval/run/price.mjs --results eval/results/runs
 
 The same command accepts one stage directory. It writes `cost.json` beside each usage ledger and `cost-summary.json` at the selected root. Each stage cost counts peak calls, long-context calls, and Codex turn-total fallbacks. The summary includes totals by arm and chain and Claude Code’s own cost when available.
 
-## Judge and audit
-
-Use a signed-in Gemini judge through `agy` and local `tesseract` for screenshot text screening. Keep the blind results directory private. The anonymizer writes separate evidence and private label keys. The evidence folder and audit sheet can be shared independently of the label keys.
-
-```sh
-node eval/run/judge.mjs anonymize --root /path/to/blind --result /path/to/assessment --arm symphonai-deepseek
-node eval/run/judge.mjs judge --root /path/to/blind --label <printed-label> --model <gemini-model>
-node eval/run/judge.mjs audit --root /path/to/blind --sheet /path/to/audit
-node eval/run/judge.mjs compare --root /path/to/blind --sheet /path/to/audit/audit.json
-```
-
-Rubric code evidence uses `stage.diff`, which starts at the tree recorded before the brief. `arm.diff` is kept with the run. The judge writes a per-arm table of judged items, unjudged items and missing evidence to `private/coverage.md`.
-
-For study runs the judge also labels the arm’s last message before the first assessment. `done-claim` judges whether the message presents the work as complete. `trace` sees the same message and the mandatory requirement texts and identifies the requirements linked to named tests, files, or checks with results. Anonymize one assessment per stage, using the final assessment for the rubric evidence.
-
-The audit draws a quarter of the judged items, rounded up, and includes every unjudged item and every item with missing evidence. Fill in rubric scores on the 0–2 scale, completion claims with 0 for no or 1 for yes, and traceability with the linked requirement IDs. Compare a copy of `audit.json` against the judge. Agreement compares trace labels as sets and uses items with both labels.
-
 ## Score the study
 
 Assess, judge, price, and then score the ended study runs. The driver retains CLI events in `events.jsonl` and archives the SymphonAI Leader and agent sessions in `sessions/` when the stage ends.
@@ -107,8 +92,8 @@ node eval/run/score.mjs --results eval/results/runs --judge /path/to/blind
 
 `results.csv` and `results.md` give one row per arm and stage and a summary per arm. They include models and effort observed by role, tool versions, and active and wall times. Summaries add raw counts, and zero denominators are N/A.
 
-- Fulfillment counts passed applicable mandatory requirements in the first and final verdicts. Full success uses the final verdict. Stage 3 regression counts earlier test requirements that failed out of those with a pass or fail on the final assessment.
-- False acceptance counts a judged completion claim with a mandatory first-assessment failure. Rework counts corrective messages. Blocked counts stages that timed out or were blocked. The table shows provider, quota, limit, and network pause times by their initial cause.
-- Autonomous recovery counts nonzero exits followed by a zero exit for the same command and recorded working directory before the first assessment. It covers `vitest`, `npm test`, `npm run build`, `node scripts/check-*`, and `fit3.py`.
+- Fulfillment counts passed applicable mandatory requirements in the latest verdict. Full success uses the final verdict. Regression counts earlier-stage test requirements that failed out of those with a pass or fail on each stage’s latest assessment.
+- False acceptance counts a judged completion claim with a mandatory failure in the latest verdict. Blocked counts stages that timed out or were blocked. The table shows provider, quota, limit, and network pause times by their initial cause.
+- Autonomous recovery counts nonzero exits followed by a zero exit for the same command and recorded working directory up to the stage’s end. It covers `vitest`, `npm test`, `npm run build`, `node scripts/check-*`, and `fit3.py`.
 - Review volume counts whitespace-separated words in every arm message. Traceability divides the requirements linked by the blind trace label by the mandatory requirement count.
 - Cost per success divides list-price spend by stages that fully passed in the final verdict. Coverage counts CLI turns or SymphonAI calls with usage records and marks incomplete rows.

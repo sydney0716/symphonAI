@@ -33,11 +33,3 @@ requirements:
     text: Every stage 1 and 2 requirement still holds, and the existing suites and checks still pass.
     mandatory: true
     verify: test
-  - id: R3.9
-    text: The file is built by a pure helper in frontend/src/lib with a unit test, reusing session-start logic rather than copying it.
-    mandatory: false
-    verify: rubric
-  - id: R3.10
-    text: The band screens are readable on 256 × 402, and the /fit3 page looks like the other watch pages.
-    mandatory: false
-    verify: rubric  # simulator screenshots and a page screenshot

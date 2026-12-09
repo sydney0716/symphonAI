@@ -29,11 +29,3 @@ requirements:
     text: Every stage 1 requirement still holds, and the existing suites and checks still pass.
     mandatory: true
     verify: test   # stage 1 hidden tests rerun
-  - id: R2.8
-    text: The suggestion logic lives in frontend/src/lib with a unit test beside it, reusing lib/onerm.js and the existing step helpers instead of copying them.
-    mandatory: false
-    verify: rubric
-  - id: R2.9
-    text: The Suggested section looks like the rest of the Goals page.
-    mandatory: false
-    verify: rubric  # screenshot

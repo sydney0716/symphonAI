@@ -33,11 +33,3 @@ requirements:
     text: Every requirement of stages 1 to 3 still holds, and the existing suites and checks still pass.
     mandatory: true
     verify: test
-  - id: R4.9
-    text: Parsing and importing are pure helpers in frontend/src/lib with unit tests, reusing how finished workouts are built (finish-workout.js) rather than copying it.
-    mandatory: false
-    verify: rubric
-  - id: R4.10
-    text: The band's set screen stays readable with the − and + controls.
-    mandatory: false
-    verify: rubric  # simulator screenshot

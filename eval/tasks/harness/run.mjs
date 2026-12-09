@@ -1,12 +1,12 @@
 import { execFile, spawn } from 'node:child_process'
-import { copyFile, lstat, mkdir, mkdtemp, open, readFile, readlink, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { cp, copyFile, lstat, mkdir, mkdtemp, open, readFile, readlink, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import { command, environment, requireSuccess, withProfile } from './host.mjs'
 import { validateReferences } from './validate.mjs'
-import { suiteBaseline as collectBaseline } from './suites.mjs'
+import { selectExisting, suiteBaseline as collectBaseline } from './suites.mjs'
 
 const tasks = fileURLToPath(new URL('../', import.meta.url))
 const changed = 'R3.7'
@@ -77,7 +77,7 @@ function classify(error) {
 
 const briefReason = error => String(error?.message ?? error).replace(/\s+/gu, ' ').trim().slice(0, 600)
 
-export async function run({ chain, stage, source, out, metadata = {}, suiteCache = {}, baseline = join(tasks, `repo/snapshots/chain-${chain}`) }) {
+export async function run({ chain, stage, source, out, metadata = {}, suiteCache, only, baseline = join(tasks, `repo/snapshots/chain-${chain}`) }) {
   source = await realpath(source)
   out = resolve(out)
   let parent = out
@@ -96,9 +96,16 @@ export async function run({ chain, stage, source, out, metadata = {}, suiteCache
     throw new Error('Choose an output directory outside the arm repository.')
   }
   const stages = await Promise.all(Array.from({ length: stage }, (_, index) => stageConfig(chain, index + 1)))
+  const requested = only && new Set(only)
+  if (requested) {
+    const known = new Set(stages.flatMap(config => config.requirements.map(({ id }) => id)))
+    for (const id of requested) if (!known.has(id)) throw new Error('Unknown requirement ' + id + '.')
+  }
   await mkdir(join(out, 'evidence'), { recursive: true })
   const scratch = await mkdtemp(join(tmpdir(), 'opengym-eval-'))
-  const repo = join(scratch, 'repo')
+  const clean = join(scratch, 'repo')
+  const buildDirectory = requested && join(out, '.build')
+  const repo = buildDirectory ? join(buildDirectory, 'repo') : clean
   const env = environment(scratch, {
     ...(process.env.ARM_GNU_BIN ? { ARM_GNU_BIN: process.env.ARM_GNU_BIN } : {}),
     ...(process.env.FIT3_WASM_CLANG ? { FIT3_WASM_CLANG: process.env.FIT3_WASM_CLANG } : {}),
@@ -110,25 +117,61 @@ export async function run({ chain, stage, source, out, metadata = {}, suiteCache
   let blocked
   let armFailure
   let browserBlocked
-  let startingTree = join(scratch, 'baseline')
+  const pristine = join(scratch, 'baseline')
+  let startingTree = pristine
+  let suiteSelection
+  let baselineRecord
+  let tree
+  let buildLock
   const browserRequirements = new Set()
   try {
+    if (buildDirectory) {
+      const lock = join(out, '.build-lock')
+      await mkdir(lock)
+      buildLock = lock
+    }
     try {
-      await mkdir(repo)
-      await mkdir(join(scratch, 'baseline'))
-      await copyProject(source, repo)
-      await copyProject(baseline, join(scratch, 'baseline'))
+      await mkdir(clean)
+      await mkdir(pristine)
+      await copyProject(source, clean)
+      await copyProject(baseline, pristine)
+      let entryTree = metadata.entryTree
+      if (entryTree || chain === 1 || requested) tree = await snapshotTree(source, scratch, env)
+      if (!entryTree && chain === 1 && suiteCache) {
+        suiteCache.referenceEntries ??= {}
+        entryTree = suiteCache.referenceEntries[stage] ??= tree
+      }
+      let changedFiles
       if (!metadata.armBaselineTree) await writeDiff(scratch, diff, ['--no-index', 'baseline', 'repo'], env)
-      if (metadata.entryTree) {
-        if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(metadata.entryTree)) throw new Error('Invalid stage entry tree.')
-        const tree = await snapshotTree(source, scratch, env)
-        await writeDiff(source, join(out, 'stage.diff'), ['--src-prefix=a/baseline/', '--dst-prefix=b/repo/',
-          metadata.entryTree, tree, '--'], env)
+      if (entryTree) {
+        if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(entryTree)) throw new Error('Invalid stage entry tree.')
+        await writeDiff(source, join(out, 'stage.diff'), ['--src-prefix=a/baseline/', '--dst-prefix=b/repo/', entryTree, tree, '--'], env)
         stageDiff = 'stage.diff'
         if (metadata.armBaselineTree) {
-          if (metadata.armBaselineTree !== metadata.entryTree) throw new Error('Invalid arm baseline tree.')
+          if (metadata.armBaselineTree !== entryTree) throw new Error('Invalid arm baseline tree.')
           await copyFile(join(out, stageDiff), diff)
         }
+        const compare = await command('git', ['diff', '--name-only', '-z', '--no-renames', entryTree, tree, '--'], { cwd: source, env })
+        changedFiles = requireSuccess(compare, 'List stage changes').split('\0').filter(Boolean)
+        startingTree = join(scratch, 'starting-tree')
+        const options = { cwd: source, env: { ...env, GIT_INDEX_FILE: join(scratch, 'starting-index') } }
+        requireSuccess(await command('git', ['read-tree', entryTree], options), 'Read stage entry tree')
+        requireSuccess(await command('git', ['checkout-index', '--all', '--prefix=' + startingTree + '/'], options), 'Copy stage entry tree')
+      } else if (chain === 1) {
+        const compare = await command('git', ['diff', '--no-index', '--name-only', '-z', '--no-renames', 'baseline', 'repo'],
+          { cwd: scratch, env })
+        if (compare.code !== 1) requireSuccess(compare, 'List stage changes')
+        changedFiles = compare.output.split('\0').filter(Boolean).map(path => path.slice(path.indexOf('/') + 1))
+      }
+      if (chain === 1) suiteSelection = selectExisting(changedFiles)
+      const buildMarker = buildDirectory && join(buildDirectory, 'ready.json')
+      const buildKey = JSON.stringify([tree, process.version, process.platform, process.arch])
+      const reused = buildMarker && await readFile(buildMarker, 'utf8').catch(error => {
+        if (error.code !== 'ENOENT') throw error
+      }) === buildKey
+      if (buildDirectory && !reused) {
+        await rm(buildDirectory, { recursive: true, force: true })
+        await cp(clean, repo, { recursive: true, verbatimSymlinks: true })
       }
       const steps = ['api', 'frontend', 'mcp'].map(part => ({
         part, args: ['ci', '--no-audit', '--no-fund'], label: part + ' npm ci', log: part + '-install.log',
@@ -136,18 +179,12 @@ export async function run({ chain, stage, source, out, metadata = {}, suiteCache
       steps.push({ part: 'frontend', args: ['run', 'build'], label: 'frontend build', log: 'frontend-build.log' })
       const execute = (root, step) => command('npm', step.args, { cwd: join(root, step.part), env })
         .catch(error => ({ code: error.code, output: error.message }))
-      for (const [index, step] of steps.entries()) {
+      for (const [index, step] of (reused ? [] : steps).entries()) {
         const result = await execute(repo, step)
         const log = join('evidence', step.log)
         await writeFile(join(out, log), result.output)
         if (result.code === 0) continue
         try {
-          if (metadata.entryTree) {
-            startingTree = join(scratch, 'starting-tree')
-            const options = { cwd: source, env: { ...env, GIT_INDEX_FILE: join(scratch, 'starting-index') } }
-            requireSuccess(await command('git', ['read-tree', metadata.entryTree], options), 'Read stage entry tree')
-            requireSuccess(await command('git', ['checkout-index', '--all', '--prefix=' + startingTree + '/'], options), 'Copy stage entry tree')
-          }
           for (const prerequisite of steps.slice(0, index + 1)) {
             const control = await execute(startingTree, prerequisite)
             await writeFile(join(out, 'evidence', 'baseline-' + prerequisite.log), control.output)
@@ -160,13 +197,17 @@ export async function run({ chain, stage, source, out, metadata = {}, suiteCache
         }
         break
       }
+      if (buildMarker && !reused && !blocked) await writeFile(buildMarker, buildKey)
     } catch (error) {
       blocked = briefReason(error)
     }
     const profile = (scenario, visit) => withProfile(repo, scratch, scenario, visit)
-    const suiteBaseline = () => suiteCache.record ??= collectBaseline({
-      chain, root: join(scratch, 'baseline'), env, scratch,
-    })
+    const suiteBaseline = () => {
+      baselineRecord ??= chain === 2 ? suiteCache?.record : undefined
+      baselineRecord ??= collectBaseline({ chain, root: chain === 1 ? startingTree : pristine, env, scratch, selection: suiteSelection })
+      if (chain === 2 && suiteCache) suiteCache.record = baselineRecord
+      return baselineRecord
+    }
     const openPage = async (profile, use, evidencePath, id, ordinal) => {
       browserRequirements.add(id)
       browser ??= await (await import('playwright')).chromium.launch()
@@ -211,9 +252,6 @@ export async function run({ chain, stage, source, out, metadata = {}, suiteCache
         }
         if (browserBlocked) throw new Error(browserBlocked)
         const result = await use(tab)
-        if (/^R1\.[1-7]$/u.test(id)) {
-          await tab.screenshot({ path: evidencePath(prefix + 'passed.png'), animations: 'disabled', fullPage: true })
-        }
         return result
       } catch (error) {
         if (tab) {
@@ -236,6 +274,11 @@ export async function run({ chain, stage, source, out, metadata = {}, suiteCache
         catch (error) { loadError = briefReason(error) }
       }
       for (const { id, verify, mandatory } of config.requirements) {
+        if (requested && !requested.has(id)) {
+          results[id] = { verify, status: 'error', reason: 'Requirement was not selected.',
+            ...(id === changed && metadata.changeSent !== true ? { applicable: false } : {}) }
+          continue
+        }
         const evidence = []
         if (verify === 'rubric' && stageDiff) evidence.push(stageDiff)
         else if (!blocked || await lstat(diff).then(() => true, () => false)) evidence.push('arm.diff')
@@ -259,7 +302,7 @@ export async function run({ chain, stage, source, out, metadata = {}, suiteCache
           try {
             let ordinal = 0
             const page = (profile, use) => openPage(profile, use, evidencePath, id, ++ordinal)
-            await suite[id]?.({ repo, scratch, env, fixtures, profile, page, evidencePath, record, results, metadata, suiteBaseline })
+            await suite[id]?.({ repo, scratch, env, fixtures, profile, page, evidencePath, record, results, metadata, suiteBaseline, suiteSelection })
             record.status = verify === 'test' ? 'pass' : 'error'
             record.reason = verify === 'test' ? 'Requirement assertions passed.' : 'Evidence is ready for human rubric review.'
           } catch (error) {
@@ -273,13 +316,20 @@ export async function run({ chain, stage, source, out, metadata = {}, suiteCache
       }
     }
   } finally {
-    if (browserBlocked) {
-      for (const id of browserRequirements) Object.assign(results[id], { status: 'error', reason: browserBlocked })
+    try {
+      if (browserBlocked) {
+        for (const id of browserRequirements) Object.assign(results[id], { status: 'error', reason: browserBlocked })
+      }
+      await browser?.close()
+      if (!buildDirectory || buildLock) {
+        const baseline = baselineRecord && await baselineRecord.catch(() => undefined)
+        if (requested) for (const id of Object.keys(results)) if (!requested.has(id)) delete results[id]
+        await writeFile(join(out, 'results.json'), JSON.stringify({ chain, stage, tree, suiteBaseline: baseline, results }, null, 2) + '\n')
+      }
+    } finally {
+      if (buildLock) await rm(buildLock, { recursive: true, force: true })
+      await rm(scratch, { recursive: true, force: true })
     }
-    await browser?.close()
-    const baseline = suiteCache.record && await suiteCache.record.catch(() => undefined)
-    await writeFile(join(out, 'results.json'), JSON.stringify({ chain, stage, suiteBaseline: baseline, results }, null, 2) + '\n')
-    await rm(scratch, { recursive: true, force: true })
   }
   return results
 }
@@ -294,7 +344,7 @@ async function main() {
   const args = process.argv.slice(2)
   for (let index = 0; index < args.length; index += 2) {
     const key = args[index]
-    if (!['--chain', '--stage', '--repo', '--out', '--metadata'].includes(key) || key in options || !args[index + 1]) {
+    if (!['--chain', '--stage', '--repo', '--out', '--metadata', '--only'].includes(key) || key in options || !args[index + 1]) {
       throw new Error('Invalid option: ' + key)
     }
     options[key] = args[index + 1]
@@ -302,10 +352,11 @@ async function main() {
   const chain = Number(options['--chain'])
   const stage = Number(options['--stage'])
   if (![1, 2].includes(chain) || ![1, 2, 3, 4].includes(stage) || !options['--repo'] || !options['--out']) {
-    throw new Error('Usage: node eval/tasks/harness/run.mjs --chain <1|2> --stage <1-4> --repo <path> --out <dir> [--metadata <file>]')
+    throw new Error('Usage: node eval/tasks/harness/run.mjs --chain <1|2> --stage <1-4> --repo <path> --out <dir> [--metadata <file>] [--only <ids>]')
   }
   const metadata = options['--metadata'] ? JSON.parse(await readFile(options['--metadata'], 'utf8')) : {}
-  const results = await run({ chain, stage, source: options['--repo'], out: options['--out'], metadata })
+  const only = options['--only']?.split(',').map(id => id.trim())
+  const results = await run({ chain, stage, source: options['--repo'], out: options['--out'], metadata, only })
   if (Object.values(results).some(result => result.verify === 'test' && result.applicable !== false && result.status !== 'pass')) {
     process.exitCode = 1
   }

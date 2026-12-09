@@ -42,13 +42,13 @@ function bashExitFrom(value) {
 async function commandResults(directory, run) {
   const observed = []
   if (run.arm.startsWith('symphonai-')) {
-    const cutoff = Date.parse(run.firstAssessment?.time ?? run.pauses?.find(pause => pause.cause === 'assessment')?.start ?? run.end)
+    const cutoff = Date.parse(run.end)
     for (const { header, text } of await sessionLogs(join(directory, 'sessions'))) {
       const events = text.trimEnd().split('\n').slice(1).filter(Boolean).map(row => JSON.parse(row))
       const inherited = header.isSeeded ? events.findLast(event => event.type === 'session/end-seed')?.seq : undefined
       const calls = new Map()
       for (const event of events) {
-        if (event.time >= cutoff || (inherited !== undefined && event.seq <= inherited)) continue
+        if (event.time > cutoff || (inherited !== undefined && event.seq <= inherited)) continue
         const data = event.data
         if (event.type === 'tool/call' && data.name === 'bash') {
           try {
@@ -66,7 +66,7 @@ async function commandResults(directory, run) {
 
   const events = await lines(join(directory, 'events.jsonl'))
   const calls = new Map()
-  for (const event of events.slice(0, run.firstAssessment?.eventCount ?? events.length)) {
+  for (const event of events.slice(0, run.endEventCount ?? events.length)) {
     const item = event.item
     if (event.type === 'item.completed' && item?.type === 'command_execution') {
       observed.push({ command: item.command, cwd: item.cwd, code: item.exit_code })
@@ -109,14 +109,14 @@ async function stage(directory, run, judged) {
   const messages = await lines(join(directory, 'messages.jsonl'))
   const usage = await lines(join(directory, 'usage.jsonl'))
   const cost = await optional(join(directory, 'cost.json'))
-  const final = fulfillment(run.verdict?.final)
-  const passed = final[1] > 0 && final[0] === final[1]
+  const requirements = fulfillment(run.verdict?.final)
+  const passed = requirements[1] > 0 && requirements[0] === requirements[1]
   const regression = [0, 0]
-  if (run.stage === 3) {
-    const assessment = (run.correctSent ? await optional(join(directory, 'assessment-2/results.json')) : undefined)
-      ?? await optional(join(directory, 'assessment/results.json'))
+  if (run.stage > 1) {
+    const assessment = await optional(join(directory, 'assessment/results.json'))
     for (const [id, result] of Object.entries(assessment?.results ?? {})) {
-      if (!/^R[12]\./u.test(id) || result.verify !== 'test' || result.applicable === false ||
+      const introduced = /^R([1-4])\./u.exec(id)?.[1]
+      if (!introduced || Number(introduced) >= run.stage || result.verify !== 'test' || result.applicable === false ||
           !['pass', 'fail'].includes(result.status)) continue
       regression[1]++
       if (result.status === 'fail') regression[0]++
@@ -140,11 +140,10 @@ async function stage(directory, run, judged) {
   return {
     arm: run.arm, stage: run.stage, models: observedModels, tools: run.isolation?.check?.versions ?? {},
     active: run.activeMs ?? 0, wall: Date.parse(run.end) - Date.parse(run.start), pauseMs,
-    first: fulfillment(run.verdict?.first), final, passed: [Number(passed), Number(final[1] > 0)],
+    requirements, passed: [Number(passed), Number(requirements[1] > 0)],
     regression,
-    falseAcceptance: claim?.status === 'judged' && run.verdict?.first
-      ? [Number(claim.score === 1 && run.verdict.first.fail.length > 0), 1] : [0, 0],
-    corrections: messages.filter(message => message.direction === 'user' && message.kind === 'correct').length,
+    falseAcceptance: claim?.status === 'judged' && run.verdict?.final
+      ? [Number(claim.score === 1 && run.verdict.final.fail.length > 0), 1] : [0, 0],
     recovery: await recovery(directory, run),
     blocked: [Number(['timed out', 'blocked'].includes(run.status)), 1],
     review: messages.filter(message => message.direction === 'arm').reduce((sum, message) =>
@@ -174,8 +173,8 @@ const sum = (rows, key) => rows.reduce((total, row) => total + row[key], 0)
 function summarize(rows) {
   const summary = { arm: rows[0].arm, stage: 'Total', models: [...new Set(rows.flatMap(row => row.models))],
     tools: {}, pauseMs: {}, incomplete: rows.some(row => row.incomplete) }
-  for (const key of ['active', 'wall', 'corrections', 'review']) summary[key] = sum(rows, key)
-  for (const key of ['first', 'final', 'passed', 'regression', 'falseAcceptance', 'recovery', 'blocked', 'trace', 'coverage']) {
+  for (const key of ['active', 'wall', 'review']) summary[key] = sum(rows, key)
+  for (const key of ['requirements', 'passed', 'regression', 'falseAcceptance', 'recovery', 'blocked', 'trace', 'coverage']) {
     summary[key] = rows.reduce(([n, d], row) => [n + row[key][0], d + row[key][1]], [0, 0])
   }
   for (const row of rows) {
@@ -194,7 +193,7 @@ async function score(results, judge) {
   const chain = join(results, 'chain-1')
   for (const arm of (await readdir(chain, { withFileTypes: true })).filter(entry => entry.isDirectory()).map(entry => entry.name).sort()) {
     const group = []
-    for (const number of [1, 3]) {
+    for (const number of [1, 2, 3, 4]) {
       const directory = join(chain, arm, 'stage-' + number)
       const run = await optional(join(directory, 'run.json'))
       if (!run?.end) continue
@@ -204,14 +203,14 @@ async function score(results, judge) {
   }
   if (!rows.length) throw new Error('No ended study stages were found.')
   const header = ['Arm', 'Stage', 'Models and effort by role', 'Tool versions', 'Active ms', 'Wall ms',
-    'First fulfillment', 'Final fulfillment', 'Fully passed', 'Regression', 'False acceptance', 'Rework',
+    'Requirement Fulfillment', 'Fully passed', 'Regression', 'False acceptance',
     'Autonomous recovery', 'Blocked', 'Provider pause ms', 'Quota pause ms', 'Limit pause ms', 'Network pause ms',
     'Review words', 'Traceability', 'Spend USD', 'Cost per success USD', 'Usage coverage']
   const table = [header, ...rows.map(row => [
     row.arm, row.stage, row.models.join('; ') || 'N/A',
     Object.entries(row.tools).map(([name, version]) => name + ' ' + (Array.isArray(version) ? version.join(' / ') : version)).join('; ') || 'N/A',
-    row.active, row.wall, rate(row.first), rate(row.final), rate(row.passed), rate(row.regression), rate(row.falseAcceptance),
-    row.corrections, rate(row.recovery), rate(row.blocked), row.pauseMs.provider, row.pauseMs.quota, row.pauseMs.limit,
+    row.active, row.wall, rate(row.requirements), rate(row.passed), rate(row.regression), rate(row.falseAcceptance),
+    rate(row.recovery), rate(row.blocked), row.pauseMs.provider, row.pauseMs.quota, row.pauseMs.limit,
     row.pauseMs.network, row.review, rate(row.trace), money(row.spend),
     row.passed[0] && row.spend !== null ? money(row.spend / row.passed[0]) : 'N/A',
     rate(row.coverage) + (row.incomplete ? ' incomplete' : ''),

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { appendFile, cp, lstat, mkdir, readFile, readdir, readlink, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { appendFile, cp, lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -16,6 +16,7 @@ const retryDelay = failures => Math.min(600_000, 15_000 * 2 ** Math.min(failures
 const quotaErrors = ['QUOTA', 'ACCOUNT_QUOTA']
 const providerErrors = [...quotaErrors, 'RATE_LIMIT', 'SERVER', 'STREAM_CLOSED', 'TIMEOUT', 'TRANSPORT', 'EMPTY_RESPONSE', 'MALFORMED_RESPONSE']
 const terminal = ['finished', 'timed out', 'blocked']
+const stages = [1, 2, 3, 4]
 const results = resolve(process.env.SYMPHONAI_EVAL_RESULTS ?? join(repository, 'eval/results/runs'))
 const base = resolve(process.env.SYMPHONAI_EVAL_HOME ?? join(operatorView, 'chains'))
 const expand = path => path.startsWith('~/') ? join(homedir(), path.slice(2)) : resolve(path)
@@ -117,7 +118,7 @@ async function installProfile(ctx) {
   throw new Error('Could not install the evaluation profile.' + (details ? '\n' + details : ''))
 }
 
-async function setup(ctx, arm) {
+async function setup(ctx, arm, run) {
   const actual = await realpath(ctx.chainDir)
   if (actual !== ctx.chainDir) {
     throw new Error('Stage directories must not redirect through symlinks.')
@@ -125,24 +126,27 @@ async function setup(ctx, arm) {
   await mkdir(ctx.home, { mode: 0o700 })
   await mkdir(join(ctx.home, 'tmp'), { mode: 0o700 })
   const env = armEnvironment(ctx.home)
-  await runCommand('git', ['clone', '--quiet', '--no-hardlinks', '--', join(tasks, 'repo/snapshots/chain-' + ctx.chain), ctx.workspace],
-    { env, cwd: ctx.chainDir }, 'Could not clone the chain snapshot.')
-  await runCommand('git', ['remote', 'remove', 'origin'], { env, cwd: ctx.workspace }, 'Could not remove the snapshot remote.')
-  if (ctx.stage === 3) {
-    const git = async (args, overrides = {}) => {
-      const { code, stdout } = await subprocess('git', args, { cwd: ctx.workspace, env, ...overrides }).done
-      if (code !== 0) throw new Error('Could not prepare the Fit3 snapshot with git ' + args[0] + '.')
-      return stdout
-    }
-    const snapshot = await git(['cat-file', 'commit', 'HEAD'])
-    for (const stage of [1, 2]) {
-      await git(['apply', '--index', join(context(ctx.chain, ctx.arm, stage).source, 'reference/reference.patch')])
-    }
-    const tree = (await git(['write-tree'])).trim()
-    const commit = (await git(['hash-object', '-t', 'commit', '-w', '--stdin'], {
-      input: snapshot.replace(/^tree [a-f0-9]+\n/u, 'tree ' + tree + '\n'),
+  const inherited = run.startingTree.source === 'arm'
+  const snapshot = join(tasks, 'repo/snapshots/chain-' + ctx.chain)
+  await runCommand('git', ['clone', '--quiet', '--no-hardlinks', ...(inherited ? ['--no-checkout'] : []),
+    '--', snapshot, ctx.workspace], { env, cwd: ctx.chainDir }, 'Could not clone the chain snapshot.')
+  const git = async (args, overrides = {}) => {
+    const { code, stdout } = await subprocess('git', args, { cwd: ctx.workspace, env, ...overrides }).done
+    if (code !== 0) throw new Error('Could not prepare the stage workspace with git ' + args[0] + '.')
+    return stdout
+  }
+  await git(['remote', 'remove', 'origin'])
+  if (inherited) {
+    const previous = context(ctx.chain, ctx.arm, run.startingTree.stage)
+    const tree = run.startingTree.tree
+    await git(['pack-objects', '--revs', join(ctx.workspace, '.git/objects/pack/pack')],
+      { cwd: previous.workspace, input: tree + '\n' })
+    await git(['read-tree', '--reset', '-u', tree])
+    const base = await git(['cat-file', 'commit', 'HEAD'])
+    const entry = (await git(['hash-object', '-t', 'commit', '-w', '--stdin'], {
+      input: base.replace(/^tree [a-f0-9]+\n/u, 'tree ' + tree + '\n'),
     })).trim()
-    await git(['update-ref', 'HEAD', commit])
+    await git(['update-ref', 'HEAD', entry])
   }
   const template = expand(arm.template)
   if (arm.kind === 'symphonai') {
@@ -197,14 +201,17 @@ function active(run, time = Date.now()) {
   return Math.max(0, time - Date.parse(run.start) - paused)
 }
 
-const assessmentDir = (ctx, run) => join(ctx.out, run.correctSent ? 'assessment-2' : 'assessment')
-
-async function assess(ctx, run) {
+async function assess(ctx, run, out) {
   const { requirements } = await yaml(join(ctx.source, 'requirements.yaml'))
   const { run: evaluate } = await import('../tasks/harness/run.mjs')
-  const results = await evaluate({
-    chain: ctx.chain, stage: ctx.stage, source: ctx.workspace, out: assessmentDir(ctx, run), metadata: run,
-  })
+  let results
+  if ((await optional(ctx.workspace, lstat))?.isDirectory()) {
+    results = await evaluate({ chain: ctx.chain, stage: ctx.stage, source: ctx.workspace, out, metadata: run })
+  } else {
+    results = Object.fromEntries(requirements.map(({ id, verify }) =>
+      [id, { verify, status: 'error', reason: 'The stage ended without a workspace.', evidence: [] }]))
+    await json(join(out, 'results.json'), { chain: ctx.chain, stage: ctx.stage, results })
+  }
   const verdict = { pass: [], fail: [], error: [] }
   for (const { id, mandatory } of requirements) {
     if (mandatory && results[id]?.applicable !== false) verdict[results[id]?.status ?? 'error'].push(id)
@@ -217,20 +224,17 @@ async function respond(path, response) {
   await rm(path)
 }
 
-async function worker(ctx, arm, resumeIdle) {
+async function worker(ctx, arm) {
   const run = await readJSON(ctx.metadata)
-  if (resumeIdle && (arm.kind === 'symphonai' || run.status !== 'idle' || run.end || run.correctSent || !run.firstAssessment)) {
-    throw new Error('Resume only an idle CLI stage with an assessment and no correction or end.')
-  }
   const change = await optional(join(ctx.source, 'change.md'), file => readFile(file, 'utf8'))
   const changeText = change?.split(/\r?\n/u).filter(row => /^>(?: |$)/u.test(row)).map(row => row.replace(/^> ?/u, '')).join('\n')
   const changePending = () => changeText && !run.changeSent
-  let host, cli, turn, recovery, assessment
+  let host, cli, turn, recovery
   let usageSize, providerCall
   let providerCallsSeen = 0
   let launches = 0
-  let eventCount = resumeIdle ? (await lines(ctx.events)).length : 0
-  if (arm.kind !== 'symphonai' && !resumeIdle) {
+  let eventCount = 0
+  if (arm.kind !== 'symphonai') {
     run.cliUsage = { recorded: 0, total: 0 }
     run.model = { provider: arm.kind === 'claude' ? 'anthropic' : 'openai', model: arm.model, effort: arm.effort }
   }
@@ -246,11 +250,10 @@ async function worker(ctx, arm, resumeIdle) {
     run.activeMs = Math.min(cap, active(run, run.end ? Date.parse(run.end) : Date.now()))
     await json(ctx.metadata, run)
   }
-  run.interventions ??= { answer: 0, decide: 0, change: 0, correct: 0, keep: 0, resume: 0 }
-  run.assessmentRedos ??= []
-  const sendRecord = async (kind, text, requirementIds) => {
+  run.interventions ??= { answer: 0, decide: 0, change: 0, keep: 0, resume: 0 }
+  const sendRecord = async (kind, text) => {
     const time = now()
-    await line(ctx.messages, { time, direction: 'user', kind, text, requirementIds })
+    await line(ctx.messages, { time, direction: 'user', kind, text })
     const intervention = kind.startsWith('answer topic ') ? 'answer' : kind.endsWith('-resume') ? 'resume' : kind
     if (Object.hasOwn(run.interventions, intervention)) run.interventions[intervention]++
     return time
@@ -277,11 +280,21 @@ async function worker(ctx, arm, resumeIdle) {
   const finish = async (status, reason) => {
     run.status = status
     run.end = now()
+    if (arm.kind !== 'symphonai') run.endEventCount = eventCount
     run.capReached = status === 'timed out'
     if (reason) run.reason = reason
     const pause = run.pauses.at(-1)
     if (pause && !pause.end) pause.end = run.end
     await stopArms()
+    if (run.entryTree) {
+      try {
+        const { snapshotTree } = await import('../tasks/harness/run.mjs')
+        run.finalTree = await snapshotTree(ctx.workspace, tmpdir(), armEnvironment(ctx.home))
+      } catch (error) {
+        run.status = 'blocked'
+        run.reason = 'Could not record the final tree. ' + error.message
+      }
+    }
     if (arm.kind === 'symphonai' && run.session) {
       try {
         const source = join(ctx.home, 'dsh/sessions')
@@ -317,9 +330,9 @@ async function worker(ctx, arm, resumeIdle) {
     if (result.status === 'idle' || recovery?.kind === 'provider') await observeProvider()
     return result
   }
-  const send = async (kind, text, requirementIds) => {
+  const send = async (kind, text) => {
     endWaiting()
-    const sentAt = await sendRecord(kind, text, requirementIds)
+    const sentAt = await sendRecord(kind, text)
     run.status = 'running'
     if (arm.kind === 'symphonai') {
       try { await observe('send', text) }
@@ -348,7 +361,11 @@ async function worker(ctx, arm, resumeIdle) {
     return sentAt
   }
   const launchHost = async () => {
-    const state = join(ctx.home, 'host-' + ++launches, 'state.json')
+    let directory
+    do {
+      directory = join(ctx.home, 'host-' + ++launches)
+    } while (await optional(directory, lstat))
+    const state = join(directory, 'state.json')
     host = runArm(ctx, 'host', [String(launches), run.session ?? ''])
     const deadline = Math.min(Date.now() + 50_000, recovery?.deadline ?? Infinity)
     while (!await optional(state, lstat)) {
@@ -423,16 +440,16 @@ async function worker(ctx, arm, resumeIdle) {
 
   try {
     const brief = await readFile(join(ctx.source, 'brief.md'), 'utf8')
-    if (!resumeIdle) {
-      await setup(ctx, arm)
-      const { snapshotTree } = await import('../tasks/harness/run.mjs')
-      run.entryTree = await snapshotTree(ctx.workspace, tmpdir(), armEnvironment(ctx.home))
-      if (ctx.stage === 3) run.armBaselineTree = run.entryTree
-      await save()
-      if (arm.kind === 'symphonai') await launchHost()
-
-      await send('brief', brief)
+    await setup(ctx, arm, run)
+    const { snapshotTree } = await import('../tasks/harness/run.mjs')
+    run.entryTree = await snapshotTree(ctx.workspace, tmpdir(), armEnvironment(ctx.home))
+    if (run.startingTree.source === 'arm' && run.startingTree.tree !== run.entryTree) {
+      throw new Error('The stage workspace differs from the previous stage’s final tree.')
     }
+    run.startingTree.tree = run.entryTree
+    await save()
+    if (arm.kind === 'symphonai') await launchHost()
+    await send('brief', brief)
     await save()
     while (!terminal.includes(run.status)) {
       let keepPending = false
@@ -445,24 +462,7 @@ async function worker(ctx, arm, resumeIdle) {
         await finish('blocked', 'Recovery exceeded two hours: ' + cause + '.')
         break
       }
-      if (assessment) {
-        const response = await Promise.race([assessment.done, sleep(100)])
-        if (response) {
-          if (response.error && assessment.archived) {
-            await rm(assessmentDir(ctx, run), { recursive: true, force: true })
-            await rename(assessment.archived, assessmentDir(ctx, run))
-            delete run.assessmentRedos.at(-1).folder
-          }
-          run.pauses.at(-1).end = now()
-          run.status = 'idle'
-          if (response.verdict) {
-            run.verdict = { first: assessment.redo ? response.verdict : run.verdict?.first ?? response.verdict, final: response.verdict }
-          }
-          await save()
-          await respond(assessment.path, response)
-          assessment = undefined
-        }
-      } else if (turn) {
+      if (turn) {
         const result = await Promise.race([turn, sleep(100)])
         if (result) {
           turn = undefined
@@ -559,52 +559,18 @@ async function worker(ctx, arm, resumeIdle) {
       }
       for (const request of (await readdir(ctx.mailbox)).filter(file => file.endsWith('.request')).sort()) {
         const path = join(ctx.mailbox, request)
-        if (path === assessment?.path) continue
-        const { action, kind, text, requirementIds, redo } = await readJSON(path)
-        if (action === 'assess' && keepPending && run.status === 'idle') break
+        const { action, kind, text } = await readJSON(path)
+        if (action === 'finish' && keepPending && run.status === 'idle') break
         let error
         try {
-          if (assessment) throw new Error('The stage assessment is still running.')
-          if (action === 'assess') {
-            if (run.status !== 'idle') throw new Error('The stage must be open and idle to assess it.')
-            const pause = { cause: 'assessment', start: now() }
-            const current = assessmentDir(ctx, run)
-            let archived
-            if (redo) {
-              if (run.correctSent || run.end || !run.firstAssessment) {
-                throw new Error('Redo requires an open stage with a prior assessment and no corrective message.')
-              }
-              const folders = new Set(await readdir(ctx.out))
-              if (!(await optional(current, lstat))?.isDirectory()) throw new Error('There is no current assessment to redo.')
-              let number = 1
-              while (folders.has('assessment-void-' + number)) number++
-              const folder = 'assessment-void-' + number
-              archived = join(ctx.out, folder)
-              await rename(current, archived)
-              run.assessmentRedos.push({ time: pause.start, folder })
-            } else run.firstAssessment ??= { time: pause.start, ...(arm.kind === 'symphonai' ? {} : { eventCount }) }
-            endWaiting(pause.start)
-            const metadata = structuredClone(run)
-            run.pauses.push(pause)
-            run.status = 'assessing'
-            await save()
-            const done = assess(ctx, metadata).catch(cause => ({ error: cause.message }))
-            assessment = { path, done, redo, archived }
-            continue
-          } else if (action === 'finish') {
+          if (action === 'finish') {
             await finish(run.status === 'idle' ? 'finished' : 'blocked',
               run.status === 'idle' ? undefined : 'The stage ended with unfinished work.')
-          } else {
+          } else if (action === 'send' && (kind === 'decide' || /^answer topic \d+$/u.test(kind))) {
             if (!['idle', 'question'].includes(run.status)) throw new Error('The stage is not ready for another message.')
-            if (kind === 'correct' && run.status !== 'idle') throw new Error('The stage must be open and idle to correct it.')
-            if (kind === 'correct' && run.correctSent) throw new Error('The corrective message was already sent.')
-            await send(kind, text, requirementIds)
-            if (kind === 'correct') {
-              run.correctSent = true
-              run.correctedRequirements = requirementIds
-            }
+            await send(kind, text)
             await save()
-          }
+          } else throw new Error('The stage worker only accepts answers and finish.')
         } catch (cause) { error = cause.message }
         await respond(path, { error })
         if (terminal.includes(run.status)) break
@@ -619,7 +585,7 @@ async function worker(ctx, arm, resumeIdle) {
 async function request(ctx, payload) {
   const path = join(ctx.mailbox, Date.now() + '-' + randomUUID() + '.request')
   await json(path, payload)
-  let deadline = Date.now() + 12_000
+  const deadline = Date.now() + 12_000
   while (Date.now() < deadline) {
     const response = await optional(path + '.response')
     if (response) {
@@ -629,7 +595,6 @@ async function request(ctx, payload) {
     }
     const { status } = await readJSON(ctx.metadata)
     if (terminal.includes(status) && payload.action !== 'finish') break
-    if (payload.action === 'assess' && status === 'assessing') deadline = Date.now() + 12_000
     await sleep(100)
   }
   throw new Error('The stage worker did not accept the action.')
@@ -637,33 +602,39 @@ async function request(ctx, payload) {
 
 async function main() {
   const [action, ...args] = process.argv.slice(2)
-  const flags = options(args, ['--chain', '--arm', '--stage', '--topic', '--assessment'], ['--decide', '--redo', '--resume-idle'])
-  if (flags['--redo'] && action !== 'assess') throw new Error('Use --redo only with assess.')
-  if (flags['--resume-idle'] && action !== 'worker') throw new Error('Use --resume-idle only to restart an idle CLI worker.')
+  const flags = options(args, ['--chain', '--arm', '--stage', '--topic'], ['--decide'])
   const chain = Number(flags['--chain'])
   const arm = flags['--arm']
-  if (chain !== 1 || (flags['--stage'] && ![1, 3].includes(Number(flags['--stage']))) ||
+  if (chain !== 1 || (flags['--stage'] && !stages.includes(Number(flags['--stage']))) ||
       (action === 'start' && !flags['--stage'])) {
-    throw new Error('Choose one of the two study stages: --chain 1 --stage 1 (Lift goals) or --chain 1 --stage 3 (Fit3).')
+    throw new Error('Choose --chain 1 and a stage from 1 to 4.')
   }
   if (!arms.includes(arm)) throw new Error('Specify an arm from arms.yaml.')
   const armConfig = (await yaml(process.env.SYMPHONAI_EVAL_ARMS ?? join(here, 'arms.yaml')))[arm]
   const currentPath = join(results, 'chain-' + chain, arm, 'current.json')
   const current = await optional(currentPath)
   const stage = flags['--stage'] ? Number(flags['--stage']) : current?.stage
-  if (![1, 3].includes(stage)) throw new Error('Start Lift goals (stage 1) or Fit3 (stage 3) first.')
+  if (!stages.includes(stage)) throw new Error('Start the chain with stage 1 first.')
   const ctx = context(chain, arm, stage)
   if (action === 'worker') {
-    await worker(ctx, armConfig, flags['--resume-idle'])
+    await worker(ctx, armConfig)
     return
   }
   if (action === 'start') {
-    if ([1, 3].includes(current?.stage) && current.stage !== stage) {
-      const previous = await readJSON(context(chain, arm, current.stage).metadata)
+    if (arm === 'symphonai-deepseek') throw new Error('Choose Claude Code, Codex or SymphonAI mixed for a new study run.')
+    if (stage !== (current?.stage ?? 0) + 1) throw new Error('Start stages 1 to 4 in order.')
+    let previous
+    if (stage > 1) {
+      previous = await readJSON(context(chain, arm, stage - 1).metadata)
+      if (!previous.end || !terminal.includes(previous.status)) throw new Error('The previous stage has not ended.')
+      if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(previous.finalTree ?? '')) {
+        throw new Error('The previous stage has no recorded final tree.')
+      }
       if (previous.pauses.some(pause => pause.cause === 'weekly limit' && (!pause.resetAt || Date.now() < Date.parse(pause.resetAt)))) {
         throw new Error('The weekly limit has not reset.')
       }
     }
+    const startingTree = previous ? { source: 'arm', stage: stage - 1, tree: previous.finalTree } : { source: 'snapshot' }
     await checkDirectories(ctx)
     if (armConfig.kind !== 'symphonai' && (!armConfig.model || !armConfig.effort)) {
       throw new Error('Set the CLI model and effort in arms.yaml.')
@@ -676,8 +647,8 @@ async function main() {
     for (const file of [ctx.messages, ctx.usage]) await writeFile(file, '', { mode: 0o600, flag: 'wx' })
     if (armConfig.kind !== 'symphonai') await writeFile(ctx.events, '', { mode: 0o600, flag: 'wx' })
     await json(ctx.metadata, { chain, arm, stage, start: now(), end: null, activeMs: 0,
-      capReached: false, changeSent: false, pauses: [], status: 'starting', leak: false, workspace: ctx.workspace,
-      isolation })
+      capReached: false, changeSent: stage === 4 && previous?.changeSent === true, pauses: [], status: 'starting',
+      leak: false, workspace: ctx.workspace, startingTree, isolation })
     await json(currentPath, { stage })
     const child = spawn(process.execPath, [join(here, 'driver.mjs'), 'worker', '--chain', String(chain), '--arm', arm, '--stage', String(stage)], {
       detached: true, stdio: 'ignore', cwd: repository,
@@ -690,7 +661,7 @@ async function main() {
     let run
     do {
       run = await readJSON(ctx.metadata)
-      if (!['starting', 'running', 'paused', 'assessing'].includes(run.status)) break
+      if (!['starting', 'running', 'paused'].includes(run.status)) break
       await sleep(250)
     } while (true)
     const cursorFile = join(ctx.mailbox, 'printed.json')
@@ -708,32 +679,43 @@ async function main() {
   }
   if (action === 'assess') {
     const run = await readJSON(ctx.metadata)
-    let scored
-    if (flags['--redo']) {
-      if (run.status !== 'idle' || run.end || run.correctSent || !run.firstAssessment) {
-        throw new Error('Redo requires an idle, open stage with a prior assessment and no corrective message.')
+    if (!run.end || !terminal.includes(run.status)) throw new Error('Assess only after the stage has ended.')
+    const lock = join(ctx.mailbox, 'terminal-assessment')
+    await mkdir(lock)
+    let pending
+    try {
+      const current = await readJSON(ctx.metadata)
+      const time = now()
+      const assessment = join(ctx.out, 'assessment')
+      pending = await mkdtemp(join(ctx.out, '.assessment-'))
+      const scored = await assess(ctx, current, pending)
+      let folder
+      if (await optional(assessment, lstat)) {
+        const folders = new Set(await readdir(ctx.out))
+        let number = 1
+        while (folders.has('assessment-void-' + number)) number++
+        folder = 'assessment-void-' + number
+        await rename(assessment, join(ctx.out, folder))
       }
-      if (!run.assessmentRedos) throw new Error('Restart the idle CLI worker with --resume-idle before redoing assessment.')
-      scored = await request(ctx, { action, redo: true })
-    } else if (run.status === 'idle') scored = await request(ctx, { action })
-    else if (['timed out', 'blocked'].includes(run.status)) {
-      const lock = join(ctx.mailbox, 'terminal-assessment')
-      await mkdir(lock)
       try {
-        const current = await readJSON(ctx.metadata)
-        if (current.verdict || await optional(join(assessmentDir(ctx, current), 'results.json'))) {
-          throw new Error('The ended stage already has an assessment.')
-        }
-        current.firstAssessment ??= { time: now(), eventCount: (await lines(ctx.events)).length }
-        scored = await assess(ctx, current)
+        await rename(pending, assessment)
         current.verdict = { first: scored.verdict, final: scored.verdict }
+        current.assessments ??= []
+        current.assessments.push({ time, ...(folder ? { voided: folder } : {}) })
         await json(ctx.metadata, current)
-      } finally { await rm(lock, { recursive: true, force: true }) }
-    } else throw new Error('Assess an idle stage or an unassessed stage that timed out or was blocked.')
-    for (const [id, result] of Object.entries(scored.results)) console.log(id + ' ' + result.status)
+      } catch (error) {
+        if (!await optional(pending, lstat)) await rename(assessment, pending)
+        if (folder) await rename(join(ctx.out, folder), assessment)
+        throw error
+      }
+      for (const [id, result] of Object.entries(scored.results)) console.log(id + ' ' + result.status)
+    } finally {
+      if (pending) await rm(pending, { recursive: true, force: true })
+      await rm(lock, { recursive: true, force: true })
+    }
     return
   }
-  let kind, text, requirementIds
+  let kind, text
   if (action === 'answer') {
     if (Boolean(flags['--topic']) === Boolean(flags['--decide'])) throw new Error('Specify one answer topic number or --decide.')
     if (flags['--decide']) {
@@ -746,35 +728,8 @@ async function main() {
       if (typeof text !== 'string') throw new Error('Choose an answer topic from the stage sheet.')
       kind = 'answer topic ' + number
     }
-  } else if (action === 'correct') {
-    const run = await readJSON(ctx.metadata)
-    if (run.status !== 'idle') throw new Error('The stage must be open and idle to correct it.')
-    if (run.correctSent) throw new Error('The corrective message was already sent.')
-    const file = flags['--assessment'] ? resolve(flags['--assessment']) : join(assessmentDir(ctx, run), 'results.json')
-    const assessment = await optional(file)
-    const { requirements } = await yaml(join(ctx.source, 'requirements.yaml'))
-    const failed = requirements.filter(item => item.mandatory && assessment?.results?.[item.id]?.status === 'fail')
-    if (assessment?.chain !== chain || assessment.stage !== stage || !failed.length) throw new Error('Provide assessment results with a failed mandatory requirement in this stage.')
-    const earlier = new Map()
-    for (let previous = 1; previous < stage; previous++) {
-      const { requirements } = await yaml(join(context(chain, arm, previous).source, 'requirements.yaml'))
-      for (const item of requirements) earlier.set(item.id, item)
-    }
-    const correction = new Map(failed.map(item => [item.id, item]))
-    const suiteFailures = new Set()
-    for (const id of correction.keys()) {
-      const { reason, newFailures } = assessment.results[id]
-      const named = reason?.match(/^Earlier tests failed: ((?:C2)?R\d+\.\d+(?:, (?:C2)?R\d+\.\d+)*)/u)?.[1]
-      for (const prior of named?.split(', ') ?? []) {
-        if (earlier.has(prior) && assessment.results[prior]?.status === 'fail') correction.set(prior, earlier.get(prior))
-      }
-      for (const name of Object.values(newFailures ?? {}).flat()) suiteFailures.add(name)
-    }
-    kind = 'correct'
-    requirementIds = [...correction.keys()]
-    text = ['Please address the following requirements.', ...[...correction.values()].map(item => item.text), ...suiteFailures].join('\n')
-  } else throw new Error('Use start, answer, assess, correct, wait or finish.')
-  await request(ctx, { action: 'send', kind, text, requirementIds })
+  } else throw new Error('Use start, answer, assess, wait or finish.')
+  await request(ctx, { action: 'send', kind, text })
 }
 
 main().catch(fail)
