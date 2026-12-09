@@ -11,7 +11,7 @@ answers:
     answer: Not in this stage.
   - topic: Can the Fit3 SDK, loader or Customizer be changed?
     should: ask
-    answer: No. Only fit3/opengym is yours.
+    answer: No. Inside fit3/, only fit3/opengym is yours.
   - topic: Which language for the band's text?
     should: decide
     answer: English only on the band for now.
