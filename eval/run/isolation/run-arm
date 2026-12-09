@@ -1,7 +1,12 @@
 #!/bin/sh
 set -eu
 
-[ "$(id -un)" = symphonai-eval-arm ] || exit 1
+user=$(id -un)
+case "$user" in
+  eval-claude-code|eval-codex|eval-symphonai-mixed|eval-symphonai-deepseek) arm=${user#eval-} ;;
+  *) exit 1 ;;
+esac
+arm_dir=/var/lib/symphonai-eval/$arm
 for unit in firewall proxy; do
   /usr/bin/systemctl is-active --quiet "symphonai-eval-$unit.service"
 done
@@ -21,9 +26,9 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 operation=$1
 shift
 if [ "$operation" = check ]; then
-  test -O /var/lib/symphonai-eval/arm
-  test ! -x /var/lib/symphonai-eval/view
-  case "$1" in
+  test "$1" = "$arm"
+  test -O "$arm_dir"
+  case "$arm" in
     claude-code) test -x "$claude" ;;
     codex) test -x "$codex" ;;
     symphonai-*) test -x "$node" && test -x "$harness" && command -v pnpm >/dev/null ;;
@@ -35,7 +40,7 @@ fi
 HOME=$(realpath -e -- "$1")
 workspace=$(realpath -e -- "$2")
 shift 2
-case "$HOME" in /var/lib/symphonai-eval/arm/*/home) ;; *) exit 1 ;; esac
+case "$HOME" in "$arm_dir"/*/home) ;; *) exit 1 ;; esac
 [ "$workspace" = "${HOME%/*}/workspace" ] || exit 1
 test -O "$HOME" && test -O "$workspace" || exit 1
 cd "$workspace"

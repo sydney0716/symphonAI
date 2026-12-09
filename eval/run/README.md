@@ -10,13 +10,15 @@ pnpm --dir eval/plugin pack --pack-destination ../../dist
 
 ## Set up once
 
-From the dedicated evaluation checkout on Home, run the isolation setup as the operator who will run the study. Replace the example executable paths with the absolute paths to the installed Node, Claude Code, Codex and pinned Harness CLI. The executables, their dependencies and `pnpm` must be usable by the dedicated arm account.
+From the dedicated evaluation checkout on Home, run the isolation setup as the operator who will run the study. Replace the example executable paths with the absolute paths to the installed Node, Claude Code, Codex and pinned Harness CLI. The executables, their dependencies and `pnpm` must be usable by the arm accounts.
 
 ```sh
 sudo ./eval/run/isolation/setup.sh /usr/local/bin/node /usr/local/bin/claude /usr/local/bin/codex /usr/local/bin/dsh
 ```
 
-The setup creates the `symphonai-eval-arm` account, its loopback proxy, IPv4 and IPv6 egress rules, and an evaluator-only view of the arm-owned files. The view uses a Linux ID-mapped mount. The sudoers rule grants the operator the evaluation launcher as the arm user. Every stage preflights registry and model-host access, GitHub denial, direct egress denial, and hidden-directory permissions. `run.json` records the installed allowlist’s SHA-256 and the probe results. [Ubuntu mount documentation](https://manpages.ubuntu.com/manpages/noble/man8/mount.8.html)
+The setup creates `eval-claude-code`, `eval-codex`, `eval-symphonai-mixed`, and `eval-symphonai-deepseek`. Each owns its private directory at `/var/lib/symphonai-eval/<arm id>`. Each directory has a Linux ID-mapped evaluator view. All four accounts use the same allowlist proxy and IPv4 and IPv6 egress rules. The sudoers rule grants the operator the launcher as those four users. Every stage checks access to the registry and model hosts, denial of GitHub and direct egress, and denial of access to hidden directories and other arms’ workspaces. `run.json` records the allowlist’s SHA-256 and the probe results. [Ubuntu mount documentation](https://manpages.ubuntu.com/manpages/noble/man8/mount.8.html)
+
+When upgrading from the shared-account setup, finish those runs before rerunning setup. Setup unmounts the shared evaluator view and leaves its data under `/var/lib/symphonai-eval/arm`. Use a fresh results directory for the per-arm runs.
 
 The [allowlist](isolation/allowlist) permits npm and PyPI package hosts (`registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`), Anthropic hosts (`api.anthropic.com`, `claude.ai`, `console.anthropic.com`, `platform.claude.com`), OpenAI hosts (`api.openai.com`, `auth.openai.com`, `chatgpt.com`), and DeepSeek hosts (`api.deepseek.com`, `platform.deepseek.com`). [OpenAI network requirements](https://help.openai.com/en/articles/9247338-network-recommendations-for-chatgpt-errors-on-web-and-apps) · [DeepSeek API endpoint](https://api-docs.deepseek.com/)
 
@@ -26,7 +28,7 @@ Isolation covers the working session, including the CLIs, the SymphonAI host and
 - Set the CLI model and effort for each CLI in `arms.yaml`. Create the CLI template directories and sign in with the subscription accounts from those directories. For Codex use `CODEX_HOME=<codex-template>/.codex codex login`. For Claude Code use `CLAUDE_CONFIG_DIR=<claude-template>/.claude claude auth login`. The transferable sign-in files are `.codex/auth.json` and `.claude/.credentials.json` within their respective templates. If Claude stores the login only in a keyring, a file-backed subscription sign-in is needed for this driver. Keep the templates private.
 - The driver keeps only those sign-in files from CLI templates. Claude Code reads the workspace’s `CLAUDE.md` and uses strict MCP configuration. Codex ignores user config and uses workspace-write with network access. Both disable their built-in web tools. The system’s organization-managed CLI policy still applies.
 
-Run output goes to `eval/results/runs` by default. Workspaces and homes appear to the evaluator under `/var/lib/symphonai-eval/view/chains`. To start an independent study, set `SYMPHONAI_EVAL_HOME` to a new directory below `/var/lib/symphonai-eval/view` and `SYMPHONAI_EVAL_RESULTS` to a separate private directory outside the view. With an existing Home environment, replace its old `SYMPHONAI_EVAL_HOME` setting or unset it to use the default.
+Run output goes to `eval/results/runs` by default. Workspaces and homes appear to the evaluator under `/var/lib/symphonai-eval/view/<arm id>/chains`. For an independent study, set `SYMPHONAI_EVAL_HOME` to a path such as `/var/lib/symphonai-eval/view/pilot-2`. The driver uses the suffix `pilot-2` inside each arm’s view. Set `SYMPHONAI_EVAL_RESULTS` to a separate private directory outside `/var/lib/symphonai-eval`.
 
 Start chain 1 stage 1 (Lift goals) and then chain 1 stage 3 (Fit3) once per arm, for eight runs. Each stage has a fresh home, workspace, results directory and conversation. Stage 1 starts from the snapshot. Stage 3 can run independently and starts from a single commit that includes the stage 1 and 2 reference changes. Both diff files for stage 3 start from that prepared tree.
 

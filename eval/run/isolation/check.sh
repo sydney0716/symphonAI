@@ -11,9 +11,20 @@ esac
 repository=$2
 results=$3
 operator_home=$4
-for private in "$operator_home/symphonai-eval" "$operator_home/symphonai-eval-tools" "$repository" "$results"; do
+root=/var/lib/symphonai-eval
+for private in "$operator_home/symphonai-eval" "$operator_home/symphonai-eval-tools" "$repository" "$results" "$root/arm"; do
   if [ -r "$private" ] || [ -x "$private" ]; then
     echo "The arm account can access a private evaluation directory." >&2
+    exit 1
+  fi
+done
+for arm in claude-code codex symphonai-mixed symphonai-deepseek; do
+  if [ "$arm" != "$1" ] && { [ -r "$root/$arm" ] || [ -x "$root/$arm" ]; }; then
+    echo "The arm account can access the $arm directory." >&2
+    exit 1
+  fi
+  if [ -r "$root/view/$arm" ] || [ -x "$root/view/$arm" ]; then
+    echo "The arm account can access the $arm evaluator view." >&2
     exit 1
   fi
 done
@@ -41,4 +52,4 @@ if /usr/bin/curl -q --silent --head --noproxy '*' --connect-timeout 2 --max-time
   echo "The arm account can reach npm without the proxy." >&2
   exit 1
 fi
-printf '%s\n' '{"registry":"reachable","modelHosts":"reachable","github":"refused","hiddenFiles":"denied","directNetwork":"denied"}'
+printf '%s\n' '{"registry":"reachable","modelHosts":"reachable","github":"refused","hiddenFiles":"denied","otherArms":"denied","directNetwork":"denied"}'

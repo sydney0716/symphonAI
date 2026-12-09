@@ -7,14 +7,13 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { armEnvironment, cliTurn, signIn } from './cli.mjs'
 import { fail, here, json, line, lines, now, optional, options, profileYAML, readJSON, repository, stop, subprocess, tasks, yaml } from './common.mjs'
-import { armProcess, checkIsolation, operatorView } from './isolation/index.mjs'
+import { armProcess, arms, checkIsolation, operatorView } from './isolation/index.mjs'
 
 const cap = 3 * 60 * 60_000
 const recoveryCap = 2 * 60 * 60_000
 const retryDelay = failures => Math.min(600_000, 15_000 * 2 ** Math.min(failures, 6))
 const quotaErrors = ['QUOTA', 'ACCOUNT_QUOTA']
 const providerErrors = [...quotaErrors, 'RATE_LIMIT', 'SERVER', 'STREAM_CLOSED', 'TIMEOUT', 'TRANSPORT', 'EMPTY_RESPONSE', 'MALFORMED_RESPONSE']
-const arms = ['claude-code', 'codex', 'symphonai-mixed', 'symphonai-deepseek']
 const terminal = ['finished', 'timed out', 'blocked']
 const results = resolve(process.env.SYMPHONAI_EVAL_RESULTS ?? join(repository, 'eval/results/runs'))
 const base = resolve(process.env.SYMPHONAI_EVAL_HOME ?? join(operatorView, 'chains'))
@@ -31,7 +30,9 @@ function runArm(ctx, operation, args, input) {
 }
 
 function context(chain, arm, stage) {
-  const chainDir = join(base, 'chain-' + chain, arm, 'stage-' + stage)
+  const study = relative(operatorView, base)
+  if (study === '..' || study.startsWith('../')) throw new Error('Set SYMPHONAI_EVAL_HOME under ' + operatorView + '.')
+  const chainDir = join(operatorView, arm, study, 'chain-' + chain, 'stage-' + stage)
   const out = join(results, 'chain-' + chain, arm, 'stage-' + stage)
   return {
     chain, arm, stage, chainDir, out, mailbox: join(out, '.mailbox'), metadata: join(out, 'run.json'),
@@ -59,7 +60,7 @@ function protectedHomes() {
 async function checkDirectories(ctx) {
   const [chain, output] = await Promise.all([canonical(ctx.chainDir), canonical(ctx.out)])
   const protectedRoots = await protectedHomes()
-  if (!inside(operatorView, chain) || inside(operatorView, output) ||
+  if (chain !== ctx.chainDir || inside(dirname(operatorView), output) ||
       protectedRoots.some(path => inside(path, chain) || inside(path, output))) {
     throw new Error('Keep workspaces inside the evaluator view and results outside it and the live server home.')
   }
@@ -116,9 +117,8 @@ async function installProfile(ctx) {
 }
 
 async function setup(ctx, arm) {
-  const root = await realpath(base)
   const actual = await realpath(ctx.chainDir)
-  if (actual !== join(root, 'chain-' + ctx.chain, ctx.arm, 'stage-' + ctx.stage)) {
+  if (actual !== ctx.chainDir) {
     throw new Error('Stage directories must not redirect through symlinks.')
   }
   await mkdir(ctx.home, { mode: 0o700 })
