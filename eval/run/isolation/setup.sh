@@ -146,7 +146,7 @@ RequiresMountsFor=$arm_dir
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/bin/mount --bind -o "nosuid,nodev,X-mount.idmap=u:$owner_uid:$arm_uid:1 g:$owner_gid:$arm_gid:1" $arm_dir $view
+ExecStart=/usr/bin/mount --bind -o "nosuid,nodev,X-mount.idmap=u:$arm_uid:$owner_uid:1 g:$arm_gid:$owner_gid:1" $arm_dir $view
 ExecStop=/usr/bin/umount $view
 
 [Install]
