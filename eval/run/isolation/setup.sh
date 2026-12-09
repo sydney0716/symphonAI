@@ -58,6 +58,8 @@ if [ ! -x "$staging/runtime$bwrap" ]; then
   echo "The copied Codex bwrap is not executable." >&2
   exit 1
 fi
+install -d -m 0755 "$staging/runtime/codex-bin"
+ln -s -- "..$bwrap" "$staging/runtime/codex-bin/bwrap"
 profile=$staging/symphonai-eval-codex-bwrap
 cat > "$profile" <<PROFILE
 abi <abi/4.0>,

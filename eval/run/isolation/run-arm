@@ -24,6 +24,9 @@ harness=$toolchain/harness/bin/dsh
 export HTTP_PROXY=http://127.0.0.1:39429 HTTPS_PROXY=http://127.0.0.1:39429 NO_PROXY=localhost,127.0.0.1,::1
 export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" no_proxy="$NO_PROXY" NODE_USE_ENV_PROXY=1
 export PATH="${node%/*}:${harness%/*}:/usr/local/bin:/usr/bin:/bin"
+if [ "$arm" = codex ]; then
+  export PATH="$toolchain/codex-bin:$PATH"
+fi
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 TMPDIR=/tmp/symphonai-eval-$arm
 if [ ! -e "$TMPDIR" ] && [ ! -L "$TMPDIR" ]; then
