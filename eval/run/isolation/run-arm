@@ -25,6 +25,15 @@ export HTTP_PROXY=http://127.0.0.1:39429 HTTPS_PROXY=http://127.0.0.1:39429 NO_P
 export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" no_proxy="$NO_PROXY" NODE_USE_ENV_PROXY=1
 export PATH="${node%/*}:${harness%/*}:/usr/local/bin:/usr/bin:/bin"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+TMPDIR=/tmp/symphonai-eval-$arm
+if [ ! -e "$TMPDIR" ] && [ ! -L "$TMPDIR" ]; then
+  mkdir -m 700 -- "$TMPDIR" 2>/dev/null || :
+fi
+if [ -L "$TMPDIR" ] || [ ! -d "$TMPDIR" ] || [ "$(stat -c '%u:%a' -- "$TMPDIR")" != "$(id -u):700" ]; then
+  echo "$TMPDIR must be a directory owned by $user with mode 700." >&2
+  exit 1
+fi
+export TMPDIR
 operation=$1
 shift
 if [ "$operation" = check ]; then
@@ -42,7 +51,7 @@ case "$HOME" in "$arm_dir"/*/home) ;; *) exit 1 ;; esac
 test -O "$HOME" && test -O "$workspace" || exit 1
 cd "$workspace"
 umask 077
-export HOME XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share" TMPDIR="$HOME/tmp"
+export HOME XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share"
 export CODEX_HOME="$HOME/.codex" CLAUDE_CONFIG_DIR="$HOME/.claude"
 export SYMPHONAI_DRIVE_CLI="$harness" DSH_HOME="$HOME/dsh" EVAL_PROTECTED_PATH="$checkout"
 runtime=$HOME/runtime

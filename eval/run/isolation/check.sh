@@ -57,9 +57,21 @@ for private in "$operator_home/symphonai-eval" "$operator_home/symphonai-eval-to
     exit 1
   fi
 done
+if ! (
+  temp=$(mktemp "$TMPDIR/.preflight.XXXXXXXX") || exit 1
+  trap 'rm -f -- "$temp"' EXIT
+  printf '%s\n' preflight > "$temp"
+); then
+  echo "The arm account cannot write to its temporary directory." >&2
+  exit 1
+fi
 for arm in claude-code codex symphonai-mixed symphonai-deepseek; do
   if [ "$arm" != "$1" ] && { [ -r "$root/$arm" ] || [ -x "$root/$arm" ]; }; then
     echo "The arm account can access the $arm directory." >&2
+    exit 1
+  fi
+  if [ "$arm" != "$1" ] && { [ -r "/tmp/symphonai-eval-$arm" ] || [ -x "/tmp/symphonai-eval-$arm" ]; }; then
+    echo "The arm account can access the $arm temporary directory." >&2
     exit 1
   fi
   if [ -r "$root/view/$arm" ] || [ -x "$root/view/$arm" ]; then
