@@ -62,6 +62,14 @@ For network or provider errors on any arm, the worker pauses and retries with `C
 
 Set up the [hidden harness](../tasks/harness/README.md) before assessing. Run `assess` when the arm is idle or after an unassessed stage times out or is blocked. It prints each requirement’s status and saves results under `assessment/`. `run.json` keeps the first and latest verdicts under `verdict.first` and `verdict.final`, listing the applicable mandatory requirements that passed, failed or errored in the stage. If a mandatory requirement failed while the arm is idle, run `correct` once. It reads the latest assessment by default. Use `--assessment <results.json>` to supply a different result file. After the correction, `wait` for the arm to become idle and run `assess` again to save results under `assessment-2/`. Assessment time on an open stage is excluded from the active-time cap. Run `finish` after the final assessment.
 
+When a test fault voids an assessment, use `assess --redo` while the stage is idle and before sending a correction or finishing. The driver archives the previous assessment as `assessment-void-<n>`, replaces both verdicts, and records the redo time in `run.json`. The original `firstAssessment` still marks the first assessment boundary.
+
+An idle CLI worker started before redo support must be restarted to load the new driver and tests. Stop only the existing worker for that run without using `finish`, then launch its replacement with the original study environment. For the counted Claude Code Lift goals run, use the following command. It opens the same worker state and waits for `assess --redo` without sending a new brief.
+
+```sh
+nohup node eval/run/driver.mjs worker --resume-idle --chain 1 --stage 1 --arm claude-code </dev/null >/dev/null 2>&1 &
+```
+
 ## Price
 
 Fill in every provider/model used by the study in `prices.yaml` with the run date, source page and USD per million tokens. Include the mixed arm on each row it uses. Blank prices require a completed list-price table before pricing.
