@@ -44,6 +44,27 @@ case "$(realpath -e -- "$bin/node")" in
   "$staging/runtime/node/"*) ;;
   *) echo "The copied Node executable points outside the Node installation." >&2; exit 1 ;;
 esac
+bwrap=$(find "$staging/runtime/node" -type f \( \
+  -path '*/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/codex-resources/bwrap' -o \
+  -path '*/@openai/codex/vendor/x86_64-unknown-linux-musl/codex-resources/bwrap' \))
+bwrap=${bwrap#"$staging/runtime"}
+case "$bwrap" in
+  ''|*[!a-zA-Z0-9_./@+-]*)
+    echo "Could not identify exactly one bundled Codex bwrap in the copied Node installation." >&2
+    exit 1
+    ;;
+esac
+if [ ! -x "$staging/runtime$bwrap" ]; then
+  echo "The copied Codex bwrap is not executable." >&2
+  exit 1
+fi
+profile=$staging/symphonai-eval-codex-bwrap
+cat > "$profile" <<PROFILE
+abi <abi/4.0>,
+profile symphonai-eval-codex-bwrap "$toolchain$bwrap" flags=(unconfined) {
+  userns,
+}
+PROFILE
 as_operator() {
   runuser -u "$owner" -- /usr/bin/env -i HOME="$staging/home" PATH="$bin:$PATH" "$@"
 }
@@ -97,7 +118,7 @@ versions=$(as_operator "$here/check.sh" versions "$staging/runtime")
 chown -hR root:root "$staging/runtime"
 chmod -R a-s,a+rX,go-w "$staging/runtime"
 
-apt-get install -y --no-install-recommends acl curl nftables tinyproxy-bin
+apt-get install -y --no-install-recommends acl apparmor curl nftables tinyproxy-bin
 owner_uid=$(id -u "$owner")
 owner_gid=$(id -g "$owner")
 install -d -m 0755 "$install_dir" "$work_dir"
@@ -230,5 +251,11 @@ if ! mv -T -- "$staging/runtime" "$toolchain"; then
   if [ -e "$staging/previous" ]; then mv -T -- "$staging/previous" "$toolchain"; fi
   exit 1
 fi
+if ! apparmor_parser -r "$profile"; then
+  mv -T -- "$toolchain" "$staging/runtime"
+  if [ -e "$staging/previous" ]; then mv -T -- "$staging/previous" "$toolchain"; fi
+  exit 1
+fi
+install -m 0644 "$profile" /etc/apparmor.d/symphonai-eval-codex-bwrap
 install -m 0644 "$staging/paths" "$install_dir/paths"
 install -m 0440 "$sudoers" /etc/sudoers.d/symphonai-eval-arm

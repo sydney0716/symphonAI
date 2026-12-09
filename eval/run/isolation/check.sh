@@ -69,6 +69,26 @@ for arm in claude-code codex symphonai-mixed symphonai-deepseek; do
 done
 versions=$(tool_versions /opt/symphonai-eval "$6" "$1")
 
+if [ "$1" = codex ]; then
+  if ! (
+    scratch=$(mktemp -d "$PWD/.codex-preflight.XXXXXXXX") || exit 1
+    trap 'rm -rf -- "$scratch"' EXIT
+    cd "$scratch" || exit 1
+    export HOME="$scratch" CODEX_HOME="$scratch/.codex"
+    codex=/opt/symphonai-eval/node/bin/codex
+    help=$(/usr/bin/timeout 5s "$codex" sandbox --help) || exit 1
+    case "$help" in
+      *'--permission-profile'*) set -- sandbox ;;
+      *) set -- sandbox linux ;;
+    esac
+    /usr/bin/timeout 10s "$codex" -c 'sandbox_mode="workspace-write"' \
+      -c 'sandbox_workspace_write.network_access=true' "$@" -- /usr/bin/true
+  ) >/dev/null; then
+    echo "Codex could not run a command in its workspace-write sandbox. Check the symphonai-eval-codex-bwrap AppArmor profile." >&2
+    exit 1
+  fi
+fi
+
 probe() {
   /usr/bin/curl -q --silent --show-error --head --output /dev/null --write-out '%{http_connect} %{http_code}' \
     --proxy "$HTTPS_PROXY" --noproxy '' --connect-timeout 7 --max-time 15 "$1"

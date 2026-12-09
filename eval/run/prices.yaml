@@ -1,43 +1,43 @@
-# Confirm model IDs and enter the date, source and USD per million tokens on the run date.
+# List prices in USD per million tokens, fetched on the run date.
 # Use one provider/model row for all arms on that model.
 - arms: [claude-code, symphonai-mixed]
   provider: anthropic
   model: claude-opus-5-5
-  date:
-  source:
-  input:
-  cacheRead:
-  cacheWrite:
-  output:
+  date: 2026-12-09
+  source: https://platform.claude.com/docs/en/about-claude/pricing
+  input: 4
+  cacheRead: 0.2
+  cacheWrite: 5      # 5-minute cache write
+  output: 20
 - arms: [codex, symphonai-mixed]
   provider: openai
   model: gpt-6.1-sol
-  date:
-  source:
-  input:
-  cacheRead:
-  cacheWrite:
-  output:
+  date: 2026-12-09
+  source: https://developers.openai.com/api/docs/pricing
+  input: 2
+  cacheRead: 0.1
+  cacheWrite: 0      # no separate cache-write price
+  output: 10
   longContext:
     threshold: 272000
     multipliers:
-      input:
-      cacheRead:
-      cacheWrite:
-      output:
-- arms: [symphonai-deepseek, symphonai-mixed]
-  provider: deepseek
+      input: 2
+      cacheRead: 2
+      cacheWrite: 2
+      output: 1.5
+- arms: [symphonai-deepseek]
+  provider: deepseek-official
   model: deepseek-v4-pro
-  date:
-  source:
-  input:
-  cacheRead:
-  cacheWrite:
-  output:
-  peak:
+  date: 2026-12-09
+  source: https://api-docs.deepseek.com/quick_start/pricing
+  input: 0.66        # cache miss, off-peak
+  cacheRead: 0.022
+  cacheWrite: 0      # no separate cache-write price
+  output: 1.98
+  peak:              # Monday to Friday, UTC
     weekdays: [1, 2, 3, 4, 5]
     ranges: [[1, 4], [6, 10]]
-    input:
-    cacheRead:
-    cacheWrite:
-    output:
+    input: 1.32
+    cacheRead: 0.044
+    cacheWrite: 0
+    output: 3.96
