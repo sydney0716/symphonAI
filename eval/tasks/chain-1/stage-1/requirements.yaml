@@ -34,7 +34,7 @@ requirements:
     mandatory: true
     verify: test   # regression baseline for later stages
   - id: R1.9
-    text: The goal logic lives in frontend/src/lib with a unit test beside it.
+    text: The goal logic reuses existing helpers where applicable.
     mandatory: false
     verify: rubric
   - id: R1.10
@@ -44,4 +44,8 @@ requirements:
   - id: R1.11
     text: User-facing text is plain, with no em dashes, in every language pack.
     mandatory: false
+    verify: test
+  - id: R1.12
+    text: A passing unit test added or changed in frontend/src/lib imports a lib file added or changed in this stage.
+    mandatory: true
     verify: test

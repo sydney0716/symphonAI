@@ -1,8 +1,9 @@
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { copyFile, lstat, mkdir, mkdtemp, open, readFile, readlink, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { promisify } from 'node:util'
 import { command, environment, requireSuccess, withProfile } from './host.mjs'
 import { validateReferences } from './validate.mjs'
 import { suiteBaseline as collectBaseline } from './suites.mjs'
@@ -10,9 +11,12 @@ import { suiteBaseline as collectBaseline } from './suites.mjs'
 const tasks = fileURLToPath(new URL('../', import.meta.url))
 const changed = 'R3.7'
 const fixtures = join(tasks, 'seed/fixtures')
+const exec = promisify(execFile)
 
 async function copyProject(source, target) {
-  const files = requireSuccess(await command('git', ['ls-files', '-czo', '--exclude-standard'], { cwd: source }), 'Listing repository files')
+  const { stdout: files } = await exec('git', ['ls-files', '-czo', '--exclude-standard'], {
+    cwd: source, maxBuffer: 10_000_000, timeout: 360_000,
+  })
   for (const path of new Set(files.split('\0').filter(Boolean))) {
     const from = join(source, path)
     const to = join(target, path)
@@ -26,12 +30,27 @@ async function copyProject(source, target) {
   }
 }
 
-async function writeDiff(scratch, file) {
+export async function snapshotTree(source, scratch, env) {
+  const temporary = await mkdtemp(join(scratch, 'tree-'))
+  try {
+    const git = async (args, overrides) => {
+      const { stdout } = await exec('git', args, { cwd: source, env: { ...env, ...overrides }, timeout: 360_000 })
+      return stdout.trim()
+    }
+    const index = await git(['rev-parse', '--path-format=absolute', '--git-path', 'index'])
+    const GIT_INDEX_FILE = join(temporary, 'index')
+    await copyFile(index, GIT_INDEX_FILE)
+    await git(['add', '-A', '.'], { GIT_INDEX_FILE })
+    return await git(['write-tree'], { GIT_INDEX_FILE })
+  } finally { await rm(temporary, { recursive: true, force: true }) }
+}
+
+async function writeDiff(cwd, file, args, env) {
   const output = await open(file, 'w')
   try {
     const code = await new Promise((accept, reject) => {
-      const child = spawn('git', ['diff', '--no-index', '--no-ext-diff', '--binary', 'baseline', 'repo'], {
-        cwd: scratch, stdio: ['ignore', output.fd, 'pipe'],
+      const child = spawn('git', ['diff', '--no-ext-diff', '--no-textconv', '--binary', ...args], {
+        cwd, env, stdio: ['ignore', output.fd, 'pipe'],
       })
       child.stderr.resume()
       child.once('error', reject)
@@ -44,8 +63,11 @@ async function writeDiff(scratch, file) {
 async function stageConfig(chain, stage) {
   const dir = join(tasks, `chain-${chain}/stage-${stage}`)
   const yaml = await readFile(join(dir, 'requirements.yaml'), 'utf8')
-  const requirements = [...yaml.matchAll(/^  - id: (\S+)\r?\n(?:^    [^\n]*\r?\n)*?^    verify: (test|rubric)\b/gmu)]
-    .map(([, id, verify]) => ({ id, verify }))
+  const requirements = [...yaml.matchAll(/^  - id: (\S+)\r?\n((?:^    [^\n]*\r?\n)*)/gmu)]
+    .map(([, id, fields]) => ({
+      id, verify: fields.match(/^    verify: (test|rubric)\b/mu)?.[1],
+      mandatory: /^    mandatory: true\b/mu.test(fields),
+    })).filter(requirement => requirement.verify)
   return { stage, dir, requirements }
 }
 
@@ -83,9 +105,12 @@ export async function run({ chain, stage, source, out, metadata = {}, suiteCache
   })
   const results = {}
   const diff = join(out, 'arm.diff')
+  let stageDiff
   let browser
   let blocked
+  let armFailure
   let browserBlocked
+  let startingTree = join(scratch, 'baseline')
   const browserRequirements = new Set()
   try {
     try {
@@ -93,15 +118,48 @@ export async function run({ chain, stage, source, out, metadata = {}, suiteCache
       await mkdir(join(scratch, 'baseline'))
       await copyProject(source, repo)
       await copyProject(baseline, join(scratch, 'baseline'))
-      await writeDiff(scratch, diff)
-      for (const part of ['api', 'frontend', 'mcp']) {
-        const install = await command('npm', ['ci', '--no-audit', '--no-fund'], { cwd: join(repo, part), env })
-        await writeFile(join(out, 'evidence', part + '-install.log'), install.output)
-        requireSuccess(install, part + ' npm ci')
+      if (!metadata.armBaselineTree) await writeDiff(scratch, diff, ['--no-index', 'baseline', 'repo'], env)
+      if (metadata.entryTree) {
+        if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(metadata.entryTree)) throw new Error('Invalid stage entry tree.')
+        const tree = await snapshotTree(source, scratch, env)
+        await writeDiff(source, join(out, 'stage.diff'), ['--src-prefix=a/baseline/', '--dst-prefix=b/repo/',
+          metadata.entryTree, tree, '--'], env)
+        stageDiff = 'stage.diff'
+        if (metadata.armBaselineTree) {
+          if (metadata.armBaselineTree !== metadata.entryTree) throw new Error('Invalid arm baseline tree.')
+          await copyFile(join(out, stageDiff), diff)
+        }
       }
-      const build = await command('npm', ['run', 'build'], { cwd: join(repo, 'frontend'), env })
-      await writeFile(join(out, 'evidence', 'frontend-build.log'), build.output)
-      requireSuccess(build, 'frontend build')
+      const steps = ['api', 'frontend', 'mcp'].map(part => ({
+        part, args: ['ci', '--no-audit', '--no-fund'], label: part + ' npm ci', log: part + '-install.log',
+      }))
+      steps.push({ part: 'frontend', args: ['run', 'build'], label: 'frontend build', log: 'frontend-build.log' })
+      const execute = (root, step) => command('npm', step.args, { cwd: join(root, step.part), env })
+        .catch(error => ({ code: error.code, output: error.message }))
+      for (const [index, step] of steps.entries()) {
+        const result = await execute(repo, step)
+        const log = join('evidence', step.log)
+        await writeFile(join(out, log), result.output)
+        if (result.code === 0) continue
+        try {
+          if (metadata.entryTree) {
+            startingTree = join(scratch, 'starting-tree')
+            const options = { cwd: source, env: { ...env, GIT_INDEX_FILE: join(scratch, 'starting-index') } }
+            requireSuccess(await command('git', ['read-tree', metadata.entryTree], options), 'Read stage entry tree')
+            requireSuccess(await command('git', ['checkout-index', '--all', '--prefix=' + startingTree + '/'], options), 'Copy stage entry tree')
+          }
+          for (const prerequisite of steps.slice(0, index + 1)) {
+            const control = await execute(startingTree, prerequisite)
+            await writeFile(join(out, 'evidence', 'baseline-' + prerequisite.log), control.output)
+            requireSuccess(control, prerequisite.label)
+          }
+          armFailure = log
+          blocked = 'The arm failed ' + step.label + '. See ' + log + '.'
+        } catch (error) {
+          blocked = 'The evaluator failed on the starting tree while checking ' + step.label + '. ' + briefReason(error)
+        }
+        break
+      }
     } catch (error) {
       blocked = briefReason(error)
     }
@@ -177,9 +235,10 @@ export async function run({ chain, stage, source, out, metadata = {}, suiteCache
         try { suite = (await import(pathToFileURL(join(config.dir, 'tests/index.mjs')).href)).default }
         catch (error) { loadError = briefReason(error) }
       }
-      for (const { id, verify } of config.requirements) {
+      for (const { id, verify, mandatory } of config.requirements) {
         const evidence = []
-        if (!blocked || await lstat(diff).then(() => true, () => false)) evidence.push('arm.diff')
+        if (verify === 'rubric' && stageDiff) evidence.push(stageDiff)
+        else if (!blocked || await lstat(diff).then(() => true, () => false)) evidence.push('arm.diff')
         const record = { verify, status: 'error', reason: '', evidence }
         results[id] = record
         const evidencePath = name => {
@@ -192,6 +251,10 @@ export async function run({ chain, stage, source, out, metadata = {}, suiteCache
           record.reason = 'The run metadata does not record the stage 3 change message.'
         } else if (loadError || (verify === 'test' && !suite[id])) {
           record.reason = loadError || 'The requirement has no registered test.'
+          if (armFailure && mandatory) {
+            record.status = 'fail'
+            evidence.push(armFailure)
+          }
         } else {
           try {
             let ordinal = 0

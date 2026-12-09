@@ -34,6 +34,7 @@ const scrub = text => text.replace(identifiable, '[redacted]')
   .replace(/(^|[\s"'(<])(?:\/private)?\/(?:Users|home|tmp|var)\/[^\s"'<>]+/gmu, '$1[path]')
 const hasIdentity = text => text.search(identifiable) !== -1
 const validScore = score => [0, 1, 2].includes(score)
+const missingEvidence = item => item.missingEvidence ?? !item.files.length
 
 function diffFor(raw, select) {
   return raw.split(/(?=^diff --git )/mu).flatMap(section => {
@@ -75,7 +76,8 @@ async function build(source, root, arm) {
   const { items, scale } = await yaml(join(tasks, 'chain-' + result.chain, 'stage-' + result.stage, 'rubric.yaml'))
   const label = randomUUID()
   const evidence = join(root, 'evidence', label)
-  const raw = await readFile(join(source, 'arm.diff'), 'utf8')
+  const readText = file => readFile(file, 'utf8')
+  const raw = await optional(join(source, 'stage.diff'), readText) ?? await optional(join(source, 'arm.diff'), readText) ?? ''
   await mkdir(evidence, { recursive: true })
   const blind = []
   for (const item of items) {
@@ -90,7 +92,8 @@ async function build(source, root, arm) {
         record.files.push('changes.diff')
       }
     }
-    for (const name of screenshots[item.id] ?? []) {
+    const expectedScreenshots = screenshots[item.id] ?? []
+    for (const name of expectedScreenshots) {
       const file = 'evidence/' + item.id + '-' + name + '.png'
       if (!result.results[item.id]?.evidence?.includes(file)) continue
       const path = await realpath(join(source, file))
@@ -99,6 +102,14 @@ async function build(source, root, arm) {
       record.files.push(name + '.png')
     }
     if (item.id === 'C2R2.7') record.unjudged = 'The requested transcript cannot be included in blind evidence.'
+    record.missingEvidence = Boolean(record.unjudged) ||
+      (Boolean(filterDiff[item.id]) && !record.files.includes('changes.diff')) ||
+      expectedScreenshots.some(name => {
+        if (item.id === 'R3.10' && ['garmin', 'watch-settings'].includes(name)) {
+          return !['garmin.png', 'watch-settings.png'].some(file => record.files.includes(file))
+        }
+        return !record.files.includes(name + '.png')
+      })
     blind.push(record)
   }
   await json(join(evidence, 'items.json'), blind)
@@ -154,26 +165,51 @@ async function judge(root, label, model) {
     }
     await json(output, scores)
   }
+  const coverage = new Map()
+  for (const file of (await readdir(scoreDir)).filter(file => file.endsWith('.json'))) {
+    const { label, arm } = await readJSON(join(root, 'private', file))
+    const items = await readJSON(join(root, 'evidence', label, 'items.json'))
+    const scores = await readJSON(join(scoreDir, file))
+    if (!coverage.has(arm)) coverage.set(arm, { judged: 0, unjudged: 0, missing: 0 })
+    const counts = coverage.get(arm)
+    for (const item of items) {
+      counts[scores[item.id]?.status === 'judged' ? 'judged' : 'unjudged']++
+      if (missingEvidence(item)) counts.missing++
+    }
+  }
+  await writeFile(join(root, 'private', 'coverage.md'), [
+    '| Arm | Judged | Unjudged | Missing evidence |',
+    '| --- | ---: | ---: | ---: |',
+    ...[...coverage].sort(([left], [right]) => left.localeCompare(right))
+      .map(([arm, { judged, unjudged, missing }]) => `| ${arm} | ${judged} | ${unjudged} | ${missing} |`),
+    '',
+  ].join('\n'), { mode: 0o600 })
 }
 
 async function audit(root, sheet) {
   const candidates = []
+  const selected = new Set()
   for (const file of await readdir(join(root, 'scores'))) {
     if (!file.endsWith('.json')) continue
     const label = file.slice(0, -5)
     const results = await readJSON(join(root, 'scores', file))
     const evidence = join(root, 'evidence', label)
     for (const item of await readJSON(join(evidence, 'items.json'))) {
-      if (results[item.id]?.status === 'judged') candidates.push({ item, evidence, label })
+      const entry = { item, evidence, label }
+      const judged = results[item.id]?.status === 'judged'
+      if (judged) candidates.push(entry)
+      if (!judged || missingEvidence(item)) selected.add(entry)
     }
   }
-  if (!candidates.length) throw new Error('No judged items are available for audit.')
+  const count = Math.ceil(candidates.length / 4)
+  for (let i = 0; i < count; i++) selected.add(candidates.splice(randomInt(candidates.length), 1)[0])
+  if (!selected.size) throw new Error('No rubric items are available for audit.')
   await mkdir(sheet, { mode: 0o700 })
   const items = []
   const key = {}
-  const count = Math.ceil(candidates.length / 4)
-  for (let i = 0; i < count; i++) {
-    const [{ item, evidence, label }] = candidates.splice(randomInt(candidates.length), 1)
+  const shuffled = [...selected]
+  while (shuffled.length) {
+    const [{ item, evidence, label }] = shuffled.splice(randomInt(shuffled.length), 1)
     const id = randomUUID()
     await mkdir(join(sheet, id))
     for (const file of item.files) await copyFile(join(evidence, item.id, file), join(sheet, id, file))
@@ -195,14 +231,15 @@ async function compare(root, file) {
     const original = key[item.id]
     if (!original || ids.has(item.id) || !validScore(item.score)) throw new Error('Enter one score from 0 to 2 for each audit item.')
     ids.add(item.id)
-    const judge = (await readJSON(join(root, 'scores', original.label + '.json')))[original.item].score
+    const judge = (await readJSON(join(root, 'scores', original.label + '.json')))[original.item]?.score ?? null
     comparisons.push({ id: item.id, human: item.score, judge })
   }
   if (ids.size !== Object.keys(key).length) throw new Error('The audit sheet is incomplete.')
-  const total = ids.size
-  const exact = comparisons.filter(item => item.human === item.judge).length
-  const meanAbsoluteDifference = comparisons.reduce((sum, item) => sum + Math.abs(item.human - item.judge), 0) / total
-  await json(join(dirname(file), 'agreement.json'), { total, exact, agreement: exact / total, meanAbsoluteDifference, comparisons })
+  const paired = comparisons.filter(item => item.judge !== null)
+  const total = paired.length
+  const exact = paired.filter(item => item.human === item.judge).length
+  const meanAbsoluteDifference = total ? paired.reduce((sum, item) => sum + Math.abs(item.human - item.judge), 0) / total : null
+  await json(join(dirname(file), 'agreement.json'), { total, exact, agreement: total ? exact / total : null, meanAbsoluteDifference, comparisons })
 }
 
 function uuid(value) {

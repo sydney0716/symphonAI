@@ -3,6 +3,7 @@ import { createInterface } from 'node:readline'
 import { spawn } from 'node:child_process'
 import { join } from 'node:path'
 import { now } from './common.mjs'
+import { armProcess } from './isolation/index.mjs'
 
 export function armEnvironment(home) {
   const { PATH, LANG, LC_ALL, TZ, TMPDIR } = process.env
@@ -22,26 +23,19 @@ export async function signIn(kind, template, home) {
   })
 }
 
-export function cliCommand({ kind, model, effort }, home, session) {
+function cliCommand({ kind, model, effort }, home, cwd, session) {
   if (!model || !effort) throw new Error('Set the CLI model and effort in arms.yaml.')
-  const env = armEnvironment(home)
   if (kind === 'claude') {
-    env.CLAUDE_CONFIG_DIR = join(home, '.claude')
-    return {
-      program: 'claude', env,
-      args: ['-p', '--verbose', '--output-format', 'stream-json', '--model', model, '--effort', effort,
+    return armProcess('claude', home, cwd,
+      ['-p', '--verbose', '--output-format', 'stream-json', '--model', model, '--effort', effort,
         '--dangerously-skip-permissions', '--disallowedTools', 'WebFetch,WebSearch', '--strict-mcp-config',
-        ...(session ? ['--resume', session] : [])],
-    }
+        ...(session ? ['--resume', session] : [])])
   }
-  env.CODEX_HOME = join(home, '.codex')
-  return {
-    program: 'codex', env,
-    args: ['exec', ...(session ? ['resume'] : []), '--json', '--ignore-user-config', '--ignore-rules', '-m', model,
+  return armProcess('codex', home, cwd,
+    ['exec', ...(session ? ['resume'] : []), '--json', '--ignore-user-config', '--ignore-rules', '-m', model,
       '-c', 'model_reasoning_effort=' + JSON.stringify(effort), '-c', 'web_search="disabled"',
       '-c', 'approval_policy="never"', '-c', 'sandbox_mode="workspace-write"',
-      '-c', 'sandbox_workspace_write.network_access=true', ...(session ? [session] : []), '-'],
-  }
+      '-c', 'sandbox_workspace_write.network_access=true', ...(session ? [session] : []), '-'])
 }
 
 function resetTime(value) {
@@ -91,7 +85,7 @@ function tokens(source, mapping) {
 }
 
 export async function cliTurn(arm, home, cwd, text, session, { onChild, textOutput, usageOutput, protectedPath }) {
-  const { program, args, env } = cliCommand(arm, home, session)
+  const { program, args, env } = cliCommand(arm, home, cwd, session)
   const child = spawn(program, args, { cwd, env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] })
   onChild(child)
   child.stdin.on('error', () => {})

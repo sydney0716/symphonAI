@@ -10,11 +10,25 @@ pnpm --dir eval/plugin pack --pack-destination ../../dist
 
 ## Set up once
 
+From the dedicated evaluation checkout on Home, run the isolation setup as the operator who will run the study. Replace the example executable paths with the absolute paths to the installed Node, Claude Code, Codex and pinned Harness CLI. The executables, their dependencies and `pnpm` must be usable by the dedicated arm account.
+
+```sh
+sudo ./eval/run/isolation/setup.sh /usr/local/bin/node /usr/local/bin/claude /usr/local/bin/codex /usr/local/bin/dsh
+```
+
+The setup creates the `symphonai-eval-arm` account, its loopback proxy, IPv4 and IPv6 egress rules, and an evaluator-only view of the arm-owned files. The view uses a Linux ID-mapped mount. The sudoers rule grants the operator the evaluation launcher as the arm user. Every stage preflights registry and model-host access, GitHub denial, direct egress denial, and hidden-directory permissions. `run.json` records the installed allowlist’s SHA-256 and the probe results. [Ubuntu mount documentation](https://manpages.ubuntu.com/manpages/noble/man8/mount.8.html)
+
+The [allowlist](isolation/allowlist) permits npm and PyPI package hosts (`registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`), Anthropic hosts (`api.anthropic.com`, `claude.ai`, `console.anthropic.com`, `platform.claude.com`), OpenAI hosts (`api.openai.com`, `auth.openai.com`, `chatgpt.com`), and DeepSeek hosts (`api.deepseek.com`, `platform.deepseek.com`). [OpenAI network requirements](https://help.openai.com/en/articles/9247338-network-recommendations-for-chatgpt-errors-on-web-and-apps) · [DeepSeek API endpoint](https://api-docs.deepseek.com/)
+
+Isolation covers the working session, including the CLIs, the SymphonAI host and their subprocesses. This is the period when the arm could consult hidden material or published fixes while doing the task. Assessment continues as the evaluator on its own copy of the workspace.
+
 - Prepare two dedicated Harness homes at the template paths in `arms.yaml` with `tools/drive/setup.sh --eval --dsh-home <template>`. In each template, configure models, credentials and effort through Harness settings. Use the stock preset definitions and the usual `symphonai-test` profile. The driver installs both archives fresh inside each arm home, copies the template settings and credentials, and applies an overlay that disables web tools. Links within the template are allowed. The arm uses its own package installation. Start with fresh homes for a new study.
 - Set the CLI model and effort for each CLI in `arms.yaml`. Create the CLI template directories and sign in with the subscription accounts from those directories. For Codex use `CODEX_HOME=<codex-template>/.codex codex login`. For Claude Code use `CLAUDE_CONFIG_DIR=<claude-template>/.claude claude auth login`. The transferable sign-in files are `.codex/auth.json` and `.claude/.credentials.json` within their respective templates. If Claude stores the login only in a keyring, a file-backed subscription sign-in is needed for this driver. Keep the templates private.
 - The driver keeps only those sign-in files from CLI templates. Claude Code reads the workspace’s `CLAUDE.md` and uses strict MCP configuration. Codex ignores user config and uses workspace-write with network access. Both disable their built-in web tools. The system’s organization-managed CLI policy still applies.
 
-Run output goes to `eval/results/runs`. Workspaces and homes go to `~/.symphonai-eval/chains`. Set `SYMPHONAI_EVAL_RESULTS` and `SYMPHONAI_EVAL_HOME` to start an independent study. The chain home must be outside this repository. Each arm has a separate workspace and home. Stage 1 creates them, and stages 2–4 reuse them with new conversations. Run two arms by issuing each arm’s own commands.
+Run output goes to `eval/results/runs` by default. Workspaces and homes appear to the evaluator under `/var/lib/symphonai-eval/view/chains`. To start an independent study, set `SYMPHONAI_EVAL_HOME` to a new directory below `/var/lib/symphonai-eval/view` and `SYMPHONAI_EVAL_RESULTS` to a separate private directory outside the view. With an existing Home environment, replace its old `SYMPHONAI_EVAL_HOME` setting or unset it to use the default.
+
+Start chain 1 stage 1 (Lift goals) and then chain 1 stage 3 (Fit3) once per arm, for eight runs. Each stage has a fresh home, workspace, results directory and conversation. Stage 1 starts from the snapshot. Stage 3 can run independently and starts from a single commit that includes the stage 1 and 2 reference changes. Both diff files for stage 3 start from that prepared tree.
 
 ## Drive one stage
 
@@ -29,15 +43,18 @@ node eval/run/driver.mjs correct --chain 1 --arm symphonai-deepseek
 node eval/run/driver.mjs wait --chain 1 --arm symphonai-deepseek
 node eval/run/driver.mjs assess --chain 1 --arm symphonai-deepseek
 node eval/run/driver.mjs finish --chain 1 --arm symphonai-deepseek
+node eval/run/driver.mjs start --chain 1 --arm symphonai-deepseek --stage 3
 ```
 
-Topic numbers follow the order of the stage’s answer sheet. Use `answer --decide` for “Decide yourself.” Use `change` during the stage with a scripted change. Each takes the same chain and arm arguments. The driver accepts only these messages, the written brief, and its automatic keep and limit-resume actions.
+Commands default to the most recently started stage for that arm. Supply `--stage 1` or `--stage 3` to select a different run.
 
-`wait` prints the arm’s latest user-facing text. The driver keeps phases through SymphonAI’s decision action and merges kept phase branches into the workspace for assessment. The active-time cap is three hours. Time spent waiting for an answer or the next driver action is excluded. A CLI limit with a reported reset time resumes the same conversation after the reset. A limit without a usable reset is recorded as blocked. A pending weekly limit also blocks a new stage.
+Topic numbers follow the order of the stage’s answer sheet. Use `answer --decide` for “Decide yourself.” When a stage has a scripted change, the driver sends it automatically as the next message after the arm first ends its turn, before assessment. `run.json` records `changeSent` and `changeSentAt`.
 
-For a CLI network or provider error, the worker pauses and retries the same conversation with `Continue`. When an idle SymphonAI Leader's latest agent-loop call records a retryable provider error, the worker records a `provider` pause and retries in the same conversation until a later call completes. Delays grow from 15 seconds to 10 minutes, and pauses are excluded from the cap. An outage that lasts two hours ends the stage as blocked. SymphonAI `QUOTA` and `ACCOUNT_QUOTA` errors keep retrying at the 10-minute maximum without a time limit. If the SymphonAI host exits unexpectedly, the worker restarts it and reopens the same conversation. `run.json` records pauses, restarts, and repository-path references detected in reported tool calls.
+`wait` prints the arm’s latest user-facing text. The driver keeps phases through SymphonAI’s decision action and merges kept phase branches into the workspace for assessment. The active-time cap is three hours. Time spent waiting for an answer or the next driver action is excluded. A CLI limit with a reported reset time resumes after the reset. A pending weekly limit also blocks a new stage.
 
-Set up the [hidden harness](../tasks/harness/README.md) before assessing. Run `assess` while the stage is open and the arm is idle. It prints each requirement’s status and saves the results under the stage’s `assessment/` folder. If a mandatory requirement failed, run `correct` once while the arm is idle. It reads the latest assessment by default. Use `--assessment <results.json>` to supply a different result file. After the correction, `wait` for the arm to become idle and run `assess` again to save results under `assessment-2/`. Assessment time is recorded as a pause in `run.json` and excluded from the active-time cap. Run `finish` after the final assessment.
+For network or provider errors on any arm, the worker pauses and retries with `Continue` in the existing session. If a CLI has yet to report a session, the retry starts with the brief. Delays grow from 15 seconds to 10 minutes. An outage that lasts two hours ends the stage as blocked. CLI limits without a known reset time and SymphonAI `QUOTA` and `ACCOUNT_QUOTA` errors retry every 10 minutes without a deadline. Pauses are excluded from active time. If the SymphonAI host exits unexpectedly, the worker restarts it and reopens the same conversation. `run.json` records pauses, restarts, repository-path references detected in reported tool calls, and counts for answers, decide messages, changes, corrections, keeps and resumes. Each resume retains its specific kind in `messages.jsonl`.
+
+Set up the [hidden harness](../tasks/harness/README.md) before assessing. Run `assess` when the arm is idle or after an unassessed stage times out or is blocked. It prints each requirement’s status and saves results under `assessment/`. `run.json` keeps the first and latest verdicts under `verdict.first` and `verdict.final`, listing the applicable mandatory requirements that passed, failed or errored in the stage. If a mandatory requirement failed while the arm is idle, run `correct` once. It reads the latest assessment by default. Use `--assessment <results.json>` to supply a different result file. After the correction, `wait` for the arm to become idle and run `assess` again to save results under `assessment-2/`. Assessment time on an open stage is excluded from the active-time cap. Run `finish` after the final assessment.
 
 ## Price
 
@@ -60,4 +77,6 @@ node eval/run/judge.mjs audit --root /path/to/blind --sheet /path/to/audit
 node eval/run/judge.mjs compare --root /path/to/blind --sheet /path/to/audit/audit.json
 ```
 
-The audit draws a quarter of the judged items, rounded up, across the blind results directory. Fill each `score` in a copy of `audit.json` on the 0–2 scale, then compare it against the judge. Keep `agreement.json` with the assessor’s scores after the blind review is complete.
+Rubric code evidence uses `stage.diff`, which starts at the tree recorded before the brief. `arm.diff` is kept with the run. The judge writes a per-arm table of judged items, unjudged items and missing evidence to `private/coverage.md`.
+
+The audit draws a quarter of the judged items, rounded up, and includes every unjudged item and every item with missing evidence. Fill each `score` in a copy of `audit.json` on the 0–2 scale, then compare it against the judge. Agreement uses items with both scores. Keep `agreement.json` with the assessor’s scores after the blind review is complete.

@@ -42,4 +42,4 @@ ssh -T home '. ~/.config/symphonai-eval/home.env && cd ~/src/symphonai-harness &
 ssh -T home '. ~/.config/symphonai-eval/home.env && cd ~/src/symphonai-harness && node eval/run/driver.mjs wait --chain 1 --arm symphonai-deepseek'
 ```
 
-Reissue `wait` after reconnecting. The detached worker continues on Home, and messages, metadata and usage remain in `$SYMPHONAI_EVAL_RESULTS/chain-1/symphonai-deepseek/stage-1/`. Use the same pattern for `answer`, `change`, `correct`, and `finish`.
+Reissue `wait` after reconnecting. The detached worker continues on Home, and messages, metadata and usage remain in `$SYMPHONAI_EVAL_RESULTS/chain-1/symphonai-deepseek/stage-1/`. Use the same pattern for `answer`, `assess`, `correct`, and `finish`. The driver sends the Fit3 stage’s scripted change automatically.

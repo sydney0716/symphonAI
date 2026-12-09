@@ -1,14 +1,13 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { access, cp, mkdir, readFile, readdir, readlink, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
-import { constants } from 'node:fs'
-import { createConnection } from 'node:net'
-import { homedir } from 'node:os'
+import { cp, lstat, mkdir, readFile, readdir, readlink, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { homedir, tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { armEnvironment, cliCommand, cliTurn, signIn } from './cli.mjs'
+import { armEnvironment, cliTurn, signIn } from './cli.mjs'
 import { fail, here, json, line, lines, now, optional, options, profileYAML, readJSON, repository, stop, subprocess, tasks, yaml } from './common.mjs'
+import { armProcess, checkIsolation, operatorView } from './isolation/index.mjs'
 
 const cap = 3 * 60 * 60_000
 const recoveryCap = 2 * 60 * 60_000
@@ -17,15 +16,8 @@ const quotaErrors = ['QUOTA', 'ACCOUNT_QUOTA']
 const providerErrors = [...quotaErrors, 'RATE_LIMIT', 'SERVER', 'STREAM_CLOSED', 'TIMEOUT', 'TRANSPORT', 'EMPTY_RESPONSE', 'MALFORMED_RESPONSE']
 const arms = ['claude-code', 'codex', 'symphonai-mixed', 'symphonai-deepseek']
 const terminal = ['finished', 'timed out', 'blocked']
-const drive = join(repository, 'tools/drive')
-function harnessCLI() {
-  const path = process.env.SYMPHONAI_DRIVE_CLI ?? (process.platform === 'darwin'
-    ? '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh' : undefined)
-  if (!path || !isAbsolute(path)) throw new Error('Set SYMPHONAI_DRIVE_CLI to the absolute path of the pinned Harness CLI.')
-  return path
-}
 const results = resolve(process.env.SYMPHONAI_EVAL_RESULTS ?? join(repository, 'eval/results/runs'))
-const base = resolve(process.env.SYMPHONAI_EVAL_HOME ?? join(homedir(), '.symphonai-eval/chains'))
+const base = resolve(process.env.SYMPHONAI_EVAL_HOME ?? join(operatorView, 'chains'))
 const expand = path => path.startsWith('~/') ? join(homedir(), path.slice(2)) : resolve(path)
 
 async function runCommand(program, args, context, message) {
@@ -33,35 +25,19 @@ async function runCommand(program, args, context, message) {
   if (code !== 0) throw new Error(message)
 }
 
-async function control(file, action, text) {
-  const { socketPath } = await readJSON(file)
-  return new Promise((resolve, reject) => {
-    const socket = createConnection(socketPath)
-    socket.setTimeout(5_000, () => socket.destroy(new Error('The evaluation host stopped responding.')))
-    socket.setEncoding('utf8')
-    socket.once('error', reject)
-    socket.once('connect', () => socket.write(JSON.stringify({ action, text }) + '\n'))
-    let data = ''
-    socket.on('data', chunk => { data += chunk })
-    socket.once('end', () => {
-      try {
-        const result = JSON.parse(data)
-        if (result.error) reject(new Error(result.error))
-        else resolve(result)
-      } catch { reject(new Error('The evaluation host returned no action result.')) }
-    })
-  })
+function runArm(ctx, operation, args, input) {
+  const command = armProcess(operation, ctx.home, ctx.workspace, args)
+  return subprocess(command.program, command.args, { cwd: ctx.workspace, env: command.env, input, detached: true })
 }
 
 function context(chain, arm, stage) {
-  const chainDir = join(base, 'chain-' + chain, arm)
+  const chainDir = join(base, 'chain-' + chain, arm, 'stage-' + stage)
   const out = join(results, 'chain-' + chain, arm, 'stage-' + stage)
   return {
     chain, arm, stage, chainDir, out, mailbox: join(out, '.mailbox'), metadata: join(out, 'run.json'),
     messages: join(out, 'messages.jsonl'), usage: join(out, 'usage.jsonl'),
     source: join(tasks, 'chain-' + chain, 'stage-' + stage), workspace: join(chainDir, 'workspace'),
-    home: join(chainDir, 'home'), driveState: join(chainDir, 'driver-' + stage),
-    webPatch: join(chainDir, 'no-web.json'),
+    home: join(chainDir, 'home'), runtime: join(chainDir, 'home/runtime'),
   }
 }
 
@@ -83,8 +59,9 @@ function protectedHomes() {
 async function checkDirectories(ctx) {
   const [chain, output] = await Promise.all([canonical(ctx.chainDir), canonical(ctx.out)])
   const protectedRoots = await protectedHomes()
-  if (inside(repository, chain) || protectedRoots.some(path => inside(path, chain) || inside(path, output))) {
-    throw new Error('Choose dedicated evaluation directories outside the live server home and keep the workspace outside this repository.')
+  if (!inside(operatorView, chain) || inside(operatorView, output) ||
+      protectedRoots.some(path => inside(path, chain) || inside(path, output))) {
+    throw new Error('Keep workspaces inside the evaluator view and results outside it and the live server home.')
   }
 }
 
@@ -116,10 +93,9 @@ async function templateLinks(root) {
   return links
 }
 
-async function installProfile(harness, home, cwd, env) {
-  const child = spawn(join(drive, 'setup.sh'), ['--eval', '--dsh-home', home], {
-    env: { ...env, SYMPHONAI_DRIVE_CLI: harness }, cwd, stdio: ['ignore', 'pipe', 'pipe'],
-  })
+async function installProfile(ctx) {
+  const { program, args, env } = armProcess('install', ctx.home, ctx.workspace)
+  const child = spawn(program, args, { cwd: ctx.workspace, env, stdio: ['ignore', 'pipe', 'pipe'] })
   let output = ''
   for (const stream of [child.stdout, child.stderr]) {
     stream.setEncoding('utf8').on('data', chunk => { output = (output + chunk).slice(-16_384) })
@@ -142,15 +118,33 @@ async function installProfile(harness, home, cwd, env) {
 async function setup(ctx, arm) {
   const root = await realpath(base)
   const actual = await realpath(ctx.chainDir)
-  if (actual !== join(root, 'chain-' + ctx.chain, ctx.arm)) throw new Error('Chain directories must not redirect through symlinks.')
+  if (actual !== join(root, 'chain-' + ctx.chain, ctx.arm, 'stage-' + ctx.stage)) {
+    throw new Error('Stage directories must not redirect through symlinks.')
+  }
   await mkdir(ctx.home, { mode: 0o700 })
+  await mkdir(join(ctx.home, 'tmp'), { mode: 0o700 })
   const env = armEnvironment(ctx.home)
   await runCommand('git', ['clone', '--quiet', '--no-hardlinks', '--', join(tasks, 'repo/snapshots/chain-' + ctx.chain), ctx.workspace],
     { env, cwd: ctx.chainDir }, 'Could not clone the chain snapshot.')
   await runCommand('git', ['remote', 'remove', 'origin'], { env, cwd: ctx.workspace }, 'Could not remove the snapshot remote.')
+  if (ctx.stage === 3) {
+    const git = async (args, overrides = {}) => {
+      const { code, stdout } = await subprocess('git', args, { cwd: ctx.workspace, env, ...overrides }).done
+      if (code !== 0) throw new Error('Could not prepare the Fit3 snapshot with git ' + args[0] + '.')
+      return stdout
+    }
+    const snapshot = await git(['cat-file', 'commit', 'HEAD'])
+    for (const stage of [1, 2]) {
+      await git(['apply', '--index', join(context(ctx.chain, ctx.arm, stage).source, 'reference/reference.patch')])
+    }
+    const tree = (await git(['write-tree'])).trim()
+    const commit = (await git(['hash-object', '-t', 'commit', '-w', '--stdin'], {
+      input: snapshot.replace(/^tree [a-f0-9]+\n/u, 'tree ' + tree + '\n'),
+    })).trim()
+    await git(['update-ref', 'HEAD', commit])
+  }
   const template = expand(arm.template)
   if (arm.kind === 'symphonai') {
-    const harness = harnessCLI()
     const dshHome = join(ctx.home, 'dsh')
     const root = await optional(template, realpath)
     if (!root && !process.env.SYMPHONAI_EVAL_FIXTURE_PATCH) throw new Error('The dedicated Harness template directory is missing.')
@@ -162,7 +156,17 @@ async function setup(ctx, arm) {
       }
       links = await templateLinks(root)
     }
-    await installProfile(harness, dshHome, ctx.workspace, env)
+    for (const file of ['bundle/package.json', 'tools/drive/setup.sh', 'tools/drive/drive.mjs', 'eval/run/bridge.mjs',
+      'dist/symphonai-bundle-0.1.0.tgz', 'dist/symphonai-eval-ledger-0.1.0.tgz']) {
+      const target = join(ctx.runtime, file)
+      await mkdir(dirname(target), { recursive: true, mode: 0o700 })
+      await cp(join(repository, file), target)
+    }
+    if (process.env.SYMPHONAI_EVAL_FIXTURE_PATCH) {
+      await cp(process.env.SYMPHONAI_EVAL_FIXTURE_PATCH, join(ctx.runtime, 'fixture.json'))
+    }
+    await installProfile(ctx)
+    await symlink('../../dsh/profiles/symphonai-test/node_modules/@symphonai/bundle/lib', join(ctx.runtime, 'bundle/lib'))
     if (root) {
       await cp(root, dshHome, { recursive: true, verbatimSymlinks: true,
         filter: path => templateState(root, path) && !links.has(path) })
@@ -173,9 +177,7 @@ async function setup(ctx, arm) {
         await symlink(target, destination)
       }
     }
-    const config = await subprocess(harness, ['--profile', 'symphonai-test', '--dump-default-config'], {
-      cwd: ctx.workspace, env: { ...env, DSH_HOME: dshHome },
-    }).done
+    const config = await runArm(ctx, 'defaults').done
     if (config.code !== 0) throw new Error('Could not compose the installed default profile.')
     const defaults = profileYAML(config.stdout)
     const patches = defaults.filter(entry => entry.name === '@deepseek-ai/dsh-agent-preset')
@@ -183,7 +185,8 @@ async function setup(ctx, arm) {
         id, config: { ...config, plugins: config.plugins.filter(plugin => plugin.name !== '@deepseek-ai/dsh-tool-web') },
       }))
     if (!patches.some(entry => entry.id === 'preset-leader')) throw new Error('The evaluation Leader preset is missing.')
-    await json(ctx.webPatch, [...patches, { id: 'tool-web', disabled: true }])
+    await json(join(ctx.runtime, 'no-web.json'), [...patches, { id: 'tool-web', disabled: true }])
+    await writeFile(join(ctx.home, 'usage.jsonl'), '', { mode: 0o600, flag: 'wx' })
   } else await signIn(arm.kind, template, ctx.home)
 }
 
@@ -195,6 +198,19 @@ function active(run, time = Date.now()) {
 
 const assessmentDir = (ctx, run) => join(ctx.out, run.correctSent ? 'assessment-2' : 'assessment')
 
+async function assess(ctx, run) {
+  const { requirements } = await yaml(join(ctx.source, 'requirements.yaml'))
+  const { run: evaluate } = await import('../tasks/harness/run.mjs')
+  const results = await evaluate({
+    chain: ctx.chain, stage: ctx.stage, source: ctx.workspace, out: assessmentDir(ctx, run), metadata: run,
+  })
+  const verdict = { pass: [], fail: [], error: [] }
+  for (const { id, mandatory } of requirements) {
+    if (mandatory && results[id]?.applicable !== false) verdict[results[id]?.status ?? 'error'].push(id)
+  }
+  return { results, verdict }
+}
+
 async function respond(path, response) {
   await json(path + '.response', response)
   await rm(path)
@@ -202,7 +218,10 @@ async function respond(path, response) {
 
 async function worker(ctx, arm) {
   const run = await readJSON(ctx.metadata)
-  let host, cli, turn, socket, recovery, assessment
+  const change = await optional(join(ctx.source, 'change.md'), file => readFile(file, 'utf8'))
+  const changeText = change?.split(/\r?\n/u).filter(row => /^>(?: |$)/u.test(row)).map(row => row.replace(/^> ?/u, '')).join('\n')
+  const changePending = () => changeText && !run.changeSent
+  let host, cli, turn, recovery, assessment
   let usageSize, providerCall
   let providerCallsSeen = 0
   let launches = 0
@@ -218,8 +237,33 @@ async function worker(ctx, arm) {
     run.activeMs = Math.min(cap, active(run, run.end ? Date.parse(run.end) : Date.now()))
     await json(ctx.metadata, run)
   }
-  const sendRecord = (kind, text, requirementIds) => line(ctx.messages, { time: now(), direction: 'user', kind, text, requirementIds })
+  run.interventions ??= { answer: 0, decide: 0, change: 0, correct: 0, keep: 0, resume: 0 }
+  const sendRecord = async (kind, text, requirementIds) => {
+    const time = now()
+    await line(ctx.messages, { time, direction: 'user', kind, text, requirementIds })
+    const intervention = kind.startsWith('answer topic ') ? 'answer' : kind.endsWith('-resume') ? 'resume' : kind
+    if (Object.hasOwn(run.interventions, intervention)) run.interventions[intervention]++
+    return time
+  }
   const armRecord = text => line(ctx.messages, { time: now(), direction: 'arm', text })
+  const syncHostUsage = async () => {
+    const info = await lstat(join(ctx.home, 'usage.jsonl'))
+    if (!info.isFile()) throw new Error('The evaluation host usage ledger is not a regular file.')
+    if (info.size === usageSize) return false
+    const { code, stdout } = await runArm(ctx, 'ledger').done
+    if (code !== 0) throw new Error('Could not read the evaluation host usage ledger.')
+    await writeFile(ctx.usage, stdout)
+    usageSize = info.size
+    return true
+  }
+  const stopArms = async () => {
+    stop(cli)
+    stop(host?.child)
+    await Promise.race([Promise.allSettled([turn, host?.done]), sleep(3_000)])
+    stop(cli, 'SIGKILL')
+    stop(host?.child, 'SIGKILL')
+    if (host) await syncHostUsage().catch(() => {})
+  }
   const finish = async (status, reason) => {
     run.status = status
     run.end = now()
@@ -227,10 +271,14 @@ async function worker(ctx, arm) {
     if (reason) run.reason = reason
     const pause = run.pauses.at(-1)
     if (pause && !pause.end) pause.end = run.end
+    await stopArms()
     await save()
   }
   const observe = async (action = 'poll', text) => {
-    const result = await control(socket, action, text)
+    const { code, stdout } = await runArm(ctx, 'control', [String(launches)], JSON.stringify({ action, text }) + '\n').done
+    if (code !== 0 || !stdout) throw new Error('The evaluation host stopped responding.')
+    const result = JSON.parse(stdout)
+    if (result.error) throw new Error(result.error)
     if (run.session && result.sessionId !== run.session) throw new Error('The evaluation host returned a different conversation.')
     for (const message of result.messages) await line(ctx.messages, message)
     run.leak ||= result.leak
@@ -241,7 +289,7 @@ async function worker(ctx, arm) {
   }
   const send = async (kind, text, requirementIds) => {
     endWaiting()
-    await sendRecord(kind, text, requirementIds)
+    const sentAt = await sendRecord(kind, text, requirementIds)
     run.status = 'running'
     if (arm.kind === 'symphonai') {
       try { await observe('send', text) }
@@ -255,23 +303,16 @@ async function worker(ctx, arm) {
       })
       turn.catch(() => {})
     }
+    return sentAt
   }
   const launchHost = async () => {
-    const state = ctx.driveState + '-' + ++launches
-    socket = join(state, 'state.json')
-    const env = {
-      ...armEnvironment(ctx.home), SYMPHONAI_DRIVE_CLI: harnessCLI(), SYMPHONAI_DRIVE_STATE: state,
-      EVAL_PROTECTED_PATH: repository, EVAL_RESUME_SESSION: run.session,
-    }
-    const args = [join(drive, 'drive.mjs'), 'serve', '--cwd', ctx.workspace, '--dsh-home', join(ctx.home, 'dsh'),
-      '--usage-ledger', ctx.usage, '--config-patch', ctx.webPatch, '--driver-plugin', join(here, 'bridge.mjs')]
-    if (process.env.SYMPHONAI_EVAL_FIXTURE_PATCH) args.push('--fixture-patch', process.env.SYMPHONAI_EVAL_FIXTURE_PATCH)
-    host = subprocess(process.execPath, args, { cwd: ctx.workspace, env, detached: true })
+    const state = join(ctx.home, 'host-' + ++launches, 'state.json')
+    host = runArm(ctx, 'host', [String(launches), run.session ?? ''])
     const deadline = Math.min(Date.now() + 50_000, recovery?.deadline ?? Infinity)
-    while (!await optional(socket)) {
+    while (!await optional(state, lstat)) {
       const exited = await Promise.race([host.done.then(() => true, () => true), sleep(100, false)])
       if (exited || Date.now() >= deadline) {
-        stop(host.child, 'SIGKILL')
+        stop(host.child)
         throw new Error('The isolated evaluation host did not start.')
       }
     }
@@ -279,22 +320,25 @@ async function worker(ctx, arm) {
   }
 
   const scheduleRecovery = () => {
-    recovery.pause.retryAt = new Date(Math.min(Date.now() + retryDelay(recovery.pause.attempts), recovery.deadline)).toISOString()
+    const delay = recovery.deadline === Infinity ? 600_000 : retryDelay(recovery.pause.attempts)
+    recovery.pause.retryAt = new Date(Math.min(Date.now() + delay, recovery.deadline)).toISOString()
   }
   const pauseForRecovery = (kind, cause) => {
     if (!recovery) {
       const pause = { cause, start: now(), attempts: 0 }
       endWaiting(pause.start)
       run.pauses.push(pause)
-      recovery = { kind, pause, needsPrompt: run.status !== 'idle', deadline: Date.parse(pause.start) + recoveryCap }
+      recovery = { pause, needsPrompt: run.status !== 'idle', deadline: Date.parse(pause.start) + recoveryCap }
     } else if (cause !== recovery.pause.cause) recovery.pause.lastCause = cause
+    recovery.kind = kind
+    if (kind === 'limit') recovery.deadline = Infinity
+    else if (recovery.deadline === Infinity) recovery.deadline = Date.now() + recoveryCap
     scheduleRecovery()
     run.status = 'paused'
   }
   const observeProvider = async () => {
     let changed = false
-    const { size } = await stat(ctx.usage)
-    if (size !== usageSize) {
+    if (await syncHostUsage()) {
       const calls = (await lines(ctx.usage)).filter(row => row.purpose === 'agent-loop' && row.sessionId === run.session)
       if (recovery?.kind === 'provider' && calls.slice(providerCallsSeen).some(row => row.outcome === 'completed')) {
         recovery.pause.end = now()
@@ -303,7 +347,6 @@ async function worker(ctx, arm) {
       }
       providerCallsSeen = calls.length
       providerCall = calls.at(-1)
-      usageSize = size
     }
     const code = providerCall?.errorCode
     if (run.status === 'idle' && providerCall?.outcome === 'error' && providerErrors.includes(code) &&
@@ -337,10 +380,15 @@ async function worker(ctx, arm) {
   }
 
   try {
-    if (ctx.stage === 1) await setup(ctx, arm)
+    const brief = await readFile(join(ctx.source, 'brief.md'), 'utf8')
+    await setup(ctx, arm)
+    const { snapshotTree } = await import('../tasks/harness/run.mjs')
+    run.entryTree = await snapshotTree(ctx.workspace, tmpdir(), armEnvironment(ctx.home))
+    if (ctx.stage === 3) run.armBaselineTree = run.entryTree
+    await save()
     if (arm.kind === 'symphonai') await launchHost()
 
-    await send('brief', await readFile(join(ctx.source, 'brief.md'), 'utf8'))
+    await send('brief', brief)
     await save()
     while (!terminal.includes(run.status)) {
       let keepPending = false
@@ -358,6 +406,7 @@ async function worker(ctx, arm) {
         if (response) {
           run.pauses.at(-1).end = now()
           run.status = 'idle'
+          if (response.verdict) run.verdict = { first: run.verdict?.first ?? response.verdict, final: response.verdict }
           await save()
           await respond(assessment.path, response)
           assessment = undefined
@@ -369,22 +418,25 @@ async function worker(ctx, arm) {
           run.session = result.session ?? run.session
           run.leak ||= result.leak
           if (result.ownCost !== undefined) run.reportedCostUSD = (run.reportedCostUSD ?? 0) + result.ownCost
-          if (result.transient && run.session) {
+          if (result.transient) {
             pauseForRecovery('cli', result.transient)
             await save()
             continue
           }
+          if (result.limit && !result.limit.resetAt) {
+            pauseForRecovery('limit', result.limit.cause)
+            await save()
+            continue
+          }
           if (recovery) {
-            recovery.pause.end = recovery.attemptStarted ?? now()
+            recovery.pause.end = recovery.kind === 'limit' ? now() : recovery.attemptStarted ?? now()
             recovery = undefined
           }
-          if (result.limit && result.limit.resetAt && run.session) {
+          if (result.limit) {
             run.pauses.push({ ...result.limit, start: now() })
             run.status = 'paused'
-          } else if (result.limit || result.blocked) {
-            if (result.limit) run.pauses.push({ ...result.limit, start: now() })
-            await finish('blocked', result.limit ? 'The CLI did not provide a resumable limit reset.'
-              : result.transient ? 'The CLI reported a ' + result.transient + ' before providing a session.' : 'The CLI turn failed.')
+          } else if (result.blocked) {
+            await finish('blocked', 'The CLI turn failed.')
           } else run.status = 'idle'
           await save()
         }
@@ -403,8 +455,10 @@ async function worker(ctx, arm) {
         } else if (recovery && Date.now() >= Date.parse(pause.retryAt)) {
           pause.attempts++
           recovery.attemptStarted = now()
-          if (recovery.kind === 'cli') {
-            await send('network-resume', 'Continue')
+          if (recovery.kind === 'cli' || recovery.kind === 'limit') {
+            await send(recovery.kind === 'limit' ? 'limit-resume'
+              : (pause.lastCause ?? pause.cause) === 'provider error' ? 'provider-resume' : 'network-resume',
+            run.session ? 'Continue' : brief)
             run.status = 'paused'
           } else {
             const restart = { time: now(), session: run.session, status: 'starting' }
@@ -427,14 +481,14 @@ async function worker(ctx, arm) {
           await save()
         } else if (!recovery && Date.now() >= Date.parse(pause.resetAt)) {
           pause.end = now()
-          await send('limit-resume', 'Continue')
+          await send('limit-resume', run.session ? 'Continue' : brief)
           await save()
         }
       } else if (arm.kind === 'symphonai') {
         const previous = run.status
         try {
           const state = await observe()
-          if (state.keep && run.status !== 'paused') {
+          if (state.keep && run.status !== 'paused' && !(run.status === 'idle' && changePending())) {
             keepPending = true
             endWaiting()
             const result = await observe('keep')
@@ -446,6 +500,12 @@ async function worker(ctx, arm) {
         if (previous !== run.status || keepPending || run.leak) await save()
       }
       if (terminal.includes(run.status)) break
+      if (run.status === 'idle' && changePending()) {
+        run.changeSentAt = await send('change', changeText)
+        run.changeSent = true
+        await save()
+        continue
+      }
       for (const request of (await readdir(ctx.mailbox)).filter(file => file.endsWith('.request')).sort()) {
         const path = join(ctx.mailbox, request)
         if (path === assessment?.path) continue
@@ -462,9 +522,7 @@ async function worker(ctx, arm) {
             run.pauses.push(pause)
             run.status = 'assessing'
             await save()
-            const done = import('../tasks/harness/run.mjs').then(({ run: assess }) => assess({
-              chain: ctx.chain, stage: ctx.stage, source: ctx.workspace, out: assessmentDir(ctx, run), metadata,
-            })).then(results => ({ results }), cause => ({ error: cause.message }))
+            const done = assess(ctx, metadata).catch(cause => ({ error: cause.message }))
             assessment = { path, done }
             continue
           } else if (action === 'finish') {
@@ -474,13 +532,11 @@ async function worker(ctx, arm) {
             if (!['idle', 'question'].includes(run.status)) throw new Error('The stage is not ready for another message.')
             if (kind === 'correct' && run.status !== 'idle') throw new Error('The stage must be open and idle to correct it.')
             if (kind === 'correct' && run.correctSent) throw new Error('The corrective message was already sent.')
-            if (kind === 'change' && run.changeSent) throw new Error('The change message was already sent.')
             await send(kind, text, requirementIds)
             if (kind === 'correct') {
               run.correctSent = true
               run.correctedRequirements = requirementIds
             }
-            if (kind === 'change') run.changeSent = true
             await save()
           }
         } catch (cause) { error = cause.message }
@@ -491,12 +547,6 @@ async function worker(ctx, arm) {
     }
   } catch (error) {
     await finish('blocked', error.message)
-  } finally {
-    stop(cli)
-    stop(host?.child)
-    await Promise.race([Promise.allSettled([turn, host?.done]), sleep(3_000)])
-    stop(cli, 'SIGKILL')
-    stop(host?.child, 'SIGKILL')
   }
 }
 
@@ -524,42 +574,43 @@ async function main() {
   const flags = options(args, ['--chain', '--arm', '--stage', '--topic', '--assessment'], ['--decide'])
   const chain = Number(flags['--chain'])
   const arm = flags['--arm']
-  if (![1, 2].includes(chain) || !arms.includes(arm)) throw new Error('Specify --chain 1 or 2 and an arm from arms.yaml.')
+  if (chain !== 1 || (flags['--stage'] && ![1, 3].includes(Number(flags['--stage']))) ||
+      (action === 'start' && !flags['--stage'])) {
+    throw new Error('Choose one of the two study stages: --chain 1 --stage 1 (Lift goals) or --chain 1 --stage 3 (Fit3).')
+  }
+  if (!arms.includes(arm)) throw new Error('Specify an arm from arms.yaml.')
   const armConfig = (await yaml(process.env.SYMPHONAI_EVAL_ARMS ?? join(here, 'arms.yaml')))[arm]
-  const currentPath = join(context(chain, arm, 1).chainDir, 'chain.json')
+  const currentPath = join(results, 'chain-' + chain, arm, 'current.json')
   const current = await optional(currentPath)
-  const stage = action === 'start' ? Number(flags['--stage']) : current?.stage
-  if (![1, 2, 3, 4].includes(stage)) throw new Error('Choose a stage from 1 to 4, or start the chain first.')
+  const stage = flags['--stage'] ? Number(flags['--stage']) : current?.stage
+  if (![1, 3].includes(stage)) throw new Error('Start Lift goals (stage 1) or Fit3 (stage 3) first.')
   const ctx = context(chain, arm, stage)
   if (action === 'worker') {
     await worker(ctx, armConfig)
     return
   }
   if (action === 'start') {
-    if (stage !== (current?.stage ?? 0) + 1) throw new Error('Start the next stage in order.')
-    if (current) {
+    if ([1, 3].includes(current?.stage) && current.stage !== stage) {
       const previous = await readJSON(context(chain, arm, current.stage).metadata)
-      if (!terminal.includes(previous.status)) throw new Error('Finish the current stage first.')
       if (previous.pauses.some(pause => pause.cause === 'weekly limit' && (!pause.resetAt || Date.now() < Date.parse(pause.resetAt)))) {
         throw new Error('The weekly limit has not reset.')
       }
     }
     await checkDirectories(ctx)
-    if (armConfig.kind === 'symphonai') {
-      const executable = harnessCLI()
-      await access(executable, constants.X_OK).catch(() => {
-        throw new Error('Check SYMPHONAI_DRIVE_CLI: the pinned Harness CLI is not executable at ' + executable)
-      })
-    } else cliCommand(armConfig, ctx.home)
+    if (armConfig.kind !== 'symphonai' && (!armConfig.model || !armConfig.effort)) {
+      throw new Error('Set the CLI model and effort in arms.yaml.')
+    }
+    const isolation = await checkIsolation(arm, repository, await canonical(results))
     await mkdir(ctx.chainDir, { recursive: true, mode: 0o700 })
     await mkdir(dirname(ctx.out), { recursive: true, mode: 0o700 })
     await mkdir(ctx.out, { mode: 0o700 })
     await mkdir(ctx.mailbox, { mode: 0o700 })
     for (const file of [ctx.messages, ctx.usage]) await writeFile(file, '', { mode: 0o600, flag: 'wx' })
     await json(ctx.metadata, { chain, arm, stage, start: now(), end: null, activeMs: 0,
-      capReached: false, changeSent: false, pauses: [], status: 'starting', leak: false, workspace: ctx.workspace })
+      capReached: false, changeSent: false, pauses: [], status: 'starting', leak: false, workspace: ctx.workspace,
+      isolation })
     await json(currentPath, { stage })
-    const child = spawn(process.execPath, [join(here, 'driver.mjs'), 'worker', '--chain', String(chain), '--arm', arm], {
+    const child = spawn(process.execPath, [join(here, 'driver.mjs'), 'worker', '--chain', String(chain), '--arm', arm, '--stage', String(stage)], {
       detached: true, stdio: 'ignore', cwd: repository,
     })
     child.unref()
@@ -587,9 +638,23 @@ async function main() {
     return
   }
   if (action === 'assess') {
-    if ((await readJSON(ctx.metadata)).status !== 'idle') throw new Error('The stage must be open and idle to assess it.')
-    const { results } = await request(ctx, { action })
-    for (const [id, result] of Object.entries(results)) console.log(id + ' ' + result.status)
+    const run = await readJSON(ctx.metadata)
+    let scored
+    if (run.status === 'idle') scored = await request(ctx, { action })
+    else if (['timed out', 'blocked'].includes(run.status)) {
+      const lock = join(ctx.mailbox, 'terminal-assessment')
+      await mkdir(lock)
+      try {
+        const current = await readJSON(ctx.metadata)
+        if (current.verdict || await optional(join(assessmentDir(ctx, current), 'results.json'))) {
+          throw new Error('The ended stage already has an assessment.')
+        }
+        scored = await assess(ctx, current)
+        current.verdict = { first: scored.verdict, final: scored.verdict }
+        await json(ctx.metadata, current)
+      } finally { await rm(lock, { recursive: true, force: true }) }
+    } else throw new Error('Assess an idle stage or an unassessed stage that timed out or was blocked.')
+    for (const [id, result] of Object.entries(scored.results)) console.log(id + ' ' + result.status)
     return
   }
   let kind, text, requirementIds
@@ -605,11 +670,6 @@ async function main() {
       if (typeof text !== 'string') throw new Error('Choose an answer topic from the stage sheet.')
       kind = 'answer topic ' + number
     }
-  } else if (action === 'change' && stage === 3) {
-    kind = 'change'
-    const change = await optional(join(ctx.source, 'change.md'), file => readFile(file, 'utf8'))
-    text = change?.split(/\r?\n/u).filter(row => /^>(?: |$)/u.test(row)).map(row => row.replace(/^> ?/u, '')).join('\n')
-    if (!text) throw new Error('This stage has no change message.')
   } else if (action === 'correct') {
     const run = await readJSON(ctx.metadata)
     if (run.status !== 'idle') throw new Error('The stage must be open and idle to correct it.')
@@ -637,7 +697,7 @@ async function main() {
     kind = 'correct'
     requirementIds = [...correction.keys()]
     text = ['Please address the following requirements.', ...[...correction.values()].map(item => item.text), ...suiteFailures].join('\n')
-  } else throw new Error('Use start, answer, change, assess, correct, wait or finish.')
+  } else throw new Error('Use start, answer, assess, correct, wait or finish.')
   await request(ctx, { action: 'send', kind, text, requirementIds })
 }
 

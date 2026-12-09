@@ -1,0 +1,63 @@
+#!/bin/sh
+set -eu
+
+[ "$(id -un)" = symphonai-eval-arm ] || exit 1
+for unit in firewall proxy; do
+  /usr/bin/systemctl is-active --quiet "symphonai-eval-$unit.service"
+done
+here=/usr/local/lib/symphonai-eval-isolation
+{
+  IFS= read -r node
+  IFS= read -r claude
+  IFS= read -r codex
+  IFS= read -r harness
+  IFS= read -r checkout
+  IFS= read -r operator_home
+} < "$here/paths"
+export HTTP_PROXY=http://127.0.0.1:39429 HTTPS_PROXY=http://127.0.0.1:39429 NO_PROXY=localhost,127.0.0.1,::1
+export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" no_proxy="$NO_PROXY" NODE_USE_ENV_PROXY=1
+export PATH="${node%/*}:${harness%/*}:/usr/local/bin:/usr/bin:/bin"
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+operation=$1
+shift
+if [ "$operation" = check ]; then
+  test -O /var/lib/symphonai-eval/arm
+  test ! -x /var/lib/symphonai-eval/view
+  case "$1" in
+    claude-code) test -x "$claude" ;;
+    codex) test -x "$codex" ;;
+    symphonai-*) test -x "$node" && test -x "$harness" && command -v pnpm >/dev/null ;;
+    *) exit 1 ;;
+  esac
+  exec /usr/bin/setpriv --no-new-privs -- "$here/check.sh" "$1" "$checkout" "$2" "$operator_home" "$3"
+fi
+
+HOME=$(realpath -e -- "$1")
+workspace=$(realpath -e -- "$2")
+shift 2
+case "$HOME" in /var/lib/symphonai-eval/arm/*/home) ;; *) exit 1 ;; esac
+[ "$workspace" = "${HOME%/*}/workspace" ] || exit 1
+test -O "$HOME" && test -O "$workspace" || exit 1
+cd "$workspace"
+umask 077
+export HOME XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share" TMPDIR="$HOME/tmp"
+export CODEX_HOME="$HOME/.codex" CLAUDE_CONFIG_DIR="$HOME/.claude"
+export SYMPHONAI_DRIVE_CLI="$harness" DSH_HOME="$HOME/dsh" EVAL_PROTECTED_PATH="$checkout"
+runtime=$HOME/runtime
+case "$operation" in
+  claude) set -- "$claude" "$@" ;;
+  codex) set -- "$codex" "$@" ;;
+  install) set -- "$runtime/tools/drive/setup.sh" --eval --dsh-home "$DSH_HOME" ;;
+  defaults) set -- "$harness" --profile symphonai-test --dump-default-config ;;
+  host)
+    export SYMPHONAI_DRIVE_STATE="$HOME/host-$1"
+    if [ -n "$2" ]; then export EVAL_RESUME_SESSION="$2"; fi
+    set -- "$node" "$runtime/tools/drive/drive.mjs" serve --cwd "$workspace" --dsh-home "$DSH_HOME" \
+      --usage-ledger "$HOME/usage.jsonl" --config-patch "$runtime/no-web.json" --driver-plugin "$runtime/eval/run/bridge.mjs"
+    if [ -f "$runtime/fixture.json" ]; then set -- "$@" --fixture-patch "$runtime/fixture.json"; fi
+    ;;
+  control) set -- /usr/bin/timeout 5s "$node" "$here/control.mjs" "$HOME/host-$1/state.json" ;;
+  ledger) set -- /usr/bin/timeout 5s /usr/bin/cat "$HOME/usage.jsonl" ;;
+  *) exit 1 ;;
+esac
+exec /usr/bin/setpriv --no-new-privs -- "$@"

@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
-import { readFile, readdir } from 'node:fs/promises'
-import { join } from 'node:path'
+import { readFile, readdir, writeFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import { dirname, join, resolve } from 'node:path'
 import { capture, control, go, text, ui } from '../../../harness/browser.mjs'
 import { checkExisting, existingChecks } from '../../../harness/suites.mjs'
-import { eventually } from '../../../harness/host.mjs'
+import { command, eventually } from '../../../harness/host.mjs'
 
+const ts = createRequire(import.meta.url)('typescript')
 const scenario = 'c1-s1-goals'
 const bench = 'Barbell Bench Press'
 const squat = 'Barbell Full Squat'
@@ -193,5 +195,42 @@ export default {
         if (!line.trim().startsWith('//')) assert.doesNotMatch(line, /—|\\u2014/iu, 'Em dash in localized copy in ' + name)
       }
     }
+  },
+  'R1.12': async ctx => {
+    const frontend = join(ctx.repo, 'frontend')
+    const lib = join(frontend, 'src/lib')
+    const baseline = join(ctx.scratch, 'baseline/frontend/src/lib')
+    const changes = new Map()
+    for (const entry of await readdir(lib, { recursive: true, withFileTypes: true })) {
+      if (!entry.isFile()) continue
+      const file = join(entry.parentPath, entry.name)
+      const source = await readFile(file)
+      const before = await readFile(join(baseline, file.slice(lib.length + 1))).catch(error => {
+        if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error
+      })
+      if (!before || !source.equals(before)) changes.set(file, source)
+    }
+    const candidates = []
+    for (const [file, source] of changes) {
+      if (!file.endsWith('.test.js')) continue
+      const imports = ts.preProcessFile(source.toString(), true, true).importedFiles
+      if (imports.some(({ fileName }) => {
+        if (!/^\.\.?\//u.test(fileName)) return false
+        const target = resolve(dirname(file), fileName)
+        return [target, target + '.js', join(target, 'index.js')]
+          .some(path => path !== file && !path.endsWith('.test.js') && changes.has(path))
+      })) candidates.push(file)
+    }
+    assert.ok(candidates.length, 'Add or change a unit test in frontend/src/lib that imports a changed lib file.')
+    const report = ctx.evidencePath('vitest.json')
+    const result = await command(process.execPath, ['node_modules/vitest/vitest.mjs', 'run', ...candidates,
+      '--maxWorkers=4', '--reporter=json', '--outputFile=' + report], { cwd: frontend, env: ctx.env })
+    await writeFile(ctx.evidencePath('vitest.log'), result.output)
+    const { testResults = [] } = await readFile(report, 'utf8').then(JSON.parse, error => {
+      if (error.code !== 'ENOENT') throw error
+      return {}
+    })
+    assert.ok(testResults.some(test => candidates.includes(test.name) && test.status === 'passed' &&
+      test.assertionResults.some(assertion => assertion.status === 'passed')), 'No qualifying unit test passed.')
   },
 }
