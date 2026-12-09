@@ -1,6 +1,45 @@
 #!/bin/sh
 set -eu
 
+tool_versions() {
+  "$1/node/bin/node" -e '
+    const { execFileSync } = require("node:child_process")
+    const { readFileSync, realpathSync } = require("node:fs")
+    const { join } = require("node:path")
+    const [root, manifest, arm] = process.argv.slice(1)
+    const commands = {
+      node: "node/bin/node", claude: "node/bin/claude", codex: "node/bin/codex",
+      pnpm: "node/bin/pnpm", dsh: "harness/bin/dsh",
+    }
+    const recorded = manifest && readFileSync(manifest, "utf8").split("\n")[6]
+    if (manifest && !recorded) throw new Error("Run isolation setup to record the tool versions.")
+    const versions = recorded ? JSON.parse(recorded) : {}
+    const installation = realpathSync(root) + "/"
+    const cli = arm === "claude-code" ? "claude" : arm
+    for (const [name, path] of Object.entries(commands)) {
+      if (recorded && (name === "claude" || name === "codex") && name !== cli) continue
+      const executable = join(root, path)
+      let version
+      try {
+        if (realpathSync(executable).startsWith(installation)) {
+          version = execFileSync(executable, ["--version"], {
+            cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5_000,
+          }).trim()
+        }
+      } catch {}
+      if (!version) throw new Error("Could not run the installed " + name + ".")
+      if (recorded && version !== versions[name]) throw new Error("The installed " + name + " version differs from setup.")
+      versions[name] = version
+    }
+    console.log(JSON.stringify(versions))
+  ' "$1" "${2-}" "${3-}"
+}
+
+if [ "$1" = versions ]; then
+  tool_versions "$2"
+  exit
+fi
+
 case "$1" in
   claude-code) hosts='api.anthropic.com' ;;
   codex) hosts='chatgpt.com' ;;
@@ -28,6 +67,7 @@ for arm in claude-code codex symphonai-mixed symphonai-deepseek; do
     exit 1
   fi
 done
+versions=$(tool_versions /opt/symphonai-eval "$6" "$1")
 
 probe() {
   /usr/bin/curl -q --silent --show-error --head --output /dev/null --write-out '%{http_connect} %{http_code}' \
@@ -52,4 +92,4 @@ if /usr/bin/curl -q --silent --head --noproxy '*' --connect-timeout 2 --max-time
   echo "The arm account can reach npm without the proxy." >&2
   exit 1
 fi
-printf '%s\n' '{"registry":"reachable","modelHosts":"reachable","github":"refused","hiddenFiles":"denied","otherArms":"denied","directNetwork":"denied"}'
+printf '{"registry":"reachable","modelHosts":"reachable","github":"refused","hiddenFiles":"denied","otherArms":"denied","directNetwork":"denied","versions":%s}\n' "$versions"

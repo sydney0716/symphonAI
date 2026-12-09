@@ -10,11 +10,13 @@ pnpm --dir eval/plugin pack --pack-destination ../../dist
 
 ## Set up once
 
-From the dedicated evaluation checkout on Home, run the isolation setup as the operator who will run the study. Replace the example executable paths with the absolute paths to the installed Node, Claude Code, Codex and pinned Harness CLI. The executables, their dependencies and `pnpm` must be usable by the arm accounts.
+From the dedicated evaluation checkout on Home, select the operator’s Node 24 installation with Claude Code, Codex and `pnpm` installed globally. Run the isolation setup as the operator who will run the study.
 
 ```sh
-sudo ./eval/run/isolation/setup.sh /usr/local/bin/node /usr/local/bin/claude /usr/local/bin/codex /usr/local/bin/dsh
+sudo ./eval/run/isolation/setup.sh "$(command -v node)"
 ```
+
+Run `pnpm install --frozen-lockfile` in the checkout before setup. Setup copies the selected Node installation to `/opt/symphonai-eval/node` and the checkout’s installed Harness and dependencies to `/opt/symphonai-eval/harness`. Each stage checks the tool versions and records them in `run.json`. Between runs, rerun setup after running `pnpm install` or upgrading Node, Claude Code, Codex, or `pnpm`.
 
 The setup creates `eval-claude-code`, `eval-codex`, `eval-symphonai-mixed`, and `eval-symphonai-deepseek`. Each owns its private directory at `/var/lib/symphonai-eval/<arm id>`. Each directory has a Linux ID-mapped evaluator view. All four accounts use the same allowlist proxy and IPv4 and IPv6 egress rules. The sudoers rule grants the operator the launcher as those four users. Every stage checks access to the registry and model hosts, denial of GitHub and direct egress, and denial of access to hidden directories and other arms’ workspaces. `run.json` records the allowlist’s SHA-256 and the probe results. [Ubuntu mount documentation](https://manpages.ubuntu.com/manpages/noble/man8/mount.8.html)
 

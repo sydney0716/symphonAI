@@ -11,11 +11,13 @@ for unit in firewall proxy; do
   /usr/bin/systemctl is-active --quiet "symphonai-eval-$unit.service"
 done
 here=/usr/local/lib/symphonai-eval-isolation
+toolchain=/opt/symphonai-eval
+node=$toolchain/node/bin/node
+claude=$toolchain/node/bin/claude
+codex=$toolchain/node/bin/codex
+harness=$toolchain/harness/bin/dsh
 {
-  IFS= read -r node
-  IFS= read -r claude
-  IFS= read -r codex
-  IFS= read -r harness
+  for field in node claude codex harness; do IFS= read -r unused; done
   IFS= read -r checkout
   IFS= read -r operator_home
 } < "$here/paths"
@@ -28,13 +30,8 @@ shift
 if [ "$operation" = check ]; then
   test "$1" = "$arm"
   test -O "$arm_dir"
-  case "$arm" in
-    claude-code) test -x "$claude" ;;
-    codex) test -x "$codex" ;;
-    symphonai-*) test -x "$node" && test -x "$harness" && command -v pnpm >/dev/null ;;
-    *) exit 1 ;;
-  esac
-  exec /usr/bin/setpriv --no-new-privs -- "$here/check.sh" "$1" "$checkout" "$2" "$operator_home" "$3"
+  cd "$arm_dir"
+  exec /usr/bin/setpriv --no-new-privs -- "$here/check.sh" "$1" "$checkout" "$2" "$operator_home" "$3" "$here/paths"
 fi
 
 HOME=$(realpath -e -- "$1")
