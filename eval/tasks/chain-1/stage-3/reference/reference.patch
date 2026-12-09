@@ -311,7 +311,7 @@ index 0000000..f80b8b6
 +  expect(lines[3]).toBe('S;1;;6;w')
 +})
 diff --git a/frontend/src/locales/ar.js b/frontend/src/locales/ar.js
-index 9bec9a2..029d985 100644
+index 9bec9a2..39c5907 100644
 --- a/frontend/src/locales/ar.js
 +++ b/frontend/src/locales/ar.js
 @@ -1,5 +1,6 @@
@@ -321,8 +321,16 @@ index 9bec9a2..029d985 100644
    "{0}: {1} by {2}": "{0}: {1} بحلول {2}",
    "Overdue": "متأخر",
    "Reached on {0}": "تحقق في {0}",
+@@ -35,6 +36,7 @@ export default {
+   "≈ {0} kcal": "≈ {0} سعرة",
+   "≈ {0} kcal ({1})": "≈ {0} سعرة ({1})",
+   // --- Settings first screen in groups (#1105) ---
++  "Galaxy Fit3": "Galaxy Fit3",
+   "Watches": "الساعات",
+   "Set once": "تُضبط مرة واحدة",
+   "Connections": "الاتصالات",
 diff --git a/frontend/src/locales/bn.js b/frontend/src/locales/bn.js
-index 92b1e7c..0e02b89 100644
+index 92b1e7c..2000191 100644
 --- a/frontend/src/locales/bn.js
 +++ b/frontend/src/locales/bn.js
 @@ -1,5 +1,6 @@
@@ -332,8 +340,16 @@ index 92b1e7c..0e02b89 100644
    "{0}: {1} by {2}": "{0}: {1} এর মধ্যে {2}",
    "Overdue": "সময় পেরিয়েছে",
    "Reached on {0}": "অর্জিত {0}",
+@@ -35,6 +36,7 @@ export default {
+   "≈ {0} kcal": "≈ {0} kcal",
+   "≈ {0} kcal ({1})": "≈ {0} kcal ({1})",
+   // --- Settings first screen in groups (#1105) ---
++  "Galaxy Fit3": "Galaxy Fit3",
+   "Watches": "ঘড়ি",
+   "Set once": "একবার সেট করুন",
+   "Connections": "সংযোগ",
 diff --git a/frontend/src/locales/cs.js b/frontend/src/locales/cs.js
-index f878bb3..b18cece 100644
+index f878bb3..7e37b27 100644
 --- a/frontend/src/locales/cs.js
 +++ b/frontend/src/locales/cs.js
 @@ -1,5 +1,6 @@
@@ -343,8 +359,16 @@ index f878bb3..b18cece 100644
    "{0}: {1} by {2}": "{0}: {1} do {2}",
    "Overdue": "Po termínu",
    "Reached on {0}": "Splněno {0}",
+@@ -35,6 +36,7 @@ export default {
+   "≈ {0} kcal": "≈ {0} kcal",
+   "≈ {0} kcal ({1})": "≈ {0} kcal ({1})",
+   // --- Settings first screen in groups (#1105) ---
++  "Galaxy Fit3": "Galaxy Fit3",
+   "Watches": "Hodinky",
+   "Set once": "Nastavit jednou",
+   "Connections": "Propojení",
 diff --git a/frontend/src/locales/da.js b/frontend/src/locales/da.js
-index 2b2cf7d..622f3c9 100644
+index 2b2cf7d..c14c51e 100644
 --- a/frontend/src/locales/da.js
 +++ b/frontend/src/locales/da.js
 @@ -1,6 +1,7 @@
@@ -355,8 +379,16 @@ index 2b2cf7d..622f3c9 100644
    "{0}: {1} by {2}": "{0}: {1} inden {2}",
    "Overdue": "Fristen er overskredet",
    "Reached on {0}": "Nået {0}",
+@@ -36,6 +37,7 @@ export default {
+   "≈ {0} kcal": "≈ {0} kcal",
+   "≈ {0} kcal ({1})": "≈ {0} kcal ({1})",
+   // --- Settings first screen in groups (#1105) ---
++  "Galaxy Fit3": "Galaxy Fit3",
+   "Watches": "Ure",
+   "Set once": "Indstil én gang",
+   "Connections": "Forbindelser",
 diff --git a/frontend/src/locales/de.js b/frontend/src/locales/de.js
-index d39cae8..38f4a7c 100644
+index d39cae8..5ac69b5 100644
 --- a/frontend/src/locales/de.js
 +++ b/frontend/src/locales/de.js
 @@ -1,5 +1,6 @@
@@ -366,8 +398,16 @@ index d39cae8..38f4a7c 100644
    "{0}: {1} by {2}": "{0}: {1} bis {2}",
    "Overdue": "Überfällig",
    "Reached on {0}": "Erreicht am {0}",
+@@ -35,6 +36,7 @@ export default {
+   "≈ {0} kcal": "≈ {0} kcal",
+   "≈ {0} kcal ({1})": "≈ {0} kcal ({1})",
+   // --- Settings first screen in groups (#1105) ---
++  "Galaxy Fit3": "Galaxy Fit3",
+   "Watches": "Uhren",
+   "Set once": "Einmal einstellen",
+   "Connections": "Verbindungen",
 diff --git a/frontend/src/locales/es.js b/frontend/src/locales/es.js
-index 37993bc..d10eada 100644
+index 37993bc..e181116 100644
 --- a/frontend/src/locales/es.js
 +++ b/frontend/src/locales/es.js
 @@ -1,5 +1,6 @@
@@ -377,8 +417,16 @@ index 37993bc..d10eada 100644
    "{0}: {1} by {2}": "{0}: {1} para el {2}",
    "Overdue": "Vencido",
    "Reached on {0}": "Alcanzado el {0}",
+@@ -35,6 +36,7 @@ export default {
+   "≈ {0} kcal": "≈ {0} kcal",
+   "≈ {0} kcal ({1})": "≈ {0} kcal ({1})",
+   // --- Settings first screen in groups (#1105) ---
++  "Galaxy Fit3": "Galaxy Fit3",
+   "Watches": "Relojes",
+   "Set once": "Una sola vez",
+   "Connections": "Conexiones",
 diff --git a/frontend/src/locales/fa.js b/frontend/src/locales/fa.js
-index f5675c1..a6532b0 100644
+index f5675c1..bbc4ef8 100644
 --- a/frontend/src/locales/fa.js
 +++ b/frontend/src/locales/fa.js
 @@ -1,5 +1,6 @@
@@ -388,8 +436,16 @@ index f5675c1..a6532b0 100644
    "{0}: {1} by {2}": "{0}: {1} تا {2}",
    "Overdue": "معوق",
    "Reached on {0}": "در {0} به دست آمد",
+@@ -35,6 +36,7 @@ export default {
+   "≈ {0} kcal": "≈ {0} کیلوکالری",
+   "≈ {0} kcal ({1})": "≈ {0} کیلوکالری ({1})",
+   // --- Settings first screen in groups (#1105) ---
++  "Galaxy Fit3": "Galaxy Fit3",
+   "Watches": "ساعت‌ها",
+   "Set once": "یک‌بار تنظیم",
+   "Connections": "اتصال‌ها",
 diff --git a/frontend/src/locales/fr.js b/frontend/src/locales/fr.js
-index 07e9083..4e7d59d 100644
+index 07e9083..f2908fd 100644
 --- a/frontend/src/locales/fr.js
 +++ b/frontend/src/locales/fr.js
 @@ -1,5 +1,6 @@
@@ -399,8 +455,16 @@ index 07e9083..4e7d59d 100644
    "{0}: {1} by {2}": "{0}: {1} avant le {2}",
    "Overdue": "En retard",
    "Reached on {0}": "Atteint le {0}",
+@@ -35,6 +36,7 @@ export default {
+   "≈ {0} kcal": "≈ {0} kcal",
+   "≈ {0} kcal ({1})": "≈ {0} kcal ({1})",
+   // --- Settings first screen in groups (#1105) ---
++  "Galaxy Fit3": "Galaxy Fit3",
+   "Watches": "Montres",
+   "Set once": "À régler une fois",
+   "Connections": "Connexions",
 diff --git a/frontend/src/locales/hi.js b/frontend/src/locales/hi.js
-index 161f911..e7ed499 100644
+index 161f911..e5819f5 100644
 --- a/frontend/src/locales/hi.js
 +++ b/frontend/src/locales/hi.js
 @@ -1,5 +1,6 @@
@@ -410,8 +474,16 @@ index 161f911..e7ed499 100644
    "{0}: {1} by {2}": "{0}: {1} तक {2}",
    "Overdue": "समय बीत गया",
    "Reached on {0}": "{0} को पूरा हुआ",
+@@ -35,6 +36,7 @@ export default {
+   "≈ {0} kcal": "≈ {0} kcal",
+   "≈ {0} kcal ({1})": "≈ {0} kcal ({1})",
+   // --- Settings first screen in groups (#1105) ---
++  "Galaxy Fit3": "Galaxy Fit3",
+   "Watches": "घड़ियाँ",
+   "Set once": "एक बार सेट करें",
+   "Connections": "कनेक्शन",
 diff --git a/frontend/src/locales/hu.js b/frontend/src/locales/hu.js
-index 5ccd3f2..22ea360 100644
+index 5ccd3f2..25dd30e 100644
 --- a/frontend/src/locales/hu.js
 +++ b/frontend/src/locales/hu.js
 @@ -1,5 +1,6 @@
@@ -421,8 +493,16 @@ index 5ccd3f2..22ea360 100644
    "{0}: {1} by {2}": "{0}: {1} eddig: {2}",
    "Overdue": "Lejárt",
    "Reached on {0}": "Elérve: {0}",
+@@ -35,6 +36,7 @@ export default {
+   "≈ {0} kcal": "≈ {0} kcal",
+   "≈ {0} kcal ({1})": "≈ {0} kcal ({1})",
+   // --- Settings first screen in groups (#1105) ---
++  "Galaxy Fit3": "Galaxy Fit3",
+   "Watches": "Órák",
+   "Set once": "Egyszer beállítandó",
+   "Connections": "Kapcsolatok",
 diff --git a/frontend/src/locales/id.js b/frontend/src/locales/id.js
-index 8c69070..1757c31 100644
+index 8c69070..0b0d60e 100644
 --- a/frontend/src/locales/id.js
 +++ b/frontend/src/locales/id.js
 @@ -1,5 +1,6 @@
@@ -432,8 +512,16 @@ index 8c69070..1757c31 100644
    "{0}: {1} by {2}": "{0}: {1} pada {2}",
    "Overdue": "Terlambat",
    "Reached on {0}": "Tercapai pada {0}",
+@@ -35,6 +36,7 @@ export default {
+   "≈ {0} kcal": "≈ {0} kkal",
+   "≈ {0} kcal ({1})": "≈ {0} kkal ({1})",
+   // --- Settings first screen in groups (#1105) ---
++  "Galaxy Fit3": "Galaxy Fit3",
+   "Watches": "Jam tangan",
+   "Set once": "Atur sekali",
+   "Connections": "Koneksi",
 diff --git a/frontend/src/locales/it.js b/frontend/src/locales/it.js
-index 6aa387d..b5eb18d 100644
+index 6aa387d..f4c880b 100644
 --- a/frontend/src/locales/it.js
 +++ b/frontend/src/locales/it.js
 @@ -2,6 +2,7 @@
@@ -444,8 +532,16 @@ index 6aa387d..b5eb18d 100644
    "{0}: {1} by {2}": "{0}: {1} entro il {2}",
    "Overdue": "Scaduto",
    "Reached on {0}": "Raggiunto il {0}",
+@@ -37,6 +38,7 @@ export default {
+   "≈ {0} kcal": "≈ {0} kcal",
+   "≈ {0} kcal ({1})": "≈ {0} kcal ({1})",
+   // --- Settings first screen in groups (#1105) ---
++  "Galaxy Fit3": "Galaxy Fit3",
+   "Watches": "Orologi",
+   "Set once": "Da impostare una volta",
+   "Connections": "Connessioni",
 diff --git a/frontend/src/locales/ja.js b/frontend/src/locales/ja.js
-index 0da3bfb..27fe6ad 100644
+index 0da3bfb..9439b51 100644
 --- a/frontend/src/locales/ja.js
 +++ b/frontend/src/locales/ja.js
 @@ -1,5 +1,6 @@
@@ -455,8 +551,16 @@ index 0da3bfb..27fe6ad 100644
    "{0}: {1} by {2}": "{0}: {1} まで {2}",
    "Overdue": "期限切れ",
    "Reached on {0}": "{0} に達成",
+@@ -3632,6 +3633,7 @@ export default {
+   "{0} of {1} modules on.": "{1}個中{0}個のモジュールがオン。",
+   "{0} stops syncing while Health is off. Nothing is disconnected, and it catches up once Health is back.": "ヘルスケア機能がオフの間は、{0}の同期が停止します。連携は解除されず、オンに戻すと停止中の分も同期されます。",
+   // UI strings added since the initial Japanese pack.
++  "Galaxy Fit3": "Galaxy Fit3",
+   "Watches": "ウォッチ",
+   "Set once": "一度だけ設定",
+   "Connections": "連携",
 diff --git a/frontend/src/locales/ko.js b/frontend/src/locales/ko.js
-index c6c0add..e4be713 100644
+index c6c0add..36a9f49 100644
 --- a/frontend/src/locales/ko.js
 +++ b/frontend/src/locales/ko.js
 @@ -1,5 +1,6 @@
@@ -466,8 +570,16 @@ index c6c0add..e4be713 100644
    "{0}: {1} by {2}": "{0}: {1} 까지 {2}",
    "Overdue": "기한 지남",
    "Reached on {0}": "{0}에 달성",
+@@ -35,6 +36,7 @@ export default {
+   "≈ {0} kcal": "≈ {0}kcal",
+   "≈ {0} kcal ({1})": "≈ {0}kcal ({1})",
+   // --- Settings first screen in groups (#1105) ---
++  "Galaxy Fit3": "Galaxy Fit3",
+   "Watches": "워치",
+   "Set once": "한 번만 설정",
+   "Connections": "연결",
 diff --git a/frontend/src/locales/lt.js b/frontend/src/locales/lt.js
-index 189001a..b20f020 100644
+index 189001a..d80d2ac 100644
 --- a/frontend/src/locales/lt.js
 +++ b/frontend/src/locales/lt.js
 @@ -1,5 +1,6 @@
@@ -477,8 +589,16 @@ index 189001a..b20f020 100644
    "{0}: {1} by {2}": "{0}: {1} iki {2}",
    "Overdue": "Pavėluota",
    "Reached on {0}": "Pasiekta {0}",
+@@ -35,6 +36,7 @@ export default {
+   "≈ {0} kcal": "≈ {0} kcal",
+   "≈ {0} kcal ({1})": "≈ {0} kcal ({1})",
+   // --- Settings first screen in groups (#1105) ---
++  "Galaxy Fit3": "Galaxy Fit3",
+   "Watches": "Laikrodžiai",
+   "Set once": "Nustatoma kartą",
+   "Connections": "Ryšiai",
 diff --git a/frontend/src/locales/pl.js b/frontend/src/locales/pl.js
-index d7a431e..3fe56e1 100644
+index d7a431e..0ee81ac 100644
 --- a/frontend/src/locales/pl.js
 +++ b/frontend/src/locales/pl.js
 @@ -1,5 +1,6 @@
@@ -488,16 +608,29 @@ index d7a431e..3fe56e1 100644
    "{0}: {1} by {2}": "{0}: {1} do {2}",
    "Overdue": "Po terminie",
    "Reached on {0}": "Osiągnięto {0}",
+@@ -35,6 +36,7 @@ export default {
+   "≈ {0} kcal": "≈ {0} kcal",
+   "≈ {0} kcal ({1})": "≈ {0} kcal ({1})",
+   // --- Settings first screen in groups (#1105) ---
++  "Galaxy Fit3": "Galaxy Fit3",
+   "Watches": "Zegarki",
+   "Set once": "Ustaw raz",
+   "Connections": "Połączenia",
 diff --git a/frontend/src/locales/pt-BR.js b/frontend/src/locales/pt-BR.js
-index f2e6a7f..9aa67ec 100644
+index f2e6a7f..d40a77d 100644
 --- a/frontend/src/locales/pt-BR.js
 +++ b/frontend/src/locales/pt-BR.js
-@@ -4476,2 +4476,3 @@
+@@ -4474,6 +4474,8 @@ export const PT_BR_OVERRIDES = {
+   "Reached on {0}": "Alcançada em {0}",
+   "Target date": "Data da meta",
    "Add goal": "Adicionar meta",
++  "Galaxy Fit3": "Galaxy Fit3",
 +  "Download for Fit3": "Baixar para Fit3",
  }
+ 
+ export default { ...pt, ...PT_BR_OVERRIDES }
 diff --git a/frontend/src/locales/pt.js b/frontend/src/locales/pt.js
-index 9866442..169d20e 100644
+index 9866442..923c80b 100644
 --- a/frontend/src/locales/pt.js
 +++ b/frontend/src/locales/pt.js
 @@ -1,5 +1,6 @@
@@ -507,8 +640,16 @@ index 9866442..169d20e 100644
    "{0}: {1} by {2}": "{0}: {1} até {2}",
    "Overdue": "Em atraso",
    "Reached on {0}": "Atingido em {0}",
+@@ -35,6 +36,7 @@ export default {
+   "≈ {0} kcal": "≈ {0} kcal",
+   "≈ {0} kcal ({1})": "≈ {0} kcal ({1})",
+   // --- Settings first screen in groups (#1105) ---
++  "Galaxy Fit3": "Galaxy Fit3",
+   "Watches": "Relógios",
+   "Set once": "Definir uma vez",
+   "Connections": "Ligações",
 diff --git a/frontend/src/locales/ru.js b/frontend/src/locales/ru.js
-index db5210c..2b0e4b9 100644
+index db5210c..782474f 100644
 --- a/frontend/src/locales/ru.js
 +++ b/frontend/src/locales/ru.js
 @@ -1,5 +1,6 @@
@@ -518,8 +659,16 @@ index db5210c..2b0e4b9 100644
    "{0}: {1} by {2}": "{0}: {1} до {2}",
    "Overdue": "Просрочено",
    "Reached on {0}": "Достигнуто {0}",
+@@ -35,6 +36,7 @@ export default {
+   "≈ {0} kcal": "≈ {0} ккал",
+   "≈ {0} kcal ({1})": "≈ {0} ккал ({1})",
+   // --- Settings first screen in groups (#1105) ---
++  "Galaxy Fit3": "Galaxy Fit3",
+   "Watches": "Часы",
+   "Set once": "Настраивается один раз",
+   "Connections": "Подключения",
 diff --git a/frontend/src/locales/sv.js b/frontend/src/locales/sv.js
-index ae2c956..b9a7865 100644
+index ae2c956..0a9adb2 100644
 --- a/frontend/src/locales/sv.js
 +++ b/frontend/src/locales/sv.js
 @@ -1,5 +1,6 @@
@@ -529,8 +678,16 @@ index ae2c956..b9a7865 100644
    "{0}: {1} by {2}": "{0}: {1} senast {2}",
    "Overdue": "Försenat",
    "Reached on {0}": "Uppnått {0}",
+@@ -35,6 +36,7 @@ export default {
+   "≈ {0} kcal": "≈ {0} kcal",
+   "≈ {0} kcal ({1})": "≈ {0} kcal ({1})",
+   // --- Settings first screen in groups (#1105) ---
++  "Galaxy Fit3": "Galaxy Fit3",
+   "Watches": "Klockor",
+   "Set once": "Ställ in en gång",
+   "Connections": "Anslutningar",
 diff --git a/frontend/src/locales/th.js b/frontend/src/locales/th.js
-index 62201ec..ad210b6 100644
+index 62201ec..35ad32c 100644
 --- a/frontend/src/locales/th.js
 +++ b/frontend/src/locales/th.js
 @@ -1,5 +1,6 @@
@@ -540,8 +697,16 @@ index 62201ec..ad210b6 100644
    "{0}: {1} by {2}": "{0}: {1} ภายใน {2}",
    "Overdue": "เลยกำหนด",
    "Reached on {0}": "สำเร็จเมื่อ {0}",
+@@ -35,6 +36,7 @@ export default {
+   "≈ {0} kcal": "≈ {0} kcal",
+   "≈ {0} kcal ({1})": "≈ {0} kcal ({1})",
+   // --- Settings first screen in groups (#1105) ---
++  "Galaxy Fit3": "Galaxy Fit3",
+   "Watches": "นาฬิกา",
+   "Set once": "ตั้งครั้งเดียว",
+   "Connections": "การเชื่อมต่อ",
 diff --git a/frontend/src/locales/tr.js b/frontend/src/locales/tr.js
-index b0e2d9d..cd427aa 100644
+index b0e2d9d..5a1424c 100644
 --- a/frontend/src/locales/tr.js
 +++ b/frontend/src/locales/tr.js
 @@ -1,5 +1,6 @@
@@ -551,8 +716,16 @@ index b0e2d9d..cd427aa 100644
    "{0}: {1} by {2}": "{0}: {1} son tarih {2}",
    "Overdue": "Süresi doldu",
    "Reached on {0}": "{0} tarihinde ulaşıldı",
+@@ -35,6 +36,7 @@ export default {
+   "≈ {0} kcal": "≈ {0} kcal",
+   "≈ {0} kcal ({1})": "≈ {0} kcal ({1})",
+   // --- Settings first screen in groups (#1105) ---
++  "Galaxy Fit3": "Galaxy Fit3",
+   "Watches": "Saatler",
+   "Set once": "Bir kez ayarla",
+   "Connections": "Bağlantılar",
 diff --git a/frontend/src/locales/uk.js b/frontend/src/locales/uk.js
-index 4fdc47e..72f99ab 100644
+index 4fdc47e..2bc039d 100644
 --- a/frontend/src/locales/uk.js
 +++ b/frontend/src/locales/uk.js
 @@ -1,5 +1,6 @@
@@ -562,8 +735,16 @@ index 4fdc47e..72f99ab 100644
    "{0}: {1} by {2}": "{0}: {1} до {2}",
    "Overdue": "Прострочено",
    "Reached on {0}": "Досягнуто {0}",
+@@ -35,6 +36,7 @@ export default {
+   "≈ {0} kcal": "≈ {0} ккал",
+   "≈ {0} kcal ({1})": "≈ {0} ккал ({1})",
+   // --- Settings first screen in groups (#1105) ---
++  "Galaxy Fit3": "Galaxy Fit3",
+   "Watches": "Годинники",
+   "Set once": "Налаштовується один раз",
+   "Connections": "Підключення",
 diff --git a/frontend/src/locales/vi.js b/frontend/src/locales/vi.js
-index 2065573..24dc1e8 100644
+index 2065573..4d02e3a 100644
 --- a/frontend/src/locales/vi.js
 +++ b/frontend/src/locales/vi.js
 @@ -1,5 +1,6 @@
@@ -573,8 +754,16 @@ index 2065573..24dc1e8 100644
    "{0}: {1} by {2}": "{0}: {1} trước {2}",
    "Overdue": "Quá hạn",
    "Reached on {0}": "Đạt vào {0}",
+@@ -35,6 +36,7 @@ export default {
+   "≈ {0} kcal": "≈ {0} kcal",
+   "≈ {0} kcal ({1})": "≈ {0} kcal ({1})",
+   // --- Settings first screen in groups (#1105) ---
++  "Galaxy Fit3": "Galaxy Fit3",
+   "Watches": "Đồng hồ",
+   "Set once": "Đặt một lần",
+   "Connections": "Kết nối",
 diff --git a/frontend/src/locales/zh-TW.js b/frontend/src/locales/zh-TW.js
-index 31c5502..43d4519 100644
+index 31c5502..907f636 100644
 --- a/frontend/src/locales/zh-TW.js
 +++ b/frontend/src/locales/zh-TW.js
 @@ -1,4 +1,5 @@
@@ -583,8 +772,16 @@ index 31c5502..43d4519 100644
    "{0}: {1} by {2}": "{0}: {1} 截止 {2}",
    "Overdue": "已逾期",
    "Reached on {0}": "於 {0} 達成",
+@@ -34,6 +35,7 @@ export default {
+   "≈ {0} kcal": "≈ {0} 大卡",
+   "≈ {0} kcal ({1})": "≈ {0} 大卡 ({1})",
+   // --- Settings first screen in groups (#1105) ---
++  "Galaxy Fit3": "Galaxy Fit3",
+   "Watches": "手錶",
+   "Set once": "設定一次",
+   "Connections": "連線",
 diff --git a/frontend/src/locales/zh.js b/frontend/src/locales/zh.js
-index 271044b..f5feae5 100644
+index 271044b..fe55b70 100644
 --- a/frontend/src/locales/zh.js
 +++ b/frontend/src/locales/zh.js
 @@ -1,5 +1,6 @@
@@ -594,6 +791,14 @@ index 271044b..f5feae5 100644
    "{0}: {1} by {2}": "{0}: {1} 截止 {2}",
    "Overdue": "已过期",
    "Reached on {0}": "于 {0} 达成",
+@@ -35,6 +36,7 @@ export default {
+   "≈ {0} kcal": "≈ {0} 千卡",
+   "≈ {0} kcal ({1})": "≈ {0} 千卡 ({1})",
+   // --- Settings first screen in groups (#1105) ---
++  "Galaxy Fit3": "Galaxy Fit3",
+   "Watches": "手表",
+   "Set once": "设置一次",
+   "Connections": "连接",
 diff --git a/frontend/src/views/Fit3.jsx b/frontend/src/views/Fit3.jsx
 new file mode 100644
 index 0000000..f54bd90
@@ -668,3 +873,96 @@ index c67c336..dbfcc98 100644
    // The iPhone app only: the watch app ships inside it.
    if (page === 'watch') return !!ctx.ios
    // The Android app only. Every build has the page: the F-Droid one says why it has no watch link.
+diff --git a/frontend/src/views/settings-pages.test.jsx b/frontend/src/views/settings-pages.test.jsx
+index 42c4791..43e4d14 100644
+--- a/frontend/src/views/settings-pages.test.jsx
++++ b/frontend/src/views/settings-pages.test.jsx
+@@ -42,6 +42,7 @@ vi.mock('../sheets.jsx', () => ({
+   equipmentProfileSheet: vi.fn(), plateInventorySheet: vi.fn(), menuSheet: vi.fn(),
+ }))
+ 
++import Fit3 from './Fit3.jsx'
+ import Settings from './Settings.jsx'
+ import { FLOWS } from '../lib/tour.js'
+ import { bindUI } from '../components/ui.jsx'
+@@ -76,7 +77,9 @@ afterEach(() => {
+   delete navigator.vibrate
+ })
+ 
+-const mount = (page = null, find = null, via = null) => act(() => root.render(<Settings page={page} find={find} via={via} />))
++const mount = (page = null, find = null, via = null) => act(() => root.render(
++  page === 'fit3' ? <Fit3 /> : <Settings page={page} find={find} via={via} />,
++))
+ const rowTitled = title => [...host.querySelectorAll('.lrow')].find(r => r.querySelector('.lrow-t')?.textContent === title)
+ const titles = () => [...host.querySelectorAll('.lrow .lrow-t')].map(e => e.textContent)
+ // A page that reads something first (the passkeys from the server, the gyms from the phone) until
+@@ -102,7 +105,7 @@ describe('the root', () => {
+     expect(host.querySelector('.sp-acct .lrow-s').textContent).toBe('Your data lives on this device. Sign in to sync.')
+     // a guest in a browser has no reminders (no push server) and no Coach page (the server's Coach)
+     // #1105: what you change each week, then what you set once, then connections (option C)
+-    expect(titles()).toEqual(['Guest', 'Workout', 'Timer alerts', 'Plan & schedule', 'Units & language', 'Equipment', 'Look & Home', 'Modules', 'Integrations', 'Use your subscription', 'Data & backup', 'About & updates'])
++    expect(titles()).toEqual(['Guest', 'Workout', 'Timer alerts', 'Plan & schedule', 'Units & language', 'Equipment', 'Look & Home', 'Modules', 'Watches', 'Integrations', 'Use your subscription', 'Data & backup', 'About & updates'])
+     expect([...host.querySelectorAll('.sect-t')].map(h => h.textContent)).toEqual(['Training', 'Set once', 'Connections'])
+     expect(rowTitled('Workout').querySelector('.lrow-v').textContent).toBe('1:30 rest · Cards')
+     expect(rowTitled('Timer alerts').querySelector('.lrow-v').textContent).toBe('Sound · Vibrate')
+@@ -156,14 +159,13 @@ describe('the root', () => {
+     expect(host.querySelector('.sp-acct .lrow-t').textContent).toBe('This phone')
+   })
+ 
+-  // #1105: one Watches row on the phones; the web has only Zepp, so its row stays on the root.
+-  it('groups the watches on a phone, and keeps Zepp on the root on the web', () => {
++  it('groups the watches under Watches on phones and the web', () => {
+     const phone = { mobile: true, ios: true, android: false }
+     expect(pageVisible('watches', phone)).toBe(true)
+     expect(pageVisible('watches', { ...phone, mod: id => id !== 'watch' })).toBe(false)
+-    expect(pageVisible('watches', { user: { id: 'u' } })).toBe(false)
++    expect(pageVisible('watches', { user: { id: 'u' } })).toBe(true)
+     expect(onRoot('zepp', phone)).toBe(false)
+-    expect(onRoot('zepp', { user: { id: 'u' } })).toBe(true)
++    expect(onRoot('zepp', { user: { id: 'u' } })).toBe(false)
+     expect(pageTrail('garmin')).toBe('Watches › Garmin')
+     // The Wear OS watch (1.4.5) joins the others under Watches on Android, never a row of its own.
+     const android = { mobile: true, ios: false, android: true }
+@@ -174,17 +176,21 @@ describe('the root', () => {
+     mocks.MOBILE = true
+     mount()
+     expect(titles()).toContain('Watches')
+-    for (const w of ['Apple Watch', 'Garmin', 'Zepp OS watch']) expect(titles()).not.toContain(w)
++    for (const w of ['Apple Watch', 'Garmin', 'Zepp OS watch', 'Galaxy Fit3']) expect(titles()).not.toContain(w)
+     mount('watches')
+     // this test phone is not known to be an iPhone, so no Apple Watch (pageVisible above covers it)
+-    expect(titles()).toEqual(['Garmin', 'Zepp OS watch'])
++    expect(titles()).toEqual(['Garmin', 'Zepp OS watch', 'Galaxy Fit3'])
+     act(() => rowTitled('Garmin').click())
+     expect(mocks.navs).toEqual([['/settings/garmin']])
+     mocks.MOBILE = false
+     mocks.user = { id: 'u1', name: 'Dana' }
+     mount()
+-    expect(titles()).toContain('Zepp OS watch')
+-    expect(titles()).not.toContain('Watches')
++    expect(titles()).not.toContain('Zepp OS watch')
++    expect(titles()).toContain('Watches')
++    mount('watches')
++    expect(titles()).toEqual(['Zepp OS watch', 'Galaxy Fit3'])
++    act(() => rowTitled('Galaxy Fit3').click())
++    expect(mocks.navs).toEqual([['/settings/garmin'], ['/fit3']])
+   })
+ 
+   it('a row opens its page; the Coach row opens the phone Coach setup; the card opens Account', () => {
+@@ -442,7 +448,7 @@ describe('the pages', () => {
+   it('each search entry is a row on its page (guest in a browser)', () => {
+     const byPage = {}
+     for (const e of SEARCH) if (pageVisible(PAGES[e.page].parent || e.page, guestWeb) && (!e.when || e.when(guestWeb))) (byPage[e.page] ||= []).push(e.title)
+-    expect(Object.keys(byPage).sort()).toEqual(['about', 'account', 'advanced', 'alerts', 'data', 'equipment', 'integrations', 'live', 'look', 'modules', 'plan', 'themes', 'units', 'voice', 'workout'])
++    expect(Object.keys(byPage).sort()).toEqual(['about', 'account', 'advanced', 'alerts', 'data', 'equipment', 'garmin', 'integrations', 'live', 'look', 'modules', 'plan', 'themes', 'units', 'voice', 'workout'])
+     for (const [page, want] of Object.entries(byPage)) {
+       mount(page)
+       // A row, or a button with the same words (the "Works with" chips on Integrations).
+@@ -623,6 +629,7 @@ describe('searchSettings', () => {
+   it('pages are hits too, and a title starting with the query comes first', () => {
+     const hits = searchSettings('units', guestWeb, tr)
+     expect(hits[0]).toMatchObject({ title: 'Units & language', isPage: true, page: 'units' })
++    expect(searchSettings('galaxy fit3', guestWeb, tr)[0]).toMatchObject({ title: 'Galaxy Fit3', isPage: true, page: 'fit3' })
+     expect(searchSettings('rest', guestWeb, tr).slice(0, 2).map(h => h.title)).toEqual(['Rest timer', 'Rest-pause rest'])
+   })
+ 
