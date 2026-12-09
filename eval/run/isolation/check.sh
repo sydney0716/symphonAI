@@ -87,6 +87,7 @@ if [ "$1" = codex ]; then
     trap 'rm -rf -- "$scratch"' EXIT
     cd "$scratch" || exit 1
     export HOME="$scratch" CODEX_HOME="$scratch/.codex"
+    mkdir -m 700 -- "$CODEX_HOME" || exit 1
     codex=/opt/symphonai-eval/node/bin/codex
     help=$(/usr/bin/timeout 5s "$codex" sandbox --help) || exit 1
     case "$help" in
