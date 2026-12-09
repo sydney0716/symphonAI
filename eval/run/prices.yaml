@@ -1,38 +1,43 @@
-# Fill model IDs, date, source and USD per million tokens on the run date.
-# Add one row for each model used by the mixed arm.
-- arms: [claude-code]
+# Confirm model IDs and enter the date, source and USD per million tokens on the run date.
+# Use one provider/model row for all arms on that model.
+- arms: [claude-code, symphonai-mixed]
   provider: anthropic
-  model:
+  model: claude-opus-5-5
   date:
   source:
   input:
   cacheRead:
   cacheWrite:
   output:
-- arms: [codex]
+- arms: [codex, symphonai-mixed]
   provider: openai
-  model:
+  model: gpt-6.1-sol
   date:
   source:
   input:
   cacheRead:
   cacheWrite:
   output:
-- arms: [symphonai-mixed]
-  provider:
-  model:
-  date:
-  source:
-  input:
-  cacheRead:
-  cacheWrite:
-  output:
-- arms: [symphonai-deepseek]
+  longContext:
+    threshold: 272000
+    multipliers:
+      input:
+      cacheRead:
+      cacheWrite:
+      output:
+- arms: [symphonai-deepseek, symphonai-mixed]
   provider: deepseek
-  model:
+  model: deepseek-v4-pro
   date:
   source:
   input:
   cacheRead:
   cacheWrite:
   output:
+  peak:
+    weekdays: [1, 2, 3, 4, 5]
+    ranges: [[1, 4], [6, 10]]
+    input:
+    cacheRead:
+    cacheWrite:
+    output:

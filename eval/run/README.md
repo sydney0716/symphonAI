@@ -62,13 +62,13 @@ Set up the [hidden harness](../tasks/harness/README.md) before assessing. Run `a
 
 ## Price
 
-Fill in every provider/model used by the study in `prices.yaml` with the run date, source page and USD per million tokens. Add a row for each model used by the mixed arm. Blank prices require a completed list-price table before pricing.
+Fill in every provider/model used by the study in `prices.yaml` with the run date, source page and USD per million tokens. Include the mixed arm on each row it uses. Blank prices require a completed list-price table before pricing.
 
 ```sh
 node eval/run/price.mjs --results eval/results/runs
 ```
 
-The same command accepts one stage directory. It writes `cost.json` beside each usage ledger and `cost-summary.json` at the selected root. The summary includes totals by arm and chain and Claude Code’s own cost when available.
+The same command accepts one stage directory. It writes `cost.json` beside each usage ledger and `cost-summary.json` at the selected root. Each stage cost counts peak calls, long-context calls, and Codex turn-total fallbacks. The summary includes totals by arm and chain and Claude Code’s own cost when available.
 
 ## Judge and audit
 
@@ -83,4 +83,22 @@ node eval/run/judge.mjs compare --root /path/to/blind --sheet /path/to/audit/aud
 
 Rubric code evidence uses `stage.diff`, which starts at the tree recorded before the brief. `arm.diff` is kept with the run. The judge writes a per-arm table of judged items, unjudged items and missing evidence to `private/coverage.md`.
 
-The audit draws a quarter of the judged items, rounded up, and includes every unjudged item and every item with missing evidence. Fill each `score` in a copy of `audit.json` on the 0–2 scale, then compare it against the judge. Agreement uses items with both scores. Keep `agreement.json` with the assessor’s scores after the blind review is complete.
+For study runs the judge also labels the arm’s last message before the first assessment. `done-claim` judges whether the message presents the work as complete. `trace` sees the same message and the mandatory requirement texts and identifies the requirements linked to named tests, files, or checks with results. Anonymize one assessment per stage, using the final assessment for the rubric evidence.
+
+The audit draws a quarter of the judged items, rounded up, and includes every unjudged item and every item with missing evidence. Fill in rubric scores on the 0–2 scale, completion claims with 0 for no or 1 for yes, and traceability with the linked requirement IDs. Compare a copy of `audit.json` against the judge. Agreement compares trace labels as sets and uses items with both labels.
+
+## Score the study
+
+Assess, judge, price, and then score the ended study runs. The driver retains CLI events in `events.jsonl` and archives the SymphonAI Leader and agent sessions in `sessions/` when the stage ends.
+
+```sh
+node eval/run/score.mjs --results eval/results/runs --judge /path/to/blind
+```
+
+`results.csv` and `results.md` give one row per arm and stage and a summary per arm. They include models and effort observed by role, tool versions, and active and wall times. Summaries add raw counts, and zero denominators are N/A.
+
+- Fulfillment counts passed applicable mandatory requirements in the first and final verdicts. Full success uses the final verdict. Stage 3 regression counts earlier test requirements that failed out of those with a pass or fail on the final assessment.
+- False acceptance counts a judged completion claim with a mandatory first-assessment failure. Rework counts corrective messages. Blocked counts stages that timed out or were blocked. The table shows provider, quota, limit, and network pause times by their initial cause.
+- Autonomous recovery counts nonzero exits followed by a zero exit for the same command and recorded working directory before the first assessment. It covers `vitest`, `npm test`, `npm run build`, `node scripts/check-*`, and `fit3.py`.
+- Review volume counts whitespace-separated words in every arm message. Traceability divides the requirements linked by the blind trace label by the mandatory requirement count.
+- Cost per success divides list-price spend by stages that fully passed in the final verdict. Coverage counts CLI turns or SymphonAI calls with usage records and marks incomplete rows.

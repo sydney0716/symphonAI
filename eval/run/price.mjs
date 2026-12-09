@@ -39,25 +39,44 @@ export async function price(root, tableFile, destination) {
     const run = await optional(join(directory, 'run.json'), readJSON)
     if (!run?.arm || !run.chain || !run.stage) throw new Error('Missing stage metadata in ' + directory)
     const cost = empty()
+    let peakCalls = 0
+    let longContextCalls = 0
+    let turnTotals = 0
     const calls = await lines(file)
     for (const call of calls) {
       const key = call.provider + '/' + call.model
       const entry = index.get(key)
       if (!entry) throw new Error('Missing price for ' + key)
       if (!entry.date || !entry.source) throw new Error('Missing price date or source for ' + key)
+      const time = new Date(call.startedAt)
+      if (entry.peak && !Number.isFinite(time.getTime())) throw new Error('Missing valid call time for ' + key)
+      const peak = entry.peak?.weekdays.includes(time.getUTCDay()) &&
+        entry.peak.ranges.some(([start, end]) => time.getUTCHours() >= start && time.getUTCHours() < end)
+      const total = call.perCall === false
+      const input = ['inputTokens', 'cacheReadTokens', 'cacheWriteTokens']
+        .reduce((sum, field) => sum + (call.usage?.[field] ?? 0), 0)
+      const long = !total && entry.longContext && input > entry.longContext.threshold
+      if (peak) peakCalls++
+      if (long) longContextCalls++
+      if (total) turnTotals++
+      const rates = peak ? entry.peak : entry
       for (const [field, count] of Object.entries(call.usage ?? {})) {
         if (field === 'totalTokens' || count == null) continue
         const kind = kinds[field]
-        const rate = kind === 'reasoning' ? entry.reasoning ?? entry.output : entry[kind]
+        const rate = kind === 'reasoning' ? rates.reasoning ?? rates.output : rates[kind]
         if (!kind || !Number.isFinite(rate) || rate < 0) throw new Error('Missing ' + field + ' price for ' + key)
         if (!Number.isSafeInteger(count) || count < 0) throw new Error('Invalid ' + field + ' count for ' + key)
-        const value = count * rate / 1_000_000
+        const multipliers = entry.longContext?.multipliers
+        const factor = long ? (kind === 'reasoning' ? multipliers?.reasoning ?? multipliers?.output : multipliers?.[kind]) : 1
+        if (!Number.isFinite(factor) || factor < 0) throw new Error('Missing ' + field + ' long-context multiplier for ' + key)
+        const value = count * rate * factor / 1_000_000
         cost[kind] += value
         cost.total += value
       }
     }
     summary.stages.push({ chain: run.chain, arm: run.arm, stage: run.stage, status: run.status,
-      calls: calls.length, cost, ...(run.reportedCostUSD === undefined ? {} : { reportedCostUSD: run.reportedCostUSD }) })
+      calls: calls.length, peakCalls, longContextCalls, turnTotals, cost,
+      ...(run.reportedCostUSD === undefined ? {} : { reportedCostUSD: run.reportedCostUSD }) })
     add(summary.arms[run.arm] ??= empty(), cost)
     add(summary.chains[run.chain] ??= empty(), cost)
     add(summary.total, cost)

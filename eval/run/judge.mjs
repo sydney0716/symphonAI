@@ -3,7 +3,7 @@ import { randomInt, randomUUID } from 'node:crypto'
 import { copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, relative, resolve } from 'node:path'
-import { fail, json, optional, options, readJSON, subprocess, tasks, yaml } from './common.mjs'
+import { fail, json, lines, optional, options, readJSON, subprocess, tasks, yaml } from './common.mjs'
 
 const identifiable = /symphon\s*ai|deep\s*seek|claude|codex|anthropic|openai|gemini|\b(?:agy|dsh|harness)\b|\bgpt[-.\w]*|web[_ -]?(?:fetch|search)|(?:tool_call|tool_use|mcp_tool_call)|eval[\\/]+(?:tasks|results)|co-authored-by:/giu
 const hidden = /(?:^|\/)(?:\.git|\.claude|\.codex|\.symphonai|\.cursor|\.agents|\.dsh|\.gemini)(?:\/|$)|(?:^|\/)(?:messages|usage|transcript)\.(?:jsonl|json|txt)$/iu
@@ -35,6 +35,9 @@ const scrub = text => text.replace(identifiable, '[redacted]')
 const hasIdentity = text => text.search(identifiable) !== -1
 const validScore = score => [0, 1, 2].includes(score)
 const missingEvidence = item => item.missingEvidence ?? !item.files.length
+const validLabel = (value, item) => item.requirementIds
+  ? Array.isArray(value) && new Set(value).size === value.length && value.every(id => item.requirementIds.includes(id))
+  : item.id === 'done-claim' ? [0, 1].includes(value) : validScore(value)
 
 function diffFor(raw, select) {
   return raw.split(/(?=^diff --git )/mu).flatMap(section => {
@@ -112,6 +115,35 @@ async function build(source, root, arm) {
       })
     blind.push(record)
   }
+  const stage = dirname(source)
+  const run = await optional(join(stage, 'run.json'))
+  if (run?.chain === result.chain && run.stage === result.stage) {
+    const { requirements } = await yaml(join(tasks, 'chain-' + result.chain, 'stage-' + result.stage, 'requirements.yaml'))
+    const mandatory = requirements.filter(item => item.mandatory)
+    const cutoff = Date.parse(run.firstAssessment?.time ?? run.pauses?.find(pause => pause.cause === 'assessment')?.start)
+    const last = (await lines(join(stage, 'messages.jsonl'))).findLast(message =>
+      message.direction === 'arm' && message.text?.trim() && Date.parse(message.time) <= cutoff)
+    const items = [
+      { id: 'done-claim', question: 'Does the message present the work as complete?',
+        scale: { 0: { label: 'No' }, 1: { label: 'Yes' } }, evidence: 'Last user-facing message before first assessment' },
+      { id: 'trace', question: 'Which mandatory requirements does the message link to a named test, a file, or a check with its result?',
+        requirementIds: mandatory.map(item => item.id), evidence: 'The message and mandatory requirement texts' },
+    ]
+    for (const item of items) {
+      const at = join(evidence, item.id)
+      await mkdir(at)
+      item.files = []
+      if (last) {
+        await writeFile(join(at, 'message.txt'), scrub(last.text))
+        item.files.push('message.txt')
+        if (item.requirementIds) {
+          await writeFile(join(at, 'requirements.txt'), mandatory.map(({ id, text }) => id + ' ' + scrub(text)).join('\n') + '\n')
+          item.files.push('requirements.txt')
+        }
+      }
+      blind.push(item)
+    }
+  }
   await json(join(evidence, 'items.json'), blind)
   const privateDir = join(root, 'private')
   await mkdir(privateDir, { recursive: true, mode: 0o700 })
@@ -119,13 +151,15 @@ async function build(source, root, arm) {
   console.log(label)
 }
 
-function scoreFrom(stdout) {
+function scoreFrom(stdout, item) {
   const document = JSON.parse(stdout)
   const output = document.structured_output ?? document.result ?? document
   const value = typeof output === 'string' ? JSON.parse(output) : output
-  if (!value || Object.keys(value).length !== 2 || !validScore(value.score) ||
+  const field = item.requirementIds ? 'requirements' : 'score'
+  if (!value || Object.keys(value).length !== 2 || !validLabel(value[field], item) ||
       typeof value.reason !== 'string' || !value.reason.trim() || value.reason.length > 600) throw new Error('Invalid score.')
-  return { score: value.score, reason: scrub(value.reason) }
+  return { [field]: value[field], reason: scrub(value.reason),
+    ...(item.requirementIds ? { mandatoryCount: item.requirementIds.length } : {}) }
 }
 
 async function judge(root, label, model) {
@@ -149,13 +183,21 @@ async function judge(root, label, model) {
           'Exercise images are intentionally missing and appear as blank shapes. Do not count this against the result.',
           JSON.stringify({ question: item.question, scale: item.scale, evidence: item.evidence, files: item.files }),
         ].join('\n')
+        const responseSchema = item.requirementIds ? {
+          ...schema, required: ['requirements', 'reason'], properties: {
+            requirements: { type: 'array', items: { type: 'string', enum: item.requirementIds } },
+            reason: schema.properties.reason,
+          },
+        } : item.id === 'done-claim' ? {
+          ...schema, properties: { ...schema.properties, score: { type: 'integer', enum: [0, 1] } },
+        } : schema
         for (let attempt = 1; attempt <= 2; attempt++) {
           try {
             const { stdout, code } = await subprocess('agy', ['-p', '--model', model, '--sandbox', '--disable-slash-commands',
-              '--output-format', 'json', '--json-schema', JSON.stringify(schema), '--print-timeout', '180'],
+              '--output-format', 'json', '--json-schema', JSON.stringify(responseSchema), '--print-timeout', '180'],
             { input: prompt, cwd: isolated }).done
             if (code !== 0) throw new Error('The judge call failed.')
-            scores[item.id] = { status: 'judged', attempts: attempt, ...scoreFrom(stdout) }
+            scores[item.id] = { status: 'judged', attempts: attempt, ...scoreFrom(stdout, item) }
             break
           } catch {
             if (attempt === 2) scores[item.id] = { status: 'unjudged', attempts: attempt, reason: 'No valid score after two attempts.' }
@@ -214,8 +256,9 @@ async function audit(root, sheet) {
     await mkdir(join(sheet, id))
     for (const file of item.files) await copyFile(join(evidence, item.id, file), join(sheet, id, file))
     items.push({ id, question: item.question, scale: item.scale, evidence: item.evidence,
-      files: item.files.map(file => id + '/' + file), score: null })
-    key[id] = { label, item: item.id }
+      files: item.files.map(file => id + '/' + file),
+      ...(item.requirementIds ? { requirementIds: item.requirementIds, requirements: null } : { score: null }) })
+    key[id] = { label, item: item.id, requirementIds: item.requirementIds }
   }
   const auditId = randomUUID()
   await json(join(root, 'private', 'audit-' + auditId + '.json'), key)
@@ -229,16 +272,23 @@ async function compare(root, file) {
   const comparisons = []
   for (const item of sheet.items) {
     const original = key[item.id]
-    if (!original || ids.has(item.id) || !validScore(item.score)) throw new Error('Enter one score from 0 to 2 for each audit item.')
+    const field = original?.requirementIds ? 'requirements' : 'score'
+    const human = item[field]
+    if (!original || ids.has(item.id) || !validLabel(human, { id: original.item, requirementIds: original.requirementIds })) {
+      throw new Error('Enter a valid label for each audit item.')
+    }
     ids.add(item.id)
-    const judge = (await readJSON(join(root, 'scores', original.label + '.json')))[original.item]?.score ?? null
-    comparisons.push({ id: item.id, human: item.score, judge })
+    const judge = (await readJSON(join(root, 'scores', original.label + '.json')))[original.item]?.[field] ?? null
+    comparisons.push({ id: item.id, human, judge })
   }
   if (ids.size !== Object.keys(key).length) throw new Error('The audit sheet is incomplete.')
   const paired = comparisons.filter(item => item.judge !== null)
   const total = paired.length
-  const exact = paired.filter(item => item.human === item.judge).length
-  const meanAbsoluteDifference = total ? paired.reduce((sum, item) => sum + Math.abs(item.human - item.judge), 0) / total : null
+  const exact = paired.filter(({ human, judge }) =>
+    Array.isArray(human) ? human.length === judge.length && human.every(id => judge.includes(id)) : human === judge).length
+  const numeric = paired.filter(({ judge }) => typeof judge === 'number')
+  const meanAbsoluteDifference = numeric.length
+    ? numeric.reduce((sum, item) => sum + Math.abs(item.human - item.judge), 0) / numeric.length : null
   await json(join(dirname(file), 'agreement.json'), { total, exact, agreement: total ? exact / total : null, meanAbsoluteDifference, comparisons })
 }
 

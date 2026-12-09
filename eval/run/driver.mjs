@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { cp, lstat, mkdir, readFile, readdir, readlink, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { appendFile, cp, lstat, mkdir, readFile, readdir, readlink, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { armEnvironment, cliTurn, signIn } from './cli.mjs'
 import { fail, here, json, line, lines, now, optional, options, profileYAML, readJSON, repository, stop, subprocess, tasks, yaml } from './common.mjs'
 import { armProcess, arms, checkIsolation, operatorView } from './isolation/index.mjs'
+import { sessionLogs } from './score.mjs'
 
 const cap = 3 * 60 * 60_000
 const recoveryCap = 2 * 60 * 60_000
@@ -36,7 +37,7 @@ function context(chain, arm, stage) {
   const out = join(results, 'chain-' + chain, arm, 'stage-' + stage)
   return {
     chain, arm, stage, chainDir, out, mailbox: join(out, '.mailbox'), metadata: join(out, 'run.json'),
-    messages: join(out, 'messages.jsonl'), usage: join(out, 'usage.jsonl'),
+    messages: join(out, 'messages.jsonl'), usage: join(out, 'usage.jsonl'), events: join(out, 'events.jsonl'),
     source: join(tasks, 'chain-' + chain, 'stage-' + stage), workspace: join(chainDir, 'workspace'),
     home: join(chainDir, 'home'), runtime: join(chainDir, 'home/runtime'),
   }
@@ -225,6 +226,11 @@ async function worker(ctx, arm) {
   let usageSize, providerCall
   let providerCallsSeen = 0
   let launches = 0
+  let eventCount = 0
+  if (arm.kind !== 'symphonai') {
+    run.cliUsage = { recorded: 0, total: 0 }
+    run.model = { provider: arm.kind === 'claude' ? 'anthropic' : 'openai', model: arm.model, effort: arm.effort }
+  }
   const endWaiting = (time = now()) => {
     const pause = run.pauses.at(-1)
     if (pause?.cause === 'waiting' && !pause.end) pause.end = time
@@ -272,6 +278,26 @@ async function worker(ctx, arm) {
     const pause = run.pauses.at(-1)
     if (pause && !pause.end) pause.end = run.end
     await stopArms()
+    if (arm.kind === 'symphonai' && run.session) {
+      try {
+        const source = join(ctx.home, 'dsh/sessions')
+        const destination = join(ctx.out, 'sessions')
+        await mkdir(destination, { mode: 0o700 })
+        const logs = await sessionLogs(source)
+        const owned = new Set([run.session])
+        for (;;) {
+          const size = owned.size
+          for (const { header } of logs) if (owned.has(header.parentSession)) owned.add(header.id)
+          if (owned.size === size) break
+        }
+        for (const { path, header } of logs) {
+          if (!owned.has(header.id)) continue
+          const copy = join(destination, relative(source, path))
+          await mkdir(dirname(copy), { mode: 0o700, recursive: true })
+          await cp(path, copy, { verbatimSymlinks: true })
+        }
+      } catch (error) { run.sessionArchiveError = error.message }
+    }
     await save()
   }
   const observe = async (action = 'poll', text) => {
@@ -296,9 +322,21 @@ async function worker(ctx, arm) {
       catch (error) { await hostFailure(error) }
     }
     else {
+      run.cliUsage.total++
+      let recorded = false
       turn = cliTurn(arm, ctx.home, ctx.workspace, text, run.session, {
         onChild: value => { cli = value },
-        usageOutput: row => line(ctx.usage, row),
+        eventOutput: async row => {
+          await appendFile(ctx.events, row + '\n', { mode: 0o600 })
+          eventCount++
+        },
+        usageOutput: async row => {
+          await line(ctx.usage, row)
+          if (!recorded && row.usage && Object.keys(row.usage).length) {
+            run.cliUsage.recorded++
+            recorded = true
+          }
+        },
         textOutput: armRecord, protectedPath: repository,
       })
       turn.catch(() => {})
@@ -517,6 +555,7 @@ async function worker(ctx, arm) {
           if (action === 'assess') {
             if (run.status !== 'idle') throw new Error('The stage must be open and idle to assess it.')
             const pause = { cause: 'assessment', start: now() }
+            run.firstAssessment ??= { time: pause.start, ...(arm.kind === 'symphonai' ? {} : { eventCount }) }
             endWaiting(pause.start)
             const metadata = structuredClone(run)
             run.pauses.push(pause)
@@ -606,6 +645,7 @@ async function main() {
     await mkdir(ctx.out, { mode: 0o700 })
     await mkdir(ctx.mailbox, { mode: 0o700 })
     for (const file of [ctx.messages, ctx.usage]) await writeFile(file, '', { mode: 0o600, flag: 'wx' })
+    if (armConfig.kind !== 'symphonai') await writeFile(ctx.events, '', { mode: 0o600, flag: 'wx' })
     await json(ctx.metadata, { chain, arm, stage, start: now(), end: null, activeMs: 0,
       capReached: false, changeSent: false, pauses: [], status: 'starting', leak: false, workspace: ctx.workspace,
       isolation })
@@ -649,6 +689,7 @@ async function main() {
         if (current.verdict || await optional(join(assessmentDir(ctx, current), 'results.json'))) {
           throw new Error('The ended stage already has an assessment.')
         }
+        current.firstAssessment ??= { time: now(), eventCount: (await lines(ctx.events)).length }
         scored = await assess(ctx, current)
         current.verdict = { first: scored.verdict, final: scored.verdict }
         await json(ctx.metadata, current)

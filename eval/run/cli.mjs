@@ -1,8 +1,8 @@
-import { copyFile, mkdir } from 'node:fs/promises'
+import { copyFile, mkdir, readFile, readdir, realpath } from 'node:fs/promises'
 import { createInterface } from 'node:readline'
 import { spawn } from 'node:child_process'
 import { join } from 'node:path'
-import { now } from './common.mjs'
+import { now, optional } from './common.mjs'
 import { armProcess } from './isolation/index.mjs'
 
 export function armEnvironment(home) {
@@ -84,7 +84,46 @@ function tokens(source, mapping) {
     Number.isSafeInteger(source[field]) && source[field] >= 0 ? [[key, source[field]]] : []))
 }
 
-export async function cliTurn(arm, home, cwd, text, session, { onChild, textOutput, usageOutput, protectedPath }) {
+function codexTokens(usage) {
+  const record = tokens(usage, { inputTokens: 'input_tokens', cacheReadTokens: 'cached_input_tokens',
+    cacheWriteTokens: 'cache_write_input_tokens', outputTokens: 'output_tokens', reasoningTokens: 'reasoning_output_tokens' })
+  if (!record) return
+  if (record.inputTokens !== undefined) record.inputTokens = Math.max(0, record.inputTokens - (record.cacheReadTokens ?? 0))
+  if (record.outputTokens !== undefined) record.outputTokens = Math.max(0, record.outputTokens - (record.reasoningTokens ?? 0))
+  if (Object.keys(record).length) return record
+}
+
+async function codexCalls(home, session, defaultModel) {
+  if (!session || !/^[\w-]+$/u.test(session)) return []
+  const directory = join(home, '.codex/sessions')
+  if (await optional(directory, realpath) !== directory) return []
+  const entries = await optional(directory, path => readdir(path, { recursive: true, withFileTypes: true })) ?? []
+  const entry = entries.find(entry => entry.isFile() && entry.name.endsWith('-' + session + '.jsonl'))
+  if (!entry) return []
+  const file = join(entry.parentPath, entry.name)
+  if (await optional(file, realpath) !== file) return []
+  const contents = await optional(file, path => readFile(path, 'utf8'))
+  const calls = []
+  let total
+  let model = defaultModel
+  for (const row of (contents ?? '').split('\n')) {
+    let event
+    try { event = JSON.parse(row) } catch { continue }
+    if (event.type === 'turn_context') model = event.payload?.model ?? defaultModel
+    if (event.type !== 'event_msg' || event.payload?.type !== 'token_count') continue
+    const { last_token_usage: last, total_token_usage: cumulative } = event.payload.info ?? {}
+    const next = cumulative && JSON.stringify(codexTokens(cumulative))
+    if (next && next === total) continue
+    if (next) total = next
+    const usage = codexTokens(last)
+    if (!usage || !Number.isFinite(Date.parse(event.timestamp))) continue
+    calls.push({ startedAt: event.timestamp, model, usage, perCall: true })
+  }
+  return calls
+}
+
+export async function cliTurn(arm, home, cwd, text, session, { onChild, textOutput, eventOutput, usageOutput, protectedPath }) {
+  const previousCalls = arm.kind === 'codex' ? (await codexCalls(home, session, arm.model)).length : 0
   const { program, args, env } = cliCommand(arm, home, cwd, session)
   const child = spawn(program, args, { cwd, env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] })
   onChild(child)
@@ -101,9 +140,11 @@ export async function cliTurn(arm, home, cwd, text, session, { onChild, textOutp
   const startedAt = now()
   const started = performance.now()
   const calls = new Map()
+  let turnUsage
   for await (const row of createInterface({ input: child.stdout })) {
     let event
     try { event = JSON.parse(row) } catch { continue }
+    await eventOutput?.(row)
     if (event.session_id || event.thread_id) session = event.session_id ?? event.thread_id
     if (['error', 'turn.failed', 'rate_limit_event', 'result'].includes(event.type)) {
       if (event.type === 'rate_limit_event' || event.is_error || ['error', 'turn.failed'].includes(event.type)) {
@@ -139,20 +180,19 @@ export async function cliTurn(arm, home, cwd, text, session, { onChild, textOutp
       failure = false
       transient = undefined
       limit = undefined
-      const usage = tokens(event.usage, {
-        inputTokens: 'input_tokens', cacheReadTokens: 'cached_input_tokens',
-        cacheWriteTokens: 'cache_write_input_tokens', outputTokens: 'output_tokens', reasoningTokens: 'reasoning_output_tokens',
-      })
-      if (usage) {
-        if (usage.inputTokens !== undefined) usage.inputTokens = Math.max(0, usage.inputTokens - (usage.cacheReadTokens ?? 0))
-        if (usage.outputTokens !== undefined) usage.outputTokens = Math.max(0, usage.outputTokens - (usage.reasoningTokens ?? 0))
-        calls.set(calls.size, { model: arm.model, usage })
-      }
+      turnUsage = codexTokens(event.usage)
     }
   }
   const code = await completion
+  if (arm.kind === 'codex') {
+    const records = (await codexCalls(home, session, arm.model)).slice(previousCalls)
+    if (records.length) {
+      for (const record of records) calls.set(calls.size, record)
+    } else if (turnUsage) calls.set(0, { model: arm.model, usage: turnUsage, perCall: false })
+  }
   for (const call of calls.values()) await usageOutput({
-    startedAt, durationMs: performance.now() - started, provider: arm.kind === 'claude' ? 'anthropic' : 'openai',
+    startedAt, ...(call.perCall === true ? {} : { durationMs: performance.now() - started }),
+    provider: arm.kind === 'claude' ? 'anthropic' : 'openai',
     reasoningEffort: arm.effort, purpose: 'agent-loop', sessionId: session,
     outcome: failure || code ? 'error' : 'completed', ...call,
   })
