@@ -408,9 +408,10 @@ export function nextReviewId(agents: readonly WorkAgent[]): string {
 export const firstLine = shorten
 export function reviewPrompt(entry: Entry, agents: readonly WorkAgent[]): string {
   const entries = agents.flatMap(agent => agent.entries)
-  return `Review ${entry.review_id} · round ${entry.review!.round}/2\nRead each full spec with read_spec. The reports are included below. Read files, git diff and git status with your read-only tools.\n\n` + entry.review!.spec_ids.map(id => {
+  return `Review ${entry.review_id} · round ${entry.review!.round}/2\nCheck the result against the person’s request first, then against the specs. Treat a mismatch with the request as must_fix. Read each full spec with read_spec. The reports are included below.\n\n` + entry.review!.spec_ids.map(id => {
     const work = entries.find(entry => entry.spec_id === id)!
-    return `# ${id} · ${work.spec!.description}\n\n${reportText(work.report!)}`
+    const request = work.request ? `## Request\n> ${work.request.replace(/\n/g, '\n> ')}\n\n` : ''
+    return `# ${id} · ${work.spec!.description}\n\n${request}${reportText(work.report!)}`
   }).join('\n\n') + (entry.review!.context ? `\n\nContext: ${firstLine(entry.review!.context)}` : '')
 }
 export const reviewCapGuidance = 'Tell the person each remaining must-fix finding in full, including its spec id and evidence. Put suggestions in the final summary.'
@@ -426,7 +427,7 @@ export function reviewText(entry: Entry): string {
     (entry.findings!.some(finding => finding.severity === 'must_fix')
       ? entry.review!.round === 2
         ? `\n\nReview cap reached: this is the second review for this batch. Do not start another automatic review. ${reviewCapGuidance}`
-        : '\n\nSend each must_fix as a follow-up spec with follows set to its spec id, to its original agent. Put suggestions in the final summary.'
+        : '\n\nGroup the must_fix findings for each spec into one follow-up with follows set to that spec id. Put suggestions in the final summary.'
       : '\n\nPut any suggestions in the final summary.')
   )
 }

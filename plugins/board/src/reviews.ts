@@ -5,7 +5,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ToolExecution } from '@deepseek-ai/dsh-tools'
 import type {} from './index.js'
 import type { WorkStore } from './store.js'
-import { reviewCapGuidance, type BoardSnapshot, type Entry } from './work.js'
+import type { BoardSnapshot, Entry } from './work.js'
 
 declare module '@deepseek-ai/dsh-llm/message' {
   interface MessageSourceMap { 'symphonai-review': { kind: 'symphonai-review' } }
@@ -14,19 +14,16 @@ export function batchFor(agent: Agent): string {
   const human = agent.session.snapshotEvents().findLast(event => event.type === 'user/message' && event.data.source.kind === 'user')
   return human?.type === 'user/message' ? human.data.id : `initial:${agent.id}`
 }
-// Only these case-insensitive final extensions count as documentation. A
-// directory named docs, extensionless files and unknown extensions count as code.
-export const changesCode = (entry: Entry): boolean => entry.report?.changed_files.some(path => !/\.(?:md|txt|rst)$/i.test(path)) === true
-const finished = (entry: Entry) => Boolean(entry.error || entry.stop_reason || entry.report || entry.plan || entry.answer || entry.findings !== undefined)
-
 export function reviewRound(entries: Entry[]) {
-  const specs = entries.filter(entry => entry.spec_id && entry.report)
+  const work = entries.filter(entry => entry.spec_id)
+  const specs = work.filter(entry => entry.report)
   const reviews = entries.filter(entry => entry.review).sort((a, b) => a.review!.round - b.review!.round)
   const last = reviews.at(-1)
   const fresh = specs.filter(entry => !last?.review?.spec_ids.includes(entry.spec_id!))
   const mustFix = last?.findings?.some(finding => finding.severity === 'must_fix')
   const fixes = fresh.filter(entry => entry.follows && last?.review?.spec_ids.includes(entry.follows))
-  const eligible = fresh.filter(changesCode).length >= 2 || Boolean(mustFix && fixes.length)
+  const eligible = reviews.length < 2 && !reviews.some(entry => entry.review!.automatic) && fresh.length > 0 &&
+    work.every(entry => entry.report || work.some(next => next.follows === entry.spec_id))
   return { specs, reviews, last, mustFix, fixes, eligible }
 }
 
@@ -58,35 +55,28 @@ export function createReviewCoordinator(ctx: Context, store: WorkStore) {
     const children = await directChildren(ctx,leader.id,lifetime.signal)
     if (children.some(child => ctx.agents.get(child.id)?.status === 'running')) return
     const snapshot = await store.read(root)
-    if (snapshot.queue?.some(item => item.state === 'queued')) return
-    if (snapshot.error || snapshot.agents.some(agent => { const latest = agent.entries.at(-1); return latest && !finished(latest) })) return
+    if (snapshot.error) return
     const entries = snapshot.agents.flatMap(agent => agent.entries)
     const batches = [...new Set(entries.flatMap(entry => entry.batch_id ? [entry.batch_id] : []))]
     for (const batch of batches) {
-      const phaseRun=snapshot.phaseRuns?.find(phaseRun=>phaseRun.batch_id===batch)
-      if(phaseRun&&phaseRun.state!=='running')continue
-      const { specs, reviews, last, mustFix, eligible } = reviewRound(entries.filter(entry => entry.batch_id === batch))
-      if (!eligible) continue
-      if (reviews.length >= 2) {
-        if (!last!.cap_notice) {
-          await store.mutate(root, agents => ({ agents: agents.map(agent => ({ ...agent, entries: agent.entries.map(entry => entry.id === last!.id ? { ...entry, cap_notice: true } : entry) })), result: undefined }))
-          notify(leader, `Review cap reached for batch ${batch}: two reviews have already started. Do not start a third automatic review. ${reviewCapGuidance}`)
-        }
-        continue
-      }
+      if (snapshot.queue?.some(item => item.state === 'queued' && item.entry.batch_id === batch)) continue
+      const phaseRun = snapshot.phaseRuns?.find(phaseRun => phaseRun.batch_id === batch)
+      if (phaseRun && (phaseRun.state !== 'running' || phaseRun.cancel_requested || phaseRun.initial_queued === false)) continue
+      const { specs, last, eligible } = reviewRound(entries.filter(entry => entry.batch_id === batch))
+      if (!eligible || (last && !last.error && !last.stop_reason && last.findings === undefined)) continue
       if (phaseRun && (
-        (!last && phaseRun.final_checks === undefined && specs.every(entry => entry.integration === 'done')) ||
-        (mustFix && phaseRun.final_checks?.every(record => record.passed))
+        (phaseRun.final_checks === undefined && specs.every(entry => entry.integration === 'done')) ||
+        phaseRun.final_checks?.some(record => !record.passed)
       )) continue
       if (ctx.symphonaiBoard.roles.settings().reviewer.limit === 0) return
       const callId = randomUUID()
       automatic.set(callId, batch)
       try {
-        const result = await ctx.tools.execute({ agent: leader, signal: lifetime.signal, calls: [{ type: 'tool-call', id: callId as ToolExecution['callId'], name: 'agent', arguments: JSON.stringify({ role: 'reviewer', follows: 'new', spec_ids: [...new Set([...(last?.review?.spec_ids ?? []), ...specs.map(entry => entry.spec_id!)])], context: 'Automatic end-of-round review. Check these specs, their reports and changed files, including fixes together.' }) }] })
+        const result = await ctx.tools.execute({ agent: leader, signal: lifetime.signal, calls: [{ type: 'tool-call', id: callId as ToolExecution['callId'], name: 'agent', arguments: JSON.stringify({ role: 'reviewer', follows: 'new', spec_ids: specs.map(entry => entry.spec_id!), context: 'Automatic review of the completed work. Check the result against the person’s request first, then against the specs.' }) }] })
         const outcome = result.results[0]?.result
         if (outcome?.isError && outcome.error.message.includes('already been reviewed')) return
-        if (!outcome || outcome.isError) notify(leader, 'The automatic review could not start. Inspect the Agents panel and start a Reviewer for the batch when available; do not treat the work as reviewed.')
-        else notify(leader, 'An automatic Reviewer has started for the completed round. Wait for its findings and handle them quietly before the final summary.')
+        if (!outcome || outcome.isError) notify(leader, 'The automatic review could not start. Tell the person the work is awaiting review.')
+        else notify(leader, 'An automatic Reviewer has started for the completed work. Wait for its findings before the final summary.')
       } finally { automatic.delete(callId) }
       return // One reviewer at a time; the next settlement checks other batches.
     }

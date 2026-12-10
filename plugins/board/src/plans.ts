@@ -1,7 +1,18 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { WorkStore } from './store.js'
-import { isPhaseSpec, type WorkAgent } from './work.js'
+import { z } from 'zod'
+import { isPhaseSpec, planInputSchema, specSchema, type Entry, type WorkAgent } from './work.js'
+
+const { summary, verification, setup, assumptions } = planInputSchema.shape
+export const proposedPlanSchema = z.strictObject({
+  summary, verification, setup, assumptions,
+  drafts: z.array(specSchema).min(1).max(256),
+})
+
+export function isLegacyPlan(plan: NonNullable<Entry['plan']>) {
+  return plan.outcome !== undefined || plan.shared !== undefined || plan.drafts.some(draft => draft.after !== undefined || draft.agent_id !== undefined)
+}
 
 export function resolveDraft(agents: readonly WorkAgent[], id: string, running: (id: string) => boolean, allowWaiting = false, reserved?: string) {
   const match = /^(P[1-9]\d{0,8})\.([1-9]\d{0,2})$/.exec(id)

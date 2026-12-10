@@ -70,22 +70,26 @@ function transcript(events: readonly { event: SessionWireEvent }[]) {
       const text = messageText(dict(data.message).content)
       if (facts && asksPerson(text)) facts.question = true
       if (text) items.set(id, { id, time, text, turn, kind: 'assistant' })
-    } else if (event.type === 'tool/call' || event.type === 'tool/result') {
-      const result = dict(data.message)
-      const call = string(data.callId ?? result.callId ?? result.toolCallId)
+    } else if (event.type === 'tool/call' || event.type === 'tool/result' || event.type === 'tool/ptc-dispatch-start' || event.type === 'tool/ptc-dispatch') {
+      const subcall = event.type === 'tool/ptc-dispatch-start' || event.type === 'tool/ptc-dispatch'
+      const result = subcall ? data : dict(data.message)
+      const call = string(subcall ? data.subCallId : data.callId ?? result.callId ?? result.toolCallId)
       if (!call) continue
       const key = 'tool-' + call
       const previous = items.get(key)
       const name = clean(string(data.name ?? result.name ?? result.toolName), 100) ?? previous?.name ?? 'Tool'
       if (name === 'agent' || name === 'wait_agent' || name === 'wait_work') continue
       if (facts && (name === 'ask_user_question' || name === 'request_approval')) facts.question = true
-      const state = event.type === 'tool/call' ? 'running' : result.isError ? 'failed' : 'finished'
+      const state = event.type === 'tool/call' || event.type === 'tool/ptc-dispatch-start' ? 'running' : result.isError ? 'failed' : 'finished'
       let summary = previous?.summary
       const args = string(data.arguments)
-      if (args) {
-        let input: Record<string, unknown> = {}
-        try { input = dict(JSON.parse(args)) } catch { /* Keep the tool name for incomplete arguments. */ }
-        summary = clean(string(input.command ?? input.path ?? input.query) ?? args, 100)?.replace(/\s+/g, ' ')
+      if (subcall || args) {
+        let input = dict(data.arguments)
+        if (!subcall && args) {
+          try { input = dict(JSON.parse(args)) } catch { /* Keep incomplete arguments as text. */ }
+        }
+        const label = string(input.command ?? input.path ?? input.query ?? input.description)
+        summary = clean(label ?? (subcall ? JSON.stringify(data.arguments) : args), 100)?.replace(/\s+/g, ' ')
       }
       const output = messageText(result.content)
       items.set(key, { id: key, time: previous?.time ?? time, turn, kind: 'tool', name, summary, state, excerpt: clean(output, 4000) })
@@ -512,7 +516,7 @@ export function mobileData(ctx: Context, previews: () => Promise<Preview[]>, dec
           replies.set(session.id, items)
         }
       }
-      if (['user/message', 'assistant/message', 'tool/call', 'tool/result', 'turn/end'].includes(event.type)) {
+      if (['user/message', 'assistant/message', 'tool/call', 'tool/result', 'tool/ptc-dispatch-start', 'tool/ptc-dispatch', 'turn/end'].includes(event.type)) {
         emit({ type: 'conversation.changed', session: session.id })
       }
     }), ctx.on('api-session/status', session => {

@@ -2,7 +2,9 @@ import { InlineWarning } from './inline-warning.js'
 import { PhaseRunCost } from './usage.js'
 import type { PhaseRunUsage } from '../usage.js'
 import { Fragment, type ReactNode } from 'react'
+import { CodeBlock } from '@deepseek-ai/dsh-client-ui-primitives'
 import { specMessage } from '../messages.js'
+import { isLegacyPlan } from '../plans.js'
 import type { Spec } from '../work.js'
 import { WorkEntry } from './entry.js'
 import { cardWarning, workStateColor } from './presentation.js'
@@ -59,6 +61,7 @@ export function CardDetail({ card, cards, open, back, conversation, actions, pha
     ? <a href={`#symphonai-${id}`} onClick={event => { event.preventDefault(); open(id) }}>{title}</a>
     : <span>{title}</span>
   const plan = entry?.plan
+  const legacyPlan = plan && isLegacyPlan(plan)
   if (phaseRun) {
     const title = card.title
     const label = `${title} (${card.state})`
@@ -97,18 +100,25 @@ export function CardDetail({ card, cards, open, back, conversation, actions, pha
     {plan && <>
       {plan.outcome && <p>{plan.outcome}</p>}
       {plan.verification && <p><strong>How it will be checked:</strong> {plan.verification}</p>}
+      {!legacyPlan && plan.setup && <><h4>Setup</h4><CodeBlock code={plan.setup} showHeader={false} copyLabel="Copy" copiedLabel="Copied"/></>}
       {!!plan.assumptions?.length && <p><strong>Assumptions:</strong> {plan.assumptions.join('; ')}</p>}
       {plan.decision && <><p>{plan.decision.state === 'revise' ? 'Keep planning' : plan.decision.state === 'approved' ? 'Approved' : 'Cancelled'}</p>
         {plan.decision.note && <p>{plan.decision.note}</p>}</>}
-      <h4>Steps</h4>
+      {legacyPlan && <h4>Steps</h4>}
       {plan.drafts.map((draft,index) => <section key={index}>
         <h4 className="symphonai-work-columns">
           <strong>{entry.plan_id}.{index + 1}</strong>
           <span>{draft.description}</span>
-          <span>{draft.after?.length ? 'After ' + draft.after.map(number => `${entry.plan_id}.${number}`).join(', ') : 'Independent'}</span>
+          {legacyPlan && <span>{draft.after?.length ? 'After ' + draft.after.map(number => `${entry.plan_id}.${number}`).join(', ') : 'Independent'}</span>}
         </h4>
         {draft.sent_as && <p>{link(draft.sent_as, 'Open ' + draft.sent_as)}</p>}
-        <details><summary>{draft.description}</summary><SpecFields spec={draft}/><p>{draft.context}</p><p>{draft.contract}</p>{draft.cwd && <p>{draft.cwd}</p>}</details>
+        {legacyPlan ? <details><summary>{draft.description}</summary><SpecFields spec={draft}/><p>{draft.context}</p><p>{draft.contract}</p>{draft.cwd && <p>{draft.cwd}</p>}</details> : <>
+          <SpecFields spec={draft}/>
+          {draft.checks?.length && draft.no_checks ? <p>{draft.no_checks}</p> : null}
+          {draft.context && <><h4>Context</h4><p>{draft.context}</p></>}
+          {draft.contract && <><h4>Contract</h4><p>{draft.contract}</p></>}
+          {draft.cwd && <><h4>Directory</h4><p>{draft.cwd}</p></>}
+        </>}
       </section>)}
     </>}
     {entry && !entry.question && !entry.plan && <WorkEntry entry={entry} waiting={card.lane === 'Running'}/>}

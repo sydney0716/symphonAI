@@ -1,6 +1,6 @@
 # SymphonAI on DeepSeek Harness
 
-SymphonAI gives one conversation a **Leader** and a team of agents. The Leader reads the project, plans work, delegates changes, and reports the result. Implementers make changes and submit reports, Explorers answer questions about the code, and Reviewers inspect completed work. DeepSeek Harness provides the underlying conversations, tools, model connections, and Web UI. Choose **Orchestration** in the agent picker to start with the Leader.
+SymphonAI gives one conversation a **Leader** and a team of agents. The Leader reads the project, plans work, delegates changes, and reports the result. Implementers make changes and submit reports, and Reviewers inspect completed work. DeepSeek Harness provides the underlying conversations, tools, model connections, and Web UI. Choose **Orchestration** in the agent picker to start with the Leader.
 
 ## Build and install
 

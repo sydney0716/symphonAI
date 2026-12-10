@@ -5,7 +5,8 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { readableToolInput, validateSizes } from './limits.js'
-import { planInputSchema, nextPlanId, type Entry } from './work.js'
+import { nextPlanId, numbered, specSections, type Entry } from './work.js'
+import { proposedPlanSchema } from './plans.js'
 import { batchFor } from './reviews.js'
 import type {} from './index.js'
 const field = (required = false) => ({ type: 'string' as const, ...(required ? { required: true as const } : {}) })
@@ -17,45 +18,50 @@ interface Questions {
 }
 interface PlanMode { get(agent: Agent): { active: boolean; pending?: boolean }; set(agent: Agent, active: boolean): unknown }
 const inline = (value: string) => value.replace(/\s+/gu, ' ').trim()
-/** The full person-facing document; execution-only fields stay in the panel. */
 export function planDocument(entry: Entry, where: string): string {
   const plan = entry.plan!
-  return `**${inline(plan.summary)}**\n\n${plan.outcome ? inline(plan.outcome) + '\n\n' : ''}` +
-    `**Steps**\n${plan.drafts.map((draft, index) => `${index + 1}. ${inline(draft.description)}${draft.after?.length ? ` *(after ${draft.after.join(', ')})*` : ''}`).join('\n')}\n\n` +
-    (plan.drafts.filter(draft => !draft.after?.length).length >= 2 ? 'Steps without "after" run at the same time.\n\n' : '') +
+  const drafts = plan.drafts.map(draft => {
+    const { fields, criteria, checks, notes } = specSections(draft)
+    const sections = [...fields, ['Acceptance criteria', numbered(criteria)],
+      ['Checks', [checks, notes && (checks ? notes : `No checks: ${notes}`)].filter(Boolean).join('\n\n')], ['Directory', draft.cwd]]
+    return [`### ${inline(draft.description)}`, ...sections.flatMap(([title, body]) => body ? [`**${title}**\n\n${body}`] : [])].join('\n\n')
+  })
+  return `**${inline(plan.summary)}**\n\n${drafts.join('\n\n')}\n\n` +
     (plan.setup ? `**Setup**\n\n${plan.setup.split('\n').map(line => '    ' + line).join('\n')}\n\n` : '') +
     (plan.verification ? `**How it will be checked:** ${inline(plan.verification)}\n\n` : '') +
     (plan.assumptions?.length ? `**Assumptions:** ${plan.assumptions.map(inline).join('; ')}\n\n` : '') + where
 }
 export function registerProposals(ctx: Context): void {
+  const modeFor = (agent: Agent) => ctx.agentPresets.serviceFor(agent, 'planMode' as string & keyof Context) as PlanMode | undefined
+  const planning = (mode: PlanMode, agent: Agent) => {
+    const selected = mode.get(agent)
+    return selected.pending ?? selected.active
+  }
   // Re-entering the same in-flight call cannot save/show/start its plan twice.
   const active = new Map<string, Promise<{ planId: string; state: string; next: string; execution?: string; note?: string }>>()
   ctx.tools.register(readableToolInput(defineTool({
     name: 'propose_plan', description: 'Save your plan and show it in a popup. Wait for approval or a request for changes before starting work.',
     parameters: {
       summary: { ...field(true), description: 'The plan\'s title: one short sentence naming what will be built, such as "A small Node web app with login, a dashboard and a JSON API".' },
-      outcome: { ...field(true), description: 'One or two sentences on what the person will have when this is done, in their terms.' },
       verification: { ...field(true), description: 'One or two sentences on how the finished work is checked end to end, such as starting the app and logging in.' },
       setup: { ...field(), description: 'One shell command to install dependencies in each fresh worktree, such as npm ci. On approval this becomes the project setup. Omit to reuse the saved setup.' },
       assumptions: { ...strings(), items: { type: 'string', description: 'One short phrase, such as "Plain Node.js, no dependencies".' } },
-      drafts: { type: 'array', required: true, items: { type: 'object', additionalProperties: false, properties: {
-        description: { ...field(true), description: 'A few words naming what it builds; the person sees it as a step title.' }, goal: field(true), edit: field(true), acceptance_criteria: strings(true), checks: strings(), no_checks: field(), context: field(), contract: field(), do_not_touch: field(), cwd: field(), agent_id: field(),
-        after: { type: 'array', items: { type: 'integer' }, description: 'Optional draft numbers this depends on. No self-dependency or cycles.' },
+      drafts: { type: 'array', required: true, description: 'Use one draft unless the work can run in parallel on separate files.', items: { type: 'object', additionalProperties: false, properties: {
+        description: { ...field(true), description: 'A short title for the spec.' }, goal: field(true), edit: field(true), acceptance_criteria: strings(true), checks: strings(), no_checks: field(), context: field(), contract: field(), do_not_touch: field(), cwd: field(),
       } } },
     },
     output: { schema: { type: 'json' }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
     async execute(args, exec) {
       const leader = exec.agent
       if (!leader || ctx.agentPresets.composedPreset(leader.ctx) !== 'leader') throw new Error('Only the Leader proposes plans.')
-      const mode = ctx.agentPresets.serviceFor(leader, 'planMode' as string & keyof Context) as PlanMode
-      const selected = mode.get(leader)
-      if (!(selected.pending ?? selected.active)) throw new Error('Plans are proposed only in plan mode, which the person turns on with /plan. Send specs with the agent tool.')
+      const mode = modeFor(leader)
+      if (!mode || !planning(mode, leader)) throw new Error('Plans are proposed only in plan mode, which the person turns on with /plan. Send specs with the agent tool.')
       const key = `${leader.id}:${exec.callId}`
       const run = async (): Promise<{ planId: string; state: string; next: string; execution?: string; note?: string }> => {
         const questions = ctx.get('userQuestions') as Questions | undefined
         if (!questions) throw new Error('The question service is unavailable, so the plan cannot be shown. Try again later.')
         validateSizes(args)
-        const input = planInputSchema.parse(args), store = ctx.symphonaiBoard.store
+        const input = proposedPlanSchema.parse(args), store = ctx.symphonaiBoard.store
         const plan = { ...input, setup: input.setup ?? await projectSetup(ctx, leader.id) }
         const phase = await planningPhase(ctx, leader.id)
         let approvedPhase = phase
@@ -95,7 +101,10 @@ export function registerProposals(ctx: Context): void {
           if (note) return revise(note, answer.selected)
           if (answer.custom !== undefined || answer.selected.length === 0 || (answer.selected.length === 1 && answer.selected[0] === 'Keep planning')) return revise(undefined, answer.selected)
           if (answer.selected.length !== 1 || answer.selected[0] !== 'Start the work') throw new Error('No explicit approval was received; the plan remains unapproved.')
-          approvedPhase ??= await phaseFromPlan(ctx, leader.id, entry.id, plan)
+          approvedPhase ??= await phaseFromPlan(ctx, leader.id, entry.id, {
+            summary: plan.summary, verification: plan.verification,
+            outcome: plan.drafts.map(draft => draft.goal).join('\n\n').slice(0, 20000),
+          })
           await save({ state: 'approved', question_id: id, selected: ['Start the work'] })
           if (input.setup !== undefined) await roadmap(ctx, leader.id, { action: 'setup', setup: input.setup })
         } catch (error) {
@@ -105,11 +114,15 @@ export function registerProposals(ctx: Context): void {
         }
         mode.set(leader, false)
         const started = await ctx.symphonaiBoard.phaseRuns.start(leader, { ...entry, phase: approvedPhase, plan: { ...plan, decision: { state: 'approved', question_id: id, selected: ['Start the work'] } } })
-        return { planId: entry.plan_id!, state: 'approved', execution: started, next: execution.info ? 'Approved. The phase runs the drafts; do not send them with the agent tool.' : `Approved. There is no git commit: send each draft now with the agent tool (draft: ${entry.plan_id}.<n>, follows: new), starting drafts only after the drafts they depend on have finished.` }
+        return { planId: entry.plan_id!, state: 'approved', execution: started, next: execution.info ? 'Approved. The phase runs the drafts automatically.' : `Approved. Send each draft now with the agent tool (draft: ${entry.plan_id}.<n>, follows: new).` }
       }
       let pending = active.get(key)
       if (!pending) { pending = run(); active.set(key, pending) }
       try { return await pending } finally { if (active.get(key) === pending) active.delete(key) }
     },
-  })))
+  })), { when: ({ agent }) => {
+    if (ctx.agentPresets.composedPreset(agent.ctx) !== 'leader') return false
+    const mode = modeFor(agent)
+    return mode !== undefined && planning(mode, agent)
+  } })
 }
