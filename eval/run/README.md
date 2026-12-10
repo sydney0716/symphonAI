@@ -59,6 +59,22 @@ When the arm reports that its work is done, use `finish`. Set up the [hidden har
 
 After a full assessment, use `assess --only R2.1,R2.2` with the same chain, arm, and stage to rerun selected requirements. The driver archives the prior assessment, preserves the other results and their evidence, and recalculates the stage’s regression requirement from the merged results.
 
+## Run chain 1 as one request
+
+Use `--combined` on every driver command for this run. The worker starts from the stage 1 snapshot, sends the four briefs in order with their original headings, and sends the stage 3 change the first time the arm is idle. Topic numbers count across all four answer sheets in stage order, starting at 1. `answer --decide` works the same way as in a staged run.
+
+```sh
+node eval/run/driver.mjs start --chain 1 --arm symphonai-mixed --combined
+node eval/run/driver.mjs wait --chain 1 --arm symphonai-mixed --combined
+node eval/run/driver.mjs finish --chain 1 --arm symphonai-mixed --combined
+node eval/run/driver.mjs assess --chain 1 --arm symphonai-mixed --combined
+node eval/run/price.mjs --results eval/results/runs-combined
+```
+
+The workspace is under `chain-1/combined` in the arm’s evaluator view. Results go to `eval/results/runs-combined/chain-1/<arm>/combined`. If `SYMPHONAI_EVAL_RESULTS` is set, the combined results root appends `-combined` to that path. The run uses stage 4 metadata for the checks that depend on it. The assessor tests R1 through R4 against the final workspace and marks R2.7, R3.8 and R4.8 inapplicable. Use `assess --combined --only <ids>` after a full assessment.
+
+To compare against the staged study’s last assessment, run `assess --chain 1 --arm <arm> --combined --from-stage-4`. It reads the ended stage 4 workspace and metadata and writes the replay under `stage-4-replay` in that arm’s combined results directory. The replay uses the staged assessment’s starting tree for the evaluator’s comparisons.
+
 ## Judge and audit
 
 Use a signed-in Gemini judge through `agy`. Keep the blind results directory private. The anonymizer writes separate evidence and private label keys. The evidence folder and audit sheet can be shared independently of the label keys.

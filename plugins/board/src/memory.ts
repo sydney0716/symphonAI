@@ -377,7 +377,8 @@ declare module '@deepseek-ai/dsh-llm' {
   interface LlmRequestPurposeMap { 'symphonai-memory-selection': true }
 }
 async function select(ctx: Context, agent: Agent, message: string, entries: Row[], now: number, signal: AbortSignal) {
-  const model = agent.model.current()
+  const configured = ctx.symphonaiBoard.roles.settings().implementer.model
+  const model = configured === '' ? agent.model.current() : configured
   if (!model) throw new Error('No model for the asking agent.')
   let output = ''
   let finished = false

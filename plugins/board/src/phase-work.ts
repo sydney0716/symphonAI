@@ -169,12 +169,17 @@ export function createPhaseRuns(ctx: Context, store: WorkStore) {
       return { workspace: phaseRun.integration_path }
     }
     if (!entry.spec) return {}
-    const setup = snapshot.agents.flatMap(agent => agent.entries).find(value => value.plan_id === phaseRun.plan_id)?.plan?.setup
-    let path = parent?.worktree,
-      branch = parent?.work_branch,
-      setupResult = setup ? parent?.setup_result : undefined
+    const plan = snapshot.agents.flatMap(agent => agent.entries).find(value => value.plan_id === phaseRun.plan_id)?.plan
+    const direct = plan?.drafts.length === 1 &&
+      (!parent?.worktree || parent.worktree === phaseRun.integration_path || parent.worktree_removed)
+    const setup = plan?.setup
+    let path = direct ? phaseRun.integration_path : parent?.worktree,
+      branch = direct ? undefined : parent?.work_branch,
+      setupResult = setup && path === parent?.worktree ? parent?.setup_result : undefined
     await serial(phaseRun.repo, async () => {
-      if (!path || !(await exists(path))) {
+      if (direct) {
+        if (!(await exists(phaseRun.integration_path))) throw new Error('Phase worktree is missing.')
+      } else if (!path || !(await exists(path))) {
         path = path && !(await exists(path)) ? path : await uniquePath(phaseRun.repo, entry.spec_id!)
         branch = branch ?? `${phaseRun.branch}--${entry.spec_id}`
         try {
@@ -185,8 +190,10 @@ export function createPhaseRuns(ctx: Context, store: WorkStore) {
         await git(phaseRun.repo, 'worktree', 'add', path, branch)
         setupResult = undefined
       }
-      const warnings = await prepare(phaseRun.repo, path!, setup === undefined)
-      if (warnings.length) await update(root, phaseRun.id, value => ({ ...value, warnings: [...(value.warnings ?? []), ...warnings] }))
+      if (!direct) {
+        const warnings = await prepare(phaseRun.repo, path!, setup === undefined)
+        if (warnings.length) await update(root, phaseRun.id, value => ({ ...value, warnings: [...(value.warnings ?? []), ...warnings] }))
+      }
       await entryUpdate(root, entry.id, value => ({
         ...value,
         worktree: path,
@@ -195,7 +202,7 @@ export function createPhaseRuns(ctx: Context, store: WorkStore) {
         integration: 'pending',
         setup_result: setupResult,
       }))
-      if (entry.resolving && !(await exists(await git(path!, 'rev-parse', '--git-path', 'rebase-merge'))))
+      if (!direct && entry.resolving && !(await exists(await git(path!, 'rev-parse', '--git-path', 'rebase-merge'))))
         try {
           await git(path!, 'rebase', phaseRun.branch)
         } catch (error) {
@@ -231,8 +238,19 @@ export function createPhaseRuns(ctx: Context, store: WorkStore) {
     await serial(phaseRun.repo, async () => {
       if (ctx.symphonaiBoard.stops.isHeld(root)) return
       const message = `${entry.spec_id}: ${entry.spec!.description.replace(/\s+/g, ' ')}`
+      const direct = entry.worktree === phaseRun.integration_path
       let tip: string
       try {
+        if (direct) {
+          await entryUpdate(root, entry.id, value => ({ ...value, integrating: true }))
+          await checkedGit(phaseRun.integration_path, 'add', '-A')
+          if (await checkedGit(phaseRun.integration_path, 'diff', '--cached', '--name-only'))
+            await checkedGit(phaseRun.integration_path, 'commit', '-m', message)
+          const history = await checkedGit(phaseRun.integration_path, 'log', `${phaseRun.base}..HEAD`, '--format=%H%x09%s')
+          const commit = history.split('\n').find(line => line.slice(line.indexOf('\t') + 1) === message)?.split('\t')[0]
+          await entryUpdate(root, entry.id, value => ({ ...value, commit, integration: 'done', integrating: false }))
+          return
+        }
         tip = await checkedGit(phaseRun.repo, 'rev-parse', phaseRun.branch)
         await checkedGit(entry.worktree!, 'add', '-A')
         if (await exists(await checkedGit(entry.worktree!, 'rev-parse', '--git-path', 'rebase-merge'))) {
@@ -278,6 +296,14 @@ export function createPhaseRuns(ctx: Context, store: WorkStore) {
           }))
       } catch (error) {
         if (ctx.symphonaiBoard.stops.isHeld(root)) return
+        if (direct) {
+          await update(root, phaseRun.id, value => ({
+            ...value,
+            state: 'needs_attention',
+            reason: `${entry.spec_id} could not commit in the phase worktree; inspect that worktree and its repository configuration.`,
+          }))
+          return
+        }
         const files = [
           ...new Set(
             (

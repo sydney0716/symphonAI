@@ -10,6 +10,11 @@ import { selectExisting, suiteBaseline as collectBaseline } from './suites.mjs'
 
 const tasks = fileURLToPath(new URL('../', import.meta.url))
 const changed = 'R3.7'
+export const combinedRegressions = new Set(['R2.7', 'R3.8', 'R4.8'])
+export function combinedRegressionResult() {
+  return { verify: 'test', status: 'error', applicable: false,
+    reason: 'Earlier requirements are assessed directly in the combined run.', evidence: [] }
+}
 const fixtures = join(tasks, 'seed/fixtures')
 const exec = promisify(execFile)
 
@@ -274,6 +279,10 @@ export async function run({ chain, stage, source, out, metadata = {}, suiteCache
         catch (error) { loadError = briefReason(error) }
       }
       for (const { id, verify, mandatory } of config.requirements) {
+        if (metadata.combined && combinedRegressions.has(id)) {
+          if (!requested || requested.has(id)) results[id] = combinedRegressionResult()
+          continue
+        }
         if (requested && !requested.has(id)) {
           results[id] = { verify, status: 'error', reason: 'Requirement was not selected.',
             ...(id === changed && metadata.changeSent !== true ? { applicable: false } : {}) }

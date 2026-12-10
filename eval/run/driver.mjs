@@ -18,6 +18,7 @@ const providerErrors = [...quotaErrors, 'RATE_LIMIT', 'SERVER', 'STREAM_CLOSED',
 const terminal = ['finished', 'timed out', 'blocked']
 const stages = [1, 2, 3, 4]
 const results = resolve(process.env.SYMPHONAI_EVAL_RESULTS ?? join(repository, 'eval/results/runs'))
+const combinedResults = results + '-combined'
 const base = resolve(process.env.SYMPHONAI_EVAL_HOME ?? join(operatorView, 'chains'))
 const expand = path => path.startsWith('~/') ? join(homedir(), path.slice(2)) : resolve(path)
 
@@ -31,15 +32,18 @@ function runArm(ctx, operation, args, input) {
   return subprocess(command.program, command.args, { cwd: ctx.workspace, env: command.env, input, detached: true })
 }
 
-function context(chain, arm, stage) {
+function context(chain, arm, stage, combined = false, replay = false) {
   const study = relative(operatorView, base)
   if (study === '..' || study.startsWith('../')) throw new Error('Set SYMPHONAI_EVAL_HOME under ' + operatorView + '.')
-  const chainDir = join(operatorView, arm, study, 'chain-' + chain, 'stage-' + stage)
-  const out = join(results, 'chain-' + chain, arm, 'stage-' + stage)
+  const stageFolder = 'stage-' + stage
+  const chainDir = join(operatorView, arm, study, 'chain-' + chain, combined && !replay ? 'combined' : stageFolder)
+  const out = join(combined ? combinedResults : results, 'chain-' + chain, arm,
+    replay ? 'stage-4-replay' : combined ? 'combined' : stageFolder)
+  const sources = (combined ? stages : [stage]).map(number => join(tasks, 'chain-' + chain, 'stage-' + number))
   return {
-    chain, arm, stage, chainDir, out, mailbox: join(out, '.mailbox'), metadata: join(out, 'run.json'),
+    chain, arm, stage, combined, sources, chainDir, out, mailbox: join(out, '.mailbox'), metadata: join(out, 'run.json'),
     messages: join(out, 'messages.jsonl'), usage: join(out, 'usage.jsonl'), events: join(out, 'events.jsonl'),
-    source: join(tasks, 'chain-' + chain, 'stage-' + stage), workspace: join(chainDir, 'workspace'),
+    workspace: join(chainDir, 'workspace'),
     home: join(chainDir, 'home'), runtime: join(chainDir, 'home/runtime'),
   }
 }
@@ -202,10 +206,14 @@ function active(run, time = Date.now()) {
 }
 
 async function assess(ctx, run, out, only, previous) {
-  const { requirements } = await yaml(join(ctx.source, 'requirements.yaml'))
-  const { run: evaluate } = await import('../tasks/harness/run.mjs')
-  const regressionId = [undefined, undefined, 'R2.7', 'R3.8', 'R4.8'][ctx.stage]
-  const selected = only?.filter(id => id !== regressionId)
+  const sheets = await Promise.all(ctx.sources.map(source => yaml(join(source, 'requirements.yaml'))))
+  const requirements = sheets.flatMap(sheet => sheet.requirements)
+  const { run: evaluate, combinedRegressions, combinedRegressionResult } = await import('../tasks/harness/run.mjs')
+  const regressionId = ctx.combined ? undefined : [undefined, undefined, 'R2.7', 'R3.8', 'R4.8'][ctx.stage]
+  const selected = only?.filter(id => ctx.combined ? !combinedRegressions.has(id) : id !== regressionId)
+  if (ctx.combined && only?.some(id => !requirements.some(requirement => requirement.id === id))) {
+    throw new Error('Unknown requirement in --only.')
+  }
   let assessment = { chain: ctx.chain, stage: ctx.stage, results: {} }
   if (!selected || selected.length) {
     if ((await optional(ctx.workspace, lstat))?.isDirectory()) {
@@ -247,6 +255,10 @@ async function assess(ctx, run, out, only, previous) {
     }
     assessment = { ...previous, ...assessment, results }
   }
+  if (ctx.combined) {
+    assessment.combined = true
+    for (const id of combinedRegressions) assessment.results[id] = combinedRegressionResult()
+  }
   await json(join(out, 'results.json'), assessment)
   const { results } = assessment
   const verdict = { pass: [], fail: [], error: [] }
@@ -277,7 +289,7 @@ function claudeReportedCost(run, events) {
 async function worker(ctx, arm) {
   const run = await readJSON(ctx.metadata)
   const recordCost = arm.kind === 'claude' ? claudeReportedCost(run, await lines(ctx.events)) : undefined
-  const change = await optional(join(ctx.source, 'change.md'), file => readFile(file, 'utf8'))
+  const change = await optional(join(ctx.sources[ctx.combined ? 2 : 0], 'change.md'), file => readFile(file, 'utf8'))
   const changeText = change?.split(/\r?\n/u).filter(row => /^>(?: |$)/u.test(row)).map(row => row.replace(/^> ?/u, '')).join('\n')
   const changePending = () => changeText && !run.changeSent
   let host, cli, turn, recovery
@@ -491,7 +503,8 @@ async function worker(ctx, arm) {
   }
 
   try {
-    const brief = await readFile(join(ctx.source, 'brief.md'), 'utf8')
+    const briefs = await Promise.all(ctx.sources.map(source => readFile(join(source, 'brief.md'), 'utf8')))
+    const brief = briefs.join('\n\n')
     await setup(ctx, arm, run)
     const { snapshotTree } = await import('../tasks/harness/run.mjs')
     run.entryTree = await snapshotTree(ctx.workspace, tmpdir(), armEnvironment(ctx.home))
@@ -653,30 +666,34 @@ async function request(ctx, payload) {
 
 async function main() {
   const [action, ...args] = process.argv.slice(2)
-  const flags = options(args, ['--chain', '--arm', '--stage', '--topic', '--only'], ['--decide'])
+  const flags = options(args, ['--chain', '--arm', '--stage', '--topic', '--only'], ['--decide', '--combined', '--from-stage-4'])
   if (flags['--only'] && action !== 'assess') throw new Error('Use --only with assess.')
+  const combined = flags['--combined'] === true
+  const replay = flags['--from-stage-4'] === true
+  if (combined && flags['--stage']) throw new Error('Choose --combined or --stage.')
+  if (replay && (!combined || action !== 'assess')) throw new Error('Use --from-stage-4 with assess --combined.')
   const chain = Number(flags['--chain'])
   const arm = flags['--arm']
   if (chain !== 1 || (flags['--stage'] && !stages.includes(Number(flags['--stage']))) ||
-      (action === 'start' && !flags['--stage'])) {
-    throw new Error('Choose --chain 1 and a stage from 1 to 4.')
+      (action === 'start' && !combined && !flags['--stage'])) {
+    throw new Error('Choose --chain 1 and --combined or a stage from 1 to 4.')
   }
   if (!arms.includes(arm)) throw new Error('Specify an arm from arms.yaml.')
   const armConfig = (await yaml(process.env.SYMPHONAI_EVAL_ARMS ?? join(here, 'arms.yaml')))[arm]
   const currentPath = join(results, 'chain-' + chain, arm, 'current.json')
-  const current = await optional(currentPath)
-  const stage = flags['--stage'] ? Number(flags['--stage']) : current?.stage
+  const current = combined ? undefined : await optional(currentPath)
+  const stage = combined ? stages.at(-1) : flags['--stage'] ? Number(flags['--stage']) : current?.stage
   if (!stages.includes(stage)) throw new Error('Start the chain with stage 1 first.')
-  const ctx = context(chain, arm, stage)
+  const ctx = context(chain, arm, stage, combined, replay)
   if (action === 'worker') {
     await worker(ctx, armConfig)
     return
   }
   if (action === 'start') {
     if (arm === 'symphonai-deepseek') throw new Error('Choose Claude Code, Codex or SymphonAI mixed for a new study run.')
-    if (stage !== (current?.stage ?? 0) + 1) throw new Error('Start stages 1 to 4 in order.')
+    if (!combined && stage !== (current?.stage ?? 0) + 1) throw new Error('Start stages 1 to 4 in order.')
     let previous
-    if (stage > 1) {
+    if (!combined && stage > 1) {
       previous = await readJSON(context(chain, arm, stage - 1).metadata)
       if (!previous.end || !terminal.includes(previous.status)) throw new Error('The previous stage has not ended.')
       if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(previous.finalTree ?? '')) {
@@ -691,18 +708,19 @@ async function main() {
     if (armConfig.kind !== 'symphonai' && (!armConfig.model || !armConfig.effort)) {
       throw new Error('Set the CLI model and effort in arms.yaml.')
     }
-    const isolation = await checkIsolation(arm, repository, await canonical(results))
+    const isolation = await checkIsolation(arm, repository, await canonical(combined ? combinedResults : results))
     await mkdir(ctx.chainDir, { recursive: true, mode: 0o700 })
     await mkdir(dirname(ctx.out), { recursive: true, mode: 0o700 })
     await mkdir(ctx.out, { mode: 0o700 })
     await mkdir(ctx.mailbox, { mode: 0o700 })
     for (const file of [ctx.messages, ctx.usage]) await writeFile(file, '', { mode: 0o600, flag: 'wx' })
     if (armConfig.kind !== 'symphonai') await writeFile(ctx.events, '', { mode: 0o600, flag: 'wx' })
-    await json(ctx.metadata, { chain, arm, stage, start: now(), end: null, activeMs: 0,
-      capReached: false, changeSent: stage === 4 && previous?.changeSent === true, pauses: [], status: 'starting',
+    await json(ctx.metadata, { chain, arm, stage, ...(combined ? { combined } : {}), start: now(), end: null, activeMs: 0,
+      capReached: false, changeSent: previous?.changeSent === true && stage === 4, pauses: [], status: 'starting',
       leak: false, workspace: ctx.workspace, startingTree, isolation })
-    await json(currentPath, { stage })
-    const child = spawn(process.execPath, [join(here, 'driver.mjs'), 'worker', '--chain', String(chain), '--arm', arm, '--stage', String(stage)], {
+    if (!combined) await json(currentPath, { stage })
+    const runMode = combined ? ['--combined'] : ['--stage', String(stage)]
+    const child = spawn(process.execPath, [join(here, 'driver.mjs'), 'worker', '--chain', String(chain), '--arm', arm, ...runMode], {
       detached: true, stdio: 'ignore', cwd: repository,
     })
     child.unref()
@@ -744,13 +762,18 @@ async function main() {
     return
   }
   if (action === 'assess') {
-    const run = await readJSON(ctx.metadata)
+    const run = await readJSON(replay ? context(chain, arm, stage).metadata : ctx.metadata)
     if (!run.end || !terminal.includes(run.status)) throw new Error('Assess only after the stage has ended.')
+    if (replay) {
+      await checkDirectories(ctx)
+      await mkdir(ctx.mailbox, { recursive: true, mode: 0o700 })
+    }
     const lock = join(ctx.mailbox, 'terminal-assessment')
     await mkdir(lock)
     let pending
     try {
-      const current = await readJSON(ctx.metadata)
+      const current = replay ? (await optional(ctx.metadata) ?? { ...run, combined: true, replayedStage: stage, assessments: [] })
+        : await readJSON(ctx.metadata)
       const time = now()
       const assessment = join(ctx.out, 'assessment')
       const only = flags['--only']?.split(',').map(id => id.trim())
@@ -795,9 +818,9 @@ async function main() {
       text = 'Decide yourself.'
     } else {
       const number = Number(flags['--topic'])
-      const sheet = await yaml(join(ctx.source, 'answers.yaml'))
-      text = Number.isInteger(number) ? sheet.answers[number - 1]?.answer : undefined
-      if (typeof text !== 'string') throw new Error('Choose an answer topic from the stage sheet.')
+      const sheets = await Promise.all(ctx.sources.map(source => yaml(join(source, 'answers.yaml'))))
+      text = Number.isInteger(number) ? sheets.flatMap(sheet => sheet.answers)[number - 1]?.answer : undefined
+      if (typeof text !== 'string') throw new Error('Choose an answer topic from the run’s answer sheets.')
       kind = 'answer topic ' + number
     }
   } else throw new Error('Use start, answer, assess, wait or finish.')
