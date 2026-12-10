@@ -201,17 +201,54 @@ function active(run, time = Date.now()) {
   return Math.max(0, time - Date.parse(run.start) - paused)
 }
 
-async function assess(ctx, run, out) {
+async function assess(ctx, run, out, only, previous) {
   const { requirements } = await yaml(join(ctx.source, 'requirements.yaml'))
   const { run: evaluate } = await import('../tasks/harness/run.mjs')
-  let results
-  if ((await optional(ctx.workspace, lstat))?.isDirectory()) {
-    results = await evaluate({ chain: ctx.chain, stage: ctx.stage, source: ctx.workspace, out, metadata: run })
-  } else {
-    results = Object.fromEntries(requirements.map(({ id, verify }) =>
-      [id, { verify, status: 'error', reason: 'The stage ended without a workspace.', evidence: [] }]))
-    await json(join(out, 'results.json'), { chain: ctx.chain, stage: ctx.stage, results })
+  const regressionId = [undefined, undefined, 'R2.7', 'R3.8', 'R4.8'][ctx.stage]
+  const selected = only?.filter(id => id !== regressionId)
+  let assessment = { chain: ctx.chain, stage: ctx.stage, results: {} }
+  if (!selected || selected.length) {
+    if ((await optional(ctx.workspace, lstat))?.isDirectory()) {
+      await evaluate({ chain: ctx.chain, stage: ctx.stage, source: ctx.workspace, out, metadata: run, only: selected })
+      assessment = await readJSON(join(out, 'results.json'))
+      if (only) await rm(join(out, '.build'), { recursive: true, force: true })
+    } else {
+      const missing = selected ? Object.entries(previous.results).filter(([id]) => selected.includes(id))
+        .map(([id, record]) => ({ id, verify: record.verify })) : requirements
+      if (selected && missing.length !== selected.length) throw new Error('Unknown requirement in --only.')
+      assessment.results = Object.fromEntries(missing.map(({ id, verify }) =>
+        [id, { verify, status: 'error', reason: 'The stage ended without a workspace.', evidence: [] }]))
+    }
   }
+  if (previous) {
+    if (previous.tree && assessment.tree && previous.tree !== assessment.tree) {
+      throw new Error('The workspace tree changed since the previous assessment. Run a full assessment.')
+    }
+    const results = { ...previous.results, ...assessment.results }
+    const retained = new Set(Object.entries(previous.results).filter(([id]) => !selected.includes(id))
+      .flatMap(([, result]) => result.evidence ?? []))
+    const replaced = new Set(selected.flatMap(id => previous.results[id]?.evidence ?? []))
+    const from = join(ctx.out, 'assessment')
+    await cp(from, out, { recursive: true, force: false, filter: path => {
+      const name = relative(from, path)
+      return name !== 'results.json' && name !== '.build' && (!replaced.has(name) || retained.has(name))
+    } })
+    if (regressionId) {
+      const { regression } = await import('../tasks/harness/browser.mjs')
+      const record = results[regressionId] ?? { verify: 'test', evidence: [] }
+      try {
+        await regression({ results }, new RegExp(`^R[1-${ctx.stage - 1}]\\.`, 'u'))
+        Object.assign(record, { status: 'pass', reason: 'Requirement assertions passed.' })
+      } catch (error) {
+        Object.assign(record, { status: error.code === 'ERR_ASSERTION' ? 'fail' : 'error',
+          reason: String(error.message).replace(/\s+/gu, ' ').trim().slice(0, 600) })
+      }
+      results[regressionId] = record
+    }
+    assessment = { ...previous, ...assessment, results }
+  }
+  await json(join(out, 'results.json'), assessment)
+  const { results } = assessment
   const verdict = { pass: [], fail: [], error: [] }
   for (const { id, mandatory } of requirements) {
     if (mandatory && results[id]?.applicable !== false) verdict[results[id]?.status ?? 'error'].push(id)
@@ -602,7 +639,8 @@ async function request(ctx, payload) {
 
 async function main() {
   const [action, ...args] = process.argv.slice(2)
-  const flags = options(args, ['--chain', '--arm', '--stage', '--topic'], ['--decide'])
+  const flags = options(args, ['--chain', '--arm', '--stage', '--topic', '--only'], ['--decide'])
+  if (flags['--only'] && action !== 'assess') throw new Error('Use --only with assess.')
   const chain = Number(flags['--chain'])
   const arm = flags['--arm']
   if (chain !== 1 || (flags['--stage'] && !stages.includes(Number(flags['--stage']))) ||
@@ -687,8 +725,14 @@ async function main() {
       const current = await readJSON(ctx.metadata)
       const time = now()
       const assessment = join(ctx.out, 'assessment')
+      const only = flags['--only']?.split(',').map(id => id.trim())
+      const previous = only && await optional(join(assessment, 'results.json'))
+      if (only && !previous) throw new Error('Run a full assessment before using --only.')
+      if (only?.some(id => !id) || (only && new Set(only).size !== only.length)) {
+        throw new Error('Provide distinct requirement IDs separated by commas.')
+      }
       pending = await mkdtemp(join(ctx.out, '.assessment-'))
-      const scored = await assess(ctx, current, pending)
+      const scored = await assess(ctx, current, pending, only, previous)
       let folder
       if (await optional(assessment, lstat)) {
         const folders = new Set(await readdir(ctx.out))

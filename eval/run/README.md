@@ -57,6 +57,8 @@ For network or provider errors on any arm, the worker pauses and retries with `C
 
 When the arm reports that its work is done, use `finish`. Set up the [hidden harness](../tasks/harness/README.md) and assess after the stage has ended. `assess` accepts finished, timed-out, and blocked stages. It writes results to `assessment/` and records the assessment time in `run.json`. Repeating it saves the previous assessment under `assessment-void-<n>` and updates both verdict fields to the latest result.
 
+After a full assessment, use `assess --only R2.1,R2.2` with the same chain, arm, and stage to rerun selected requirements. The driver archives the prior assessment, preserves the other results and their evidence, and recalculates the stage’s regression requirement from the merged results.
+
 ## Judge and audit
 
 Use a signed-in Gemini judge through `agy`. Keep the blind results directory private. The anonymizer writes separate evidence and private label keys. The evidence folder and audit sheet can be shared independently of the label keys.
