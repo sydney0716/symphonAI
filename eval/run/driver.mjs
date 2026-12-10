@@ -261,8 +261,22 @@ async function respond(path, response) {
   await rm(path)
 }
 
+function claudeReportedCost(run, events) {
+  const latest = new Map()
+  let session
+  const record = event => {
+    if (typeof event.session_id === 'string' && event.session_id) session = event.session_id
+    if (event.type !== 'result' || !session || !Number.isFinite(event.total_cost_usd) || event.total_cost_usd < 0) return
+    latest.set(session, event.total_cost_usd)
+    run.reportedCostUSD = [...latest.values()].reduce((sum, cost) => sum + cost, 0)
+  }
+  for (const event of events) record(event)
+  return record
+}
+
 async function worker(ctx, arm) {
   const run = await readJSON(ctx.metadata)
+  const recordCost = arm.kind === 'claude' ? claudeReportedCost(run, await lines(ctx.events)) : undefined
   const change = await optional(join(ctx.source, 'change.md'), file => readFile(file, 'utf8'))
   const changeText = change?.split(/\r?\n/u).filter(row => /^>(?: |$)/u.test(row)).map(row => row.replace(/^> ?/u, '')).join('\n')
   const changePending = () => changeText && !run.changeSent
@@ -382,6 +396,7 @@ async function worker(ctx, arm) {
         onChild: value => { cli = value },
         eventOutput: async row => {
           await appendFile(ctx.events, row + '\n', { mode: 0o600 })
+          if (recordCost) recordCost(JSON.parse(row))
           eventCount++
         },
         usageOutput: async row => {
@@ -505,7 +520,6 @@ async function worker(ctx, arm) {
           turn = undefined
           run.session = result.session ?? run.session
           run.leak ||= result.leak
-          if (result.ownCost !== undefined) run.reportedCostUSD = (run.reportedCostUSD ?? 0) + result.ownCost
           if (result.transient) {
             pauseForRecovery('cli', result.transient)
             await save()
@@ -711,7 +725,21 @@ async function main() {
     return
   }
   if (action === 'finish') {
-    if (!terminal.includes((await readJSON(ctx.metadata)).status)) await request(ctx, { action })
+    const run = await readJSON(ctx.metadata)
+    if (!terminal.includes(run.status)) {
+      await request(ctx, { action })
+    } else if (armConfig.kind === 'claude') {
+      const lock = join(ctx.mailbox, 'terminal-assessment')
+      await mkdir(lock)
+      try {
+        const current = await readJSON(ctx.metadata)
+        const prior = current.reportedCostUSD
+        claudeReportedCost(current, await lines(ctx.events))
+        if (current.reportedCostUSD !== prior) await json(ctx.metadata, current)
+      } finally {
+        await rm(lock, { recursive: true, force: true })
+      }
+    }
     console.log((await readJSON(ctx.metadata)).status)
     return
   }
