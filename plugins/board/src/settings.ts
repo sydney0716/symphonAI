@@ -19,13 +19,13 @@ const priceOverride = z.object({
   prices: z.object({ inputTokens: price, outputTokens: price, cacheReadTokens: price, cacheWriteTokens: price }).required(),
 })
 export const Config: z<Config> = z.object({
-  roles: z.object({ implementer: roleSchema(3), explorer: roleSchema(1), reviewer: roleSchema(1, 0) }).default(roleDefaults()).volatile(),
+  roles: z.object({ implementer: roleSchema(3), reviewer: roleSchema(1, 0) }).default(roleDefaults()).volatile(),
   prices: z.object({ overrides: z.array(priceOverride).default([]) }).default({ overrides: [] }).volatile(),
 })
 
 export function roleService(ctx: Context, config: Config) {
   ctx.inject(['settings'], scope => { scope.effect(() => scope.settings.configure({ auto: false }, ctx.fiber)) })
-  const settings = (): RoleSettings => { const saved = config.roles.get(); return { implementer: saved.implementer, explorer: saved.explorer, reviewer: saved.reviewer } }
+  const settings = (): RoleSettings => { const saved = config.roles.get(); return { implementer: saved.implementer, reviewer: saved.reviewer } }
   const catalog = async (): Promise<{ models: (ModelChoice & { prices?: Prices })[]; partial: boolean }> => {
     const providers = ctx.llm.listProviders()
     const results = await Promise.allSettled(providers.map(async provider => (await ctx.llm.listModels(provider.id)).map(model => ({ provider: provider.id, model: model.id, name: model.name, providerName: provider.name, prices: catalogPrices(model) }))))

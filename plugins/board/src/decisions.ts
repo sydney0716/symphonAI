@@ -210,6 +210,11 @@ export function createDecisions(ctx: Context, store: WorkStore) {
         for (const command of checksFor(entry.spec!)) {
           if (records.some(record => record.spec_id === spec_id && record.command === command)) continue
           if (ctx.symphonaiBoard.stops.isHeld(leader.id) || controller.signal.aborted) return
+          const shared = records.find(record => record.command === command)
+          if (shared) {
+            records.push({ ...shared, spec_id })
+            continue
+          }
           if (setupFailure) {
             records.push({ spec_id, command, exit_code: null, passed: false, output: setupFailure })
             continue

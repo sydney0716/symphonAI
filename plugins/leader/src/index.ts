@@ -18,7 +18,7 @@ const fileChangingTools = new Set(['write', 'edit', 'apply_patch', 'str_replace_
 const shellTools = new Set(['bash', 'pwsh'])
 const agentStartingTools = new Set(['agent', 'subagent', 'subagent_fork', 'workflow'])
 const leaderPolicyMarker = Symbol('symphonai-leader-read-only')
-const delegateReason = 'SymphonAI Leaders, Explorers and Reviewers use read-only shells.'
+const delegateReason = 'This SymphonAI agent uses a read-only shell.'
 
 type Fields = Record<string, unknown>
 type Method = (...args: unknown[]) => unknown
@@ -49,7 +49,7 @@ function wrap(service: object, methods: Record<string, (call: Method, ...args: u
 }
 
 export function apply(ctx: Context): void {
-  type Role = 'implementer' | 'explorer' | 'reviewer'
+  type Role = 'implementer' | 'reviewer'
   type RoutingAgent = NonNullable<ToolExecution['agent']>
   type Session = RoutingAgent['session']
   type Child = {
@@ -255,6 +255,8 @@ export function apply(ctx: Context): void {
     if (exec.name !== 'agent' || agent === undefined
       || ctx.agentPresets.composedPreset(agent.ctx) !== 'leader') return next()
     const args = fields(exec.arguments)
+    const role = args.role ?? 'implementer'
+    if (role !== 'implementer' && role !== 'reviewer') return { kind: 'deny', reason: 'Unknown agent role.' }
     const refusal = admissionRefusal(agent, args)
     if (refusal) return { kind: 'deny', reason: refusal }
     let team = teams.get(agent.session)
@@ -294,9 +296,7 @@ export function apply(ctx: Context): void {
         return { kind: 'deny', reason: 'Send a draft as new Implementer work, with follows set to new.' }
       }
       const draft = args.draft === undefined ? undefined : await service.plans.resolve(agent.id, args.draft as string, pendingItem?.work_id)
-      const role = (args.role ?? 'implementer') as Role
       const limits = service.roles.settings()
-      if (role !== 'implementer' && role !== 'explorer' && role !== 'reviewer') return { kind: 'deny', reason: 'Unknown agent role.' }
       const limit = limits[role].limit
       using observation = await sessions().observeSession(agent.id, { signal: exec.signal })
       const catalog = observation.projections?.values.subagentCatalog

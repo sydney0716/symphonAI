@@ -82,7 +82,7 @@ export function roadmapWork(ctx: Context, session: string, snapshot: BoardSnapsh
 
 export function registerReads(ctx: Context): void {
   for (const name of ['read_spec', 'read_report'] as const) ctx.tools.register(defineTool({
-    name, description: `Read full saved ${name === 'read_spec' ? 'work, draft or shared plan' : 'report, answer, findings or plan'} by S/Q/R/P id, including P1.2. Reads only this Leader's work store. Implementers and Explorers can read only their own ids.`,
+    name, description: `Read full saved ${name === 'read_spec' ? 'work, draft or shared plan' : 'report, answer, findings or plan'} by S/Q/R/P id, including P1.2. Reads only this Leader's work store. Implementers can read only their own ids.`,
     parameters: { id: { type: 'string', required: true } }, isConcurrencySafe: () => true,
     output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
     async execute(args, exec) {
