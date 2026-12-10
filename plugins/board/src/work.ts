@@ -3,6 +3,7 @@ import { runCheck, type CheckShell } from './check-runner.js'
 import { validateSizes, shorten } from './limits.js'
 export const WORK_ROUTE = '/symphonai/work'
 export const REQUEST_LIMIT = 20000
+export const CHECK_TIMEOUT_MS = 600000
 export const quoteRequest = (request: string) => `## Request\n> ${request.replace(/\n/g, '\n> ')}`
 const text = z.string().trim().min(1).max(20000)
 export const setupCommandSchema = text
@@ -268,17 +269,27 @@ export function completeReport(raw: unknown, spec: Spec): z.infer<typeof reportS
   return { ...parsed, criteria: [...parsed.criteria].sort((a, b) => a.number - b.number) }
 }
 export const numbered = (items: readonly string[]) => items.map((item, index) => `${index + 1}. ${item}`).join('\n')
-export function specSections(spec: Spec) {
+type SpecSection = { title: string; body: string | string[] }
+export function specSections(spec: Spec, { contractNote, separateCheckNotes = false }: { contractNote?: string; separateCheckNotes?: boolean } = {}) {
   const scope = `Edit only: ${spec.edit}${spec.do_not_touch ? `\nDo not touch: ${spec.do_not_touch}` : ''}`
-  const fields = [['Goal', spec.goal], ['Scope', scope], ['Context', spec.context], ['Contract', spec.contract]]
-  return { fields, criteria: spec.acceptance_criteria, checks: numbered(checksFor(spec)), notes: spec.no_checks }
+  const contract = [spec.contract, contractNote].filter(Boolean).join('\n\n')
+  const fields = [['Goal', spec.goal], ['Scope', scope], ['Context', spec.context], ['Contract', contract]]
+  const criteria = spec.acceptance_criteria
+  const checks = numbered(checksFor(spec))
+  const notes = spec.no_checks
+  const sections: SpecSection[] = fields.flatMap(([title, body]) => title && body ? [{ title, body }] : [])
+  sections.push({ title: 'Acceptance criteria', body: criteria })
+  if (separateCheckNotes && checks && notes) sections.push({ title: 'Check notes', body: notes })
+  const checksBody = checks ? [checks, separateCheckNotes ? undefined : notes].filter(Boolean).join('\n\n') : notes ? `No checks: ${notes}` : ''
+  if (checksBody) sections.push({ title: 'Checks', body: checksBody })
+  return { fields, criteria, checks, notes, sections }
 }
-export function prompt(spec: Spec, specId: string, reused = false, follows?: string): string {
-  const { fields, criteria, checks, notes } = specSections(spec)
-  const sections = [...fields, ['Acceptance criteria', numbered(criteria)], ['Check notes', checks && notes],
-    ['Checks', checks || (notes ? `No checks: ${notes}` : '')]]
-  const header = follows && follows !== 'new' ? `Follow-up to ${follows} (${specId}). Continue from your earlier work on ${follows}.` : reused ? `New spec ${specId}. Your earlier work is not part of it.` : `Spec ${specId}`
-  return header + '\n\n' + sections.filter(([, body]) => body).map(([title, body]) => `## ${title}\n${body}`).join('\n\n')
+export function specMarkdown(sections: readonly SpecSection[]): string {
+  return sections.map(({ title, body }) => `## ${title}\n${Array.isArray(body) ? numbered(body) : body}`).join('\n\n')
+}
+export function savedSpecText(spec: Spec, specId: string, follows?: string): string {
+  const header = follows && follows !== 'new' ? `Follow-up to ${follows} (${specId}). Continue from your earlier work on ${follows}.` : `Spec ${specId}`
+  return header + '\n\n' + specMarkdown(specSections(spec, { separateCheckNotes: true }).sections)
 }
 export function withChecks(report: z.infer<typeof reportSchema>, checks: SystemCheck[]): z.infer<typeof systemReportSchema> { return systemReportSchema.parse({ ...report, checks }) }
 export function checkText(item: SystemCheck): string {
@@ -321,7 +332,7 @@ export function createCheckRunner(ctx: import('@deepseek-ai/cordis').Context, ch
   const active = new Map<string, Promise<SystemCheck[]>>()
   const shutdown = new AbortController()
   ctx.effect(() => () => shutdown.abort())
-  return (root: string, agent: import('@deepseek-ai/dsh-agent').Agent, entry: Entry, exec: import('@deepseek-ai/dsh-tools').ToolRunContext): Promise<SystemCheck[]> => {
+  return (root: string, agent: import('@deepseek-ai/dsh-agent').Agent, entry: Entry, turnSignal: AbortSignal, dshEnv: unknown): Promise<SystemCheck[]> => {
     const key = `${root}:${entry.id}`
     const existing = active.get(key)
     if (existing) return existing
@@ -341,48 +352,42 @@ export function createCheckRunner(ctx: import('@deepseek-ai/cordis').Context, ch
       if (records.length === 0) return records
       const shell = ctx.get('shell') as CheckShell
       const cwdService = ctx.get('workingDirectory') as { ensure(agent: import('@deepseek-ai/dsh-agent').Agent, signal: AbortSignal): Promise<string> }
-      const environment = ctx.get('shellEnv') as { collect(exec: import('@deepseek-ai/dsh-tools').ToolRunContext): unknown }
       const policyService = shell.sandboxMode === undefined ? undefined : ctx.get('sandboxPolicy') as { resolve(input: { session: typeof agent.session }): unknown } | undefined
       if (shell.sandboxMode !== undefined && policyService === undefined) throw new Error('Check shell requires sandboxPolicy.')
-      const deadline = Date.now() + 360000
-      const setTimeoutSignal = AbortSignal.timeout(360000)
-      const signal = AbortSignal.any([exec.signal, shutdown.signal, setTimeoutSignal,ctx.symphonaiBoard.stops.signal(root)])
+      const signal = AbortSignal.any([turnSignal, shutdown.signal, ctx.symphonaiBoard.stops.signal(root)])
       for (let index = 0; index < commands.length; index++) {
-        if (exec.signal.aborted || shutdown.signal.aborted || ctx.symphonaiBoard.stops.isHeld(root)) break
+        if (signal.aborted) break
         let output = ''
         let record: SystemCheck = { ...records[index]!, aborted: false }
         try {
-          const remaining = deadline - Date.now()
-          if (remaining <= 0 || setTimeoutSignal.aborted) record = { ...record, timed_out: true, output: 'Check set reached its six-minute deadline.' }
-          else {
-            const workdir = await cwdService.ensure(agent, signal)
-            const policy = policyService?.resolve({ session: agent.session })
-            const before = await checkTree(workdir, signal)
-            if (before) record = { ...record, ...before }
-            const check = await runCheck(shell, {
-              command: commands[index]!, workdir, timeoutMs: Math.min(120000, Math.max(1, deadline - Date.now())), signal,
-              dshEnv: environment.collect(exec), ...(policy === undefined ? {} : { sandboxPolicy: policy }),
-            }, 4000)
-            output = check.output
-            if (!check.result) throw new Error('Check execution failed.')
-            const { exitCode, timedOut, aborted } = check.result
-            record = {
-              ...record, exit_code: exitCode, timed_out: timedOut || setTimeoutSignal.aborted,
-              aborted: aborted && !setTimeoutSignal.aborted,
-              passed: exitCode === 0 && !timedOut && !aborted && !setTimeoutSignal.aborted, output,
-            }
-            if (record.passed && before) {
-              const after = await checkTree(workdir, signal)
-              if (after?.tree === before.tree && after.cwd_prefix === before.cwd_prefix) record.tree_stable = true
-            }
+          const workdir = await cwdService.ensure(agent, signal)
+          const policy = policyService?.resolve({ session: agent.session })
+          const before = await checkTree(workdir, signal)
+          if (before) record = { ...record, ...before }
+          signal.throwIfAborted()
+          const check = await runCheck(shell, {
+            command: commands[index]!, workdir, timeoutMs: CHECK_TIMEOUT_MS, signal,
+            dshEnv, ...(policy === undefined ? {} : { sandboxPolicy: policy }),
+          }, 4000)
+          output = check.output
+          if (!check.result) throw new Error('Check execution failed.')
+          const { exitCode, timedOut, aborted } = check.result
+          record = {
+            ...record, exit_code: exitCode, timed_out: timedOut, aborted,
+            passed: exitCode === 0 && !timedOut && !aborted,
+            output: timedOut ? 'Check reached its 10-minute limit.\n' + output.slice(-3900) : output,
+          }
+          if (record.passed && before) {
+            const after = await checkTree(workdir, signal)
+            if (after?.tree === before.tree && after.cwd_prefix === before.cwd_prefix) record.tree_stable = true
           }
         } catch {
-          record = { ...record, timed_out: setTimeoutSignal.aborted, aborted: exec.signal.aborted || shutdown.signal.aborted, output: output || 'Check could not execute under the implementer shell policy.' }
+          record = { ...record, aborted: signal.aborted, output: output || 'Check could not execute under the implementer shell policy.' }
         }
         records[index] = record
         await store.mutate(root, agents => ({ agents: agents.map(value => value.id === agent.id ? { ...value, entries: value.entries.map(value => value.id === entry.id ? { ...value, check_results: [...records] } : value) } : value), result: undefined }))
       }
-      if(!ctx.symphonaiBoard.stops.isHeld(root))exec.signal.throwIfAborted()
+      if (!ctx.symphonaiBoard.stops.isHeld(root)) turnSignal.throwIfAborted()
       if (shutdown.signal.aborted) throw new Error('Check run cancelled.')
       return records
     }

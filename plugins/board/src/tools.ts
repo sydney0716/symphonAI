@@ -20,7 +20,7 @@ import { registerReviews } from './reviewer.js'
 import { registerWaitWork } from './wait-work.js'
 import { batchFor } from './reviews.js'
 import { completedCompaction } from './compaction.js'
-import { reviewCapGuidance, reviewRequestSchema, nextReviewId, reviewPrompt, parseSpec, completeReport, createCheckRunner, withChecks, checkText, nextSpecId, firstLine, isPhaseSpec, phaseRunFor, workAgents, type Entry } from './work.js'
+import { reviewCapGuidance, reviewRequestSchema, nextReviewId, reviewPrompt, parseSpec, completeReport, createCheckRunner, withChecks, nextSpecId, firstLine, isPhaseSpec, phaseRunFor, workAgents, type Entry } from './work.js'
 
 declare module '@deepseek-ai/dsh-llm/message' {
   interface MessageSourceMap { 'symphonai-report-nudge': { kind: 'symphonai-report-nudge' } }
@@ -89,7 +89,7 @@ export function apply(ctx: Context, config: Config): void {
       })
     })
     const runChecks = createCheckRunner(ctx, checkTree)
-    const turns = new WeakMap<Agent['session'], { turn: number; nudged: boolean; concluded: boolean }>()
+    const turns = new WeakMap<Agent['session'], { turn: number; nudged: boolean; concluded: boolean; report?: (signal: AbortSignal) => Promise<void> }>()
     const specs = new WeakMap<Agent['session'], { turn?: number; text?: string }>()
     const rememberSpec = async (agent: Agent, turn?: number) => {
       const parent = agent.session.header.parentSession
@@ -131,6 +131,12 @@ export function apply(ctx: Context, config: Config): void {
         state = { turn, nudged: false, concluded: false }
         turns.set(agent.session, state)
       }
+      if (state.report) {
+        const report = state.report
+        state.report = undefined
+        await report(signal)
+        return
+      }
       if (state.nudged || state.concluded) return
       const root = ctx.symphonaiBoard.root(agent)
       const saved = await ctx.symphonaiBoard.store.read(root.id)
@@ -146,7 +152,7 @@ export function apply(ctx: Context, config: Config): void {
       defineTool({
         name: 'submit_report',
         description:
-          'Report every numbered criterion for the latest spec; the system runs its checks once. The plugin derives the outcome, delivers the report and ends your turn.',
+          'Report every numbered criterion for the latest spec and end your turn. The system runs each check once with up to 10 minutes per check, then derives and delivers the outcome.',
         parameters: {
           summary: { ...field(true), description: 'Lead with the result; keep the summary concise. Full text is saved.' },
           changed_files: { type: 'array', required: true, items: { type: 'string' } },
@@ -165,47 +171,39 @@ export function apply(ctx: Context, config: Config): void {
           const entry = latestSpec(initial.agents.find(value => value.id === root.agent.id)?.entries ?? [])
           if (!entry?.spec) throw new Error('No open spec exists for this agent.')
           const input = completeReport(args, entry.spec)
-          const checks = await runChecks(root.id, root.agent, entry, exec)
-          const report = withChecks(input, checks)
-          const saved = await ctx.symphonaiBoard.store.mutate(root.id, agents => ({
-            agents: agents.map(value =>
-              value.id === root.agent.id
-                ? { ...value, entries: value.entries.map(value => (value.id === entry.id ? { ...value, report } : value)) }
-                : value,
-            ),
-            result: { id: entry.id, report },
-          }))
-          const phaseRunNotice = await ctx.symphonaiBoard.phaseRuns.complete(root.id, entry.id)
-          const deliveredText =
-            leanReport(entry.spec_id ?? entry.id, saved.report) +
-            (phaseRunNotice ? '\n' + phaseRunNotice : '')
-          let delivered = false
-          try {
-            if (ctx.symphonaiBoard.stops.isHeld(root.id)) await ctx.symphonaiBoard.stops.keep(root.id, deliveredText)
-            else
-              await sendWorkNotice(ctx, root.agent, root.id as Agent['id'], saved.id, deliveredText, exec.signal)
-            delivered = !ctx.symphonaiBoard.stops.isHeld(root.id)
-            if (delivered) await recordDelivery(ctx.symphonaiBoard.store, root.id, root.agent.id, entry.id, 'report', deliveredText)
-          } catch {
-            if (ctx.symphonaiBoard.stops.isHeld(root.id)) await ctx.symphonaiBoard.stops.keep(root.id, deliveredText)
-            // concludeTurn is carried only by successful tool results. Return a
-            // visible delivery error in that success value, with the saved report.
-          }
           const state = turns.get(root.agent.session)
-          if (state !== undefined) state.concluded = true
-          exec.concludeTurn()
-          return {
-            entryId: saved.id,
-            saved: true,
-            delivered,
-            outcome: report.outcome,
-            checks: checks.map(value => ({ ...value, text: checkText(value) })),
-            ...(ctx.symphonaiBoard.stops.isHeld(root.id)
-              ? { held: true }
-              : delivered
-                ? {}
-                : { error: 'Report saved, but delivery to the Leader failed. Your turn is ending.' }),
+          if (!state || state.concluded) throw new Error('Reports must be submitted during an open work turn.')
+          const env = ctx.get('shellEnv') as { collect(exec: ToolRunContext): unknown }
+          const dshEnv = env.collect(exec)
+          // The turn owns report checks so the run_code deadline cannot limit the check set.
+          state.report = async signal => {
+            const checks = await runChecks(root.id, root.agent, entry, signal, dshEnv)
+            const report = withChecks(input, checks)
+            await ctx.symphonaiBoard.store.mutate(root.id, agents => ({
+              agents: agents.map(value =>
+                value.id === root.agent.id
+                  ? { ...value, entries: value.entries.map(value => (value.id === entry.id ? { ...value, report } : value)) }
+                  : value,
+              ),
+              result: undefined,
+            }))
+            const phaseRunNotice = await ctx.symphonaiBoard.phaseRuns.complete(root.id, entry.id)
+            const deliveredText = leanReport(entry.spec_id ?? entry.id, report) +
+              (phaseRunNotice ? '\n' + phaseRunNotice : '')
+            try {
+              if (ctx.symphonaiBoard.stops.isHeld(root.id)) await ctx.symphonaiBoard.stops.keep(root.id, deliveredText)
+              else {
+                await sendWorkNotice(ctx, root.agent, root.id as Agent['id'], entry.id, deliveredText, signal)
+                await recordDelivery(ctx.symphonaiBoard.store, root.id, root.agent.id, entry.id, 'report', deliveredText)
+              }
+            } catch {
+              if (ctx.symphonaiBoard.stops.isHeld(root.id)) await ctx.symphonaiBoard.stops.keep(root.id, deliveredText)
+              else ctx.logger('symphonai-board').warn('Report saved, but delivery to the Leader failed.')
+            }
           }
+          state.concluded = true
+          exec.concludeTurn()
+          return { entryId: entry.id, accepted: true }
         },
       }),
     )
@@ -297,7 +295,7 @@ export function apply(ctx: Context, config: Config): void {
         enum: ['implementer', 'reviewer'],
         description: 'Defaults to implementer. Reviewers check spec_ids and do not change files.',
       },
-      draft: { ...field(), description: 'Send an approved plan draft, such as P1.2. No spec overrides; dependencies must have completed.' },
+      draft: { ...field(), description: 'Send an approved plan draft, such as P1.2, using its approved spec fields.' },
       spec_ids: { type: 'array', items: { type: 'string' }, description: 'Reviewer only: ids of specs with reports to review.' },
       description: { ...field(), description: 'A short description naming what this builds; full text is saved.' },
       goal: { ...field(), description: 'State the outcome and why it matters in one to three sentences. Leave implementation choices to the Implementer. For a follow-up, state what changes.' },
@@ -318,7 +316,7 @@ export function apply(ctx: Context, config: Config): void {
       checks: {
         type: 'array',
         items: { type: 'string' },
-        description: 'Prefer one to three output-verifying commands. The system runs them once within a shared six-minute budget.',
+        description: 'Give one command that verifies the outcome, or two at most. The system gives each check up to 10 minutes, including at final verification when needed.',
       },
       cwd: field(),
       agent_id: field(),
@@ -339,14 +337,13 @@ export function apply(ctx: Context, config: Config): void {
           subagentId: string
           isNew: boolean
           specId?: string
-          questionId?: string
           reviewId?: string
           label: string
         }
         return [
           {
             type: 'text',
-            text: `${delivered.reviewId ? `Review ${delivered.reviewId}` : delivered.questionId ? `Question ${delivered.questionId}` : `Spec ${delivered.specId}`} delivered to ${delivered.label} (${delivered.isNew ? 'new agent' : 'existing agent'}).`,
+            text: `${delivered.reviewId ? `Review ${delivered.reviewId}` : `Spec ${delivered.specId}`} delivered to ${delivered.label} (${delivered.isNew ? 'new agent' : 'existing agent'}).`,
           },
         ]
       },

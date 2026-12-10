@@ -288,6 +288,10 @@ export function apply(ctx: Context): void {
         ...roster.filter(child => busy(child.id)).map(child => child.id),
         ...[...team.pending.values()].filter(claim => claim.role === role).map(claim => claim.id),
       ])
+      const occupied = new Set([
+        ...known,
+        ...[...team.pending.values()].filter(claim => claim.isNew && claim.role === role).map(claim => claim.id),
+      ])
       const members = roster.map(child => `${child.id} (${JSON.stringify(child.label)}) [${busy(child.id) ? 'busy' : 'idle'}]`).join(', ') || 'none'
       let requested = args.agent_id
       if (args.follows !== 'new') {
@@ -300,7 +304,7 @@ export function apply(ctx: Context): void {
       let id: Child['id'] | undefined
       let resumeNew = false
       if (requested === undefined) {
-        id = await chooseIdle(roster, busy)
+        if (role !== 'implementer' || occupied.size >= limit) id = await chooseIdle(roster, busy)
       } else {
         const target = roster.find(child => child.id === requested)
         if (target === undefined) {
@@ -327,10 +331,6 @@ export function apply(ctx: Context): void {
       if (forced && !forced.immediate) return wait(role, 'for phase delivery', target)
       const isNew = id === undefined || resumeNew
       if (isNew) {
-        const occupied = new Set([
-          ...known,
-          ...[...team.pending.values()].filter(claim => claim.isNew && claim.role === role).map(claim => claim.id),
-        ])
         if (occupied.size >= limit) return wait(role, `for a free ${role}`)
         id ??= `agent-${(globalThis as typeof globalThis & { crypto: { randomUUID(): string } }).crypto.randomUUID()}` as Child['id']
       }

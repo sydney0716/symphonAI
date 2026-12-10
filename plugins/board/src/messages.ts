@@ -2,7 +2,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import type { WorkStore } from './store.js'
-import { prompt, specSections, numbered, reportText, sortFindings, firstLine, reviewCapGuidance, REQUEST_LIMIT, quoteRequest, type Entry, type WorkAgent, type Spec } from './work.js'
+import { savedSpecText, specSections, specMarkdown, reportText, sortFindings, firstLine, reviewCapGuidance, REQUEST_LIMIT, quoteRequest, type Entry, type WorkAgent, type Spec } from './work.js'
 
 export function requestFor(agent: Agent, batch: string): string | undefined {
   const event = agent.session.snapshotEvents().findLast(event => event.type === 'user/message' && event.data.id === batch && event.data.source.kind === 'user')
@@ -16,21 +16,14 @@ export function specMessage(entry: Entry, entries: readonly Entry[]) {
   const rebase = entry.resolving
     ? 'The host started the rebase. Edit the conflicted files and report; the host stages and continues the rebase before integrating your report.'
     : undefined
-  const { fields, criteria, checks, notes } = specSections(spec)
-  const sections = [
-    ...fields.map(([title, body]) => ({
-      title, body: title === 'Contract' ? [body, rebase].filter(Boolean).join('\n\n') : body,
-    })),
-    { title: 'Acceptance criteria', body: criteria },
-    { title: 'Checks', body: [checks, notes && (checks ? notes : `No checks: ${notes}`)].filter(Boolean).join('\n\n') },
-  ].flatMap(({ title, body }) => title && body ? [{ title, body }] : [])
+  const { sections } = specSections(spec, { contractNote: rebase })
   return { id, name, followUp, sections }
 }
 export function specMessageText(entry: Entry, entries: readonly Entry[]) {
   const { id, name, followUp, sections } = specMessage(entry, entries)
-  const header = [`${id} ${name}`, followUp].filter(Boolean).join('\n')
+  const header = [`${id} ${name}`, followUp ?? 'This is independent work. Your earlier work is not part of this spec.'].join('\n')
   const request = entry.request === undefined ? [] : [quoteRequest(entry.request)]
-  return [...request, header, ...sections.map(({ title, body }) => `## ${title}\n${Array.isArray(body) ? numbered(body) : body}`)].join('\n\n')
+  return [...request, header, specMarkdown(sections)].join('\n\n')
 }
 export function leanReport(id: string, report: NonNullable<Entry['report']>): string {
   let text = `${id} · ${report.outcome}\n${firstLine(report.summary, 600)}\nFiles: ${report.changed_files.join(', ') || 'none'}`
@@ -118,7 +111,7 @@ export function fullPlan(entry: Entry): string {
     entry
       .plan!.drafts.map(
         (draft, index) =>
-          `Description: ${draft.description}\n${prompt(draft, `${entry.plan_id}.${index + 1}`).replace(/^Spec /, 'Draft ')}${
+          `Description: ${draft.description}\n${savedSpecText(draft, `${entry.plan_id}.${index + 1}`).replace(/^Spec /, 'Draft ')}${
             draft.cwd ? `\nDirectory: ${draft.cwd}` : ''
           }${draft.sent_as ? `\nSent as ${draft.sent_as}` : ''}`,
       )
@@ -138,7 +131,7 @@ export function effectiveSpec(entry: Entry, entries: readonly Entry[], seen = ne
 export function fullSpec(entry: Entry, agents: readonly WorkAgent[]): string {
   if (entry.spec) {
     const spec = effectiveSpec(entry, agents.flatMap(agent => agent.entries))
-    return `${entry.request === undefined ? '' : quoteRequest(entry.request) + '\n\n'}${prompt(spec, entry.spec_id ?? entry.id, false, entry.follows)}\nDescription: ${entry.spec.description}${
+    return `${entry.request === undefined ? '' : quoteRequest(entry.request) + '\n\n'}${savedSpecText(spec, entry.spec_id ?? entry.id, entry.follows)}\nDescription: ${entry.spec.description}${
       entry.spec.cwd ? `\nDirectory: ${entry.spec.cwd}` : ''
     }${entry.follows ? `\nParent: ${entry.follows}` : ''}`
   }

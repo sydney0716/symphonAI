@@ -10,7 +10,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { WorkStore } from './store.js'
-import { checksFor, type PhaseRun, type Entry, type BoardSnapshot } from './work.js'
+import { CHECK_TIMEOUT_MS, checksFor, type PhaseRun, type Entry, type BoardSnapshot } from './work.js'
 import { git, gitOutput, serial, exists } from './git.js'
 import { reviewPending, reviewRound } from './reviews.js'
 import { shorten } from './limits.js'
@@ -55,24 +55,24 @@ export function createPhaseCheckAgent(ctx: Context, parentSession: Agent['id'], 
   })
 }
 
-function runPhaseCommand(ctx: Context, agent: Agent, command: string, workdir: string, cancellation: AbortSignal) {
+function runPhaseCommand(ctx: Context, agent: Agent, command: string, workdir: string, cancellation: AbortSignal, timeoutMs: number) {
   const shell = ctx.get('shell') as CheckShell
   const environment = ctx.get('shellEnv') as { collect(exec: unknown): unknown }
   const policy = ctx.get('sandboxPolicy') as { resolve(request: { session: Agent['session'] }): unknown } | undefined
-  const timeoutMs = 120000
-  const signal = AbortSignal.any([cancellation, AbortSignal.timeout(timeoutMs)])
+  const deadline = AbortSignal.timeout(timeoutMs)
+  const signal = AbortSignal.any([cancellation, deadline])
   return runCheck(shell, {
     command, workdir, timeoutMs, signal,
     dshEnv: environment.collect({ agent, signal, name: 'symphonai_final_check' }),
     ...(shell.sandboxMode === undefined ? {} : { sandboxPolicy: policy?.resolve({ session: agent.session }) }),
-  }, 500)
+  }, 500).then(check => ({ ...check, timedOut: deadline.aborted || check.result?.timedOut === true }))
 }
 
 export async function runPhaseSetup(ctx: Context, agent: Agent, command: string, workdir: string, signal: AbortSignal) {
   try {
-    const { result, output } = await runPhaseCommand(ctx, agent, command, workdir, signal)
-    if (result?.exitCode === 0 && !result.timedOut && !result.aborted) return undefined
-    return output.trimEnd() || (result?.timedOut ? 'Setup timed out.' : result?.aborted ? 'Setup was cancelled.' :
+    const { result, output, timedOut } = await runPhaseCommand(ctx, agent, command, workdir, signal, 120000)
+    if (result?.exitCode === 0 && !timedOut && !result.aborted) return undefined
+    return output.trimEnd() || (timedOut ? 'Setup timed out.' : result?.aborted ? 'Setup was cancelled.' :
       result?.exitCode == null ? 'Setup could not execute.' : `Setup exited with code ${result.exitCode}.`)
   } catch {
     return 'Setup could not execute.'
@@ -272,10 +272,10 @@ export function createDecisions(ctx: Context, store: WorkStore) {
           }
           let output = '', exit_code: number | null = null
           try {
-            const check = await runPhaseCommand(ctx, checkAgent, command, phaseRun.integration_path, signal)
-            output = check.output
+            const check = await runPhaseCommand(ctx, checkAgent, command, phaseRun.integration_path, signal, CHECK_TIMEOUT_MS)
+            output = check.timedOut ? 'Final check reached its 10-minute limit.\n' + check.output.slice(-450) : check.output
             if (!check.result) throw new Error('Final check execution failed.')
-            if (!check.result.timedOut && !check.result.aborted) exit_code = check.result.exitCode
+            if (!check.timedOut && !check.result.aborted) exit_code = check.result.exitCode
           } catch {
             output = output || 'Final check could not execute.'
           }

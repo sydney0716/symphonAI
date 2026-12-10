@@ -4,7 +4,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fullSpec, fullReport, recordDelivery } from './messages.js'
-import { prompt, workAgents, type BoardSnapshot, type Entry, type PhaseLink } from './work.js'
+import { savedSpecText, workAgents, type BoardSnapshot, type Entry, type PhaseLink } from './work.js'
 import { parseSavedWork, UnsupportedWorkFormat, validateSessionId } from './store.js'
 import { pendingFor } from './decide.js'
 import type {} from './index.js'
@@ -110,7 +110,7 @@ export function registerReads(ctx: Context): void {
         if (restricted && sentOwner?.id !== exec.agent.id) throw new Error('You can read only your own conversation’s work ids.')
         const sent = sentOwner?.entries.find(entry => entry.spec_id === draft.sent_as)
         if (name === 'read_report') return sent ? measured(fullReport(sent), sentOwner!.id, sent.id) : measured('Draft has not been sent; no report yet.')
-        return measured(`${prompt(draft, args.id).replace(/^Spec /, 'Draft ')}${draft.cwd ? `\nDirectory: ${draft.cwd}` : ''}`)
+        return measured(`${savedSpecText(draft, args.id).replace(/^Spec /, 'Draft ')}${draft.cwd ? `\nDirectory: ${draft.cwd}` : ''}`)
       }
       if (restricted && owner?.id !== exec.agent.id) throw new Error('You can read only your own conversation’s work ids.')
       return measured(name === 'read_spec' ? fullSpec(entry, snapshot.agents) + (entry.notes?.length ? `\n\n## Notes\n${entry.notes.map(note => `${note.id}: ${note.text}${note.error ? ` (${note.error})` : ''}`).join('\n\n')}` : '') : fullReport(entry))
