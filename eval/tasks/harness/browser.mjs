@@ -9,7 +9,9 @@ export function ui(ctx, scenario, use) {
 export async function go(page, profile, path, heading) {
   const response = await page.goto(profile.origin + '/#' + path)
   if (response) assert.equal(response.status(), 200, 'The page could not be loaded: ' + path)
-  if (heading) await text(page, heading).waitFor()
+  if (heading) {
+    await page.getByText(heading, { exact: typeof heading === 'string' }).filter({ visible: true }).first().waitFor()
+  }
 }
 
 export function text(page, value) {
@@ -17,7 +19,7 @@ export function text(page, value) {
 }
 
 export function control(scope, name, roles = ['button', 'link', 'combobox', 'textbox', 'searchbox', 'menuitem', 'option']) {
-  return roles.map(role => scope.getByRole(role, { name, exact: typeof name === 'string' }))
+  return roles.map(role => scope.getByRole(role, { name }))
     .reduce((left, right) => left.or(right)).filter({ visible: true })
 }
 

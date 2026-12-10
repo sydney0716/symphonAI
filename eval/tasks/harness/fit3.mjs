@@ -102,7 +102,7 @@ export async function openFit3(preview, { files = {}, now } = {}) {
     fopen(at, modeAt) {
       const path = string(at)
       const mode = string(modeAt)[0]
-      if (!['r', 'a', 'w'].includes(mode) || (mode === 'r' && !disk.has(path))) return 0
+      if (!['r', 'a', 'w'].includes(mode) || (mode === 'r' && !disk.has(path))) return -1
       if (!disk.has(path) || mode === 'w') disk.set(path, Buffer.alloc(0))
       handles.set(++handle, { path, mode, offset: 0 })
       return handle

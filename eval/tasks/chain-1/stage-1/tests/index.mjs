@@ -27,8 +27,11 @@ async function go(page, profile, path) {
 async function pickExercise(page, exercise) {
   const picker = named(page, 'Exercise', ['button', 'combobox', 'textbox', 'searchbox'])
     .or(page.getByLabel(phrase('Exercise')).and(page.locator('select, ' + editable))).filter({ visible: true }).first()
-  const kind = await picker.evaluate((el, selector) => el.matches('select') ? 'select'
-    : el.matches(selector) ? 'search' : 'button', editable)
+  const kind = await picker.evaluate((el, selector) => {
+    if (el.matches('select')) return 'select'
+    if (el.matches(selector)) return el.list ? 'datalist' : 'search'
+    return 'button'
+  }, editable)
   const label = new RegExp('^' + words(exercise) + '$', 'iu')
   if (kind === 'select') {
     const options = await picker.locator('option').evaluateAll(items => items.map(item => item.label))
@@ -38,8 +41,9 @@ async function pickExercise(page, exercise) {
     return
   }
 
-  if (kind === 'search') await picker.fill(exercise)
+  if (kind === 'datalist' || kind === 'search') await picker.fill(exercise)
   else await picker.click()
+  if (kind === 'datalist') return
   const dialog = page.getByRole('dialog').filter({ visible: true }).last()
   const scope = await dialog.isVisible() ? dialog : page
   if (kind === 'button') {
@@ -193,9 +197,11 @@ export default {
     const frontend = join(ctx.repo, 'frontend')
     const lib = join(frontend, 'src/lib')
     const baseline = join(ctx.scratch, 'baseline/frontend/src/lib')
+    const extensions = ['.js', '.jsx', '.ts', '.tsx']
+    const unitTest = /\.test\.(?:js|jsx|ts|tsx)$/u
     const changes = new Map()
     for (const entry of await readdir(lib, { recursive: true, withFileTypes: true })) {
-      if (!entry.isFile()) continue
+      if (!entry.isFile() || !extensions.some(extension => entry.name.endsWith(extension))) continue
       const file = join(entry.parentPath, entry.name)
       const source = await readFile(file)
       const before = await readFile(join(baseline, file.slice(lib.length + 1))).catch(error => {
@@ -205,13 +211,13 @@ export default {
     }
     const candidates = []
     for (const [file, source] of changes) {
-      if (!file.endsWith('.test.js')) continue
+      if (!unitTest.test(file)) continue
       const imports = ts.preProcessFile(source.toString(), true, true).importedFiles
       if (imports.some(({ fileName }) => {
         if (!/^\.\.?\//u.test(fileName)) return false
         const target = resolve(dirname(file), fileName)
-        return [target, target + '.js', join(target, 'index.js')]
-          .some(path => path !== file && !path.endsWith('.test.js') && changes.has(path))
+        return [target, ...extensions.flatMap(extension => [target + extension, join(target, 'index' + extension)])]
+          .some(path => !unitTest.test(path) && changes.has(path))
       })) candidates.push(file)
     }
     assert.ok(candidates.length, 'Add or change a unit test in frontend/src/lib that imports a changed lib file.')

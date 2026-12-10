@@ -70,11 +70,15 @@ function records(file) {
   return { unit: header[1], routine, exercises }
 }
 
-function fixtureToday(rest) {
+function fixtureToday(rest, step) {
   return Buffer.from([
-    'OG1;kg', 'R;Fixture Push;2026-12-09', 'E;0025;Bench press' + (rest ? ';5' : ''),
+    'OG1;kg', 'R;Fixture Push;2026-12-09', 'E;0025;Bench press' + (step ? ';5;2.5' : rest ? ';5' : ''),
     'S;1;40;6;u', 'S;2;60;5;w', '',
   ].join('\n'), 'latin1')
+}
+
+function hasStep(ctx, exercises) {
+  return ctx.metadata.stage === undefined ? exercises[0].fields.length === 4 : ctx.metadata.stage >= 4
 }
 
 export default {
@@ -127,7 +131,10 @@ export default {
       try { assert.match(bandText(missing), /No\s+routine\s*\.\s*Download\s+it\s+from\s+openGym\s*\./iu) }
       finally { missing.close() }
     }
-    const band = await openFit3(preview, { files: { [todayFile]: fixtureToday(ctx.metadata.changeSent) }, now: fixed })
+    const exercises = ctx.metadata.stage === undefined ? records(await getToday(ctx, planned)).exercises : undefined
+    const band = await openFit3(preview, {
+      files: { [todayFile]: fixtureToday(ctx.metadata.changeSent, hasStep(ctx, exercises)) }, now: fixed,
+    })
     try {
       assert.match(bandText(band), /Fixture\s+Push.*\b1\s+exercises?\s*,\s*2\s+sets\b/iu)
       tapBand(band, 'Start')
@@ -147,7 +154,7 @@ export default {
     const { exercises } = records(await getToday(ctx, planned))
     assert.equal(exercises[0].fields[2], '75')
     const preview = await bandBuild(ctx, 'r37')
-    const band = await openFit3(preview, { files: { [todayFile]: fixtureToday(true) }, now: fixed })
+    const band = await openFit3(preview, { files: { [todayFile]: fixtureToday(true, hasStep(ctx, exercises)) }, now: fixed })
     try {
       tapBand(band, 'Start')
       tapBand(band, 'Done')
@@ -177,7 +184,8 @@ export default {
       }
     })
     const preview = await bandBuild(ctx, 'r310')
-    const band = await openFit3(preview, { files: { [todayFile]: fixtureToday(true) }, now: fixed })
+    const exercises = ctx.metadata.stage === undefined ? records(await getToday(ctx, planned)).exercises : undefined
+    const band = await openFit3(preview, { files: { [todayFile]: fixtureToday(true, hasStep(ctx, exercises)) }, now: fixed })
     try {
       await band.savePng(ctx.evidencePath('start.png'))
       tapBand(band, 'Start')
