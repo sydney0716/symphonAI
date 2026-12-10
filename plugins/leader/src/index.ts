@@ -12,41 +12,11 @@ declare module '@deepseek-ai/cordis' {
 }
 
 export const name = 'symphonai-leader'
-export const inject = ['tools', 'agentPresets', 'agents', 'shell', 'sandbox', 'subagents', 'symphonaiBoard', 'sessionQuery']
+export const inject = ['tools', 'agentPresets', 'agents', 'subagents', 'symphonaiBoard', 'sessionQuery']
 
-const fileChangingTools = new Set(['write', 'edit', 'apply_patch', 'str_replace_editor'])
-const shellTools = new Set(['bash', 'pwsh'])
 const agentStartingTools = new Set(['agent', 'subagent', 'subagent_fork', 'workflow'])
-const leaderPolicyMarker = Symbol('symphonai-leader-read-only')
-const delegateReason = 'This SymphonAI agent uses a read-only shell.'
 
 type Fields = Record<string, unknown>
-type Method = (...args: unknown[]) => unknown
-
-function fields(value: unknown): Fields {
-  if (value === null || typeof value !== 'object') throw new Error(`${delegateReason} Invalid shell confinement input.`)
-  return value as Fields
-}
-
-/** Preserve policy identity fields but never grant a writable root or an explicit wider mode. */
-function readOnlySpec(value: unknown): Fields {
-  const spec = fields(value)
-  const policy = fields(spec.sandboxPolicy)
-  if (typeof policy.workspaceRoot !== 'string') throw new Error(`${delegateReason} Missing shell confinement policy.`)
-  return { ...spec, sandboxPolicy: { ...policy, mode: 'read-only', additionalWritableRoots: [], [leaderPolicyMarker]: true } }
-}
-
-/** Wrap service reads without changing a Host service, its config, or session history. */
-function wrap(service: object, methods: Record<string, (call: Method, ...args: unknown[]) => unknown>): object {
-  return new Proxy(service, {
-    get(target, property, receiver) {
-      const value: unknown = Reflect.get(target, property, receiver)
-      const intercept = typeof property === 'string' && Object.hasOwn(methods, property) ? methods[property] : undefined
-      if (intercept === undefined || typeof value !== 'function') return value
-      return (...args: unknown[]) => intercept((...input) => Reflect.apply(value, target, input), ...args)
-    },
-  })
-}
 
 export function apply(ctx: Context): void {
   type Role = 'implementer' | 'reviewer'
@@ -254,7 +224,8 @@ export function apply(ctx: Context): void {
     const agent = exec.agent
     if (exec.name !== 'agent' || agent === undefined
       || ctx.agentPresets.composedPreset(agent.ctx) !== 'leader') return next()
-    const args = fields(exec.arguments)
+    if (exec.arguments === null || typeof exec.arguments !== 'object') throw new Error('Invalid agent arguments.')
+    const args = exec.arguments as Fields
     const role = args.role ?? 'implementer'
     if (role !== 'implementer' && role !== 'reviewer') return { kind: 'deny', reason: 'Unknown agent role.' }
     const refusal = admissionRefusal(agent, args)
@@ -377,17 +348,6 @@ export function apply(ctx: Context): void {
       if (!reserved) release()
     }
   })
-  // The shell DTO carries the calling session, even for background jobs.
-  // Resolve the live Agent's composition, never its parent or saved mode.
-  const isReadOnlyPolicy = (value: unknown): boolean => {
-    if (value === undefined) return false
-    const policy = fields(value)
-    if (Reflect.get(policy, leaderPolicyMarker) === true) return true
-    if (typeof policy.sessionId !== 'string') return false
-    const agent = ctx.agents.get(policy.sessionId as Parameters<typeof ctx.agents.get>[0])
-    return agent !== undefined && ['leader', 'explorer', 'reviewer'].includes(ctx.agentPresets.composedPreset(agent.ctx) ?? '')
-  }
-
   ctx.tools.guard(exec => {
     if (exec.agent === undefined) return
     const preset = ctx.agentPresets.composedPreset(exec.agent.ctx)
@@ -395,52 +355,8 @@ export function apply(ctx: Context): void {
       return 'Only the SymphonAI leader starts agents; work agents carry out delegated work.'
     }
     if (preset === 'leader' && exec.name === 'exit_plan_mode') return "Use propose_plan for plans."
-    if (preset !== 'leader' && preset !== 'explorer' && preset !== 'reviewer') return
-    if (fileChangingTools.has(exec.name)) return `${delegateReason} It cannot edit files.`
-    if (agentStartingTools.has(exec.name) && exec.name !== 'agent') {
+    if (preset === 'leader' && agentStartingTools.has(exec.name) && exec.name !== 'agent') {
       return 'The SymphonAI leader starts work agents only through agent.'
     }
-    if (shellTools.has(exec.name)) {
-      if (fields(ctx.get('shell')).sandboxMode === undefined) return `${delegateReason} Refusing a shell without confinement.`
-      const args = fields(exec.arguments)
-      if (args.sandbox_permissions !== undefined && args.sandbox_permissions !== 'read-only') {
-        return `${delegateReason} Its shell cannot request wider access than read-only.`
-      }
-    }
-  })
-
-  // Cordis's service-read waterfall returns adapters to consumers. The stock
-  // shell reads ctx.sandbox during preparation, before it spawns a process.
-  ctx.on('internal/get', (_context, name, _error, next) => {
-    const service: unknown = next()
-    if (service === null || typeof service !== 'object') return service
-    if (name === 'shell') {
-      return wrap(service, {
-        resolve: (call, request) => {
-          const spec = call(request)
-          return isReadOnlyPolicy(fields(spec).sandboxPolicy) ? readOnlySpec(spec) : spec
-        },
-        execute: (call, spec) => {
-          if (!isReadOnlyPolicy(fields(spec).sandboxPolicy)) return call(spec)
-          if (Reflect.get(service, 'sandboxMode') === undefined) {
-            throw new Error(`${delegateReason} Refusing a shell without confinement.`)
-          }
-          return call(readOnlySpec(spec))
-        },
-      })
-    }
-    if (name === 'sandbox') {
-      return wrap(service, {
-        confine: async (call, ...args) => {
-          const requireFull = isReadOnlyPolicy(args[1])
-          const confined = await call(...args)
-          if (requireFull && fields(confined).enforcement !== 'full') {
-            throw new Error(`${delegateReason} Refusing incomplete read-only shell confinement.`)
-          }
-          return confined
-        },
-      })
-    }
-    return service
   })
 }

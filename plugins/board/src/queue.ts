@@ -136,6 +136,7 @@ export function createQueue(ctx: Context, store: WorkStore) {
           .finally(() => {
             draining.delete(root)
             if (dirty.delete(root)) schedule(root)
+            ctx.emit('symphonai/work-settled', root)
           })
       }, 0),
     )
@@ -211,6 +212,7 @@ export function createQueue(ctx: Context, store: WorkStore) {
     for (const timer of timers.values()) clearTimeout(timer)
   })
   return {
+    isPending: (root: string) => timers.has(root) || draining.has(root),
     hold: (root: string) => held.add(root),
     release: (root: string) => {
       held.delete(root)

@@ -100,6 +100,7 @@ export function createReviewCoordinator(ctx: Context, store: WorkStore) {
       void check(root).catch(() => { if (!lifetime.signal.aborted) ctx.logger.warn('Could not evaluate automatic review readiness.') }).finally(() => {
         checking.delete(root)
         if (dirty.delete(root)) schedule(root)
+        ctx.emit('symphonai/work-settled', root)
       })
     }, 0))
   }
@@ -117,5 +118,9 @@ export function createReviewCoordinator(ctx: Context, store: WorkStore) {
   })
   ctx.on('agent/created', ({ agent }) => { if (ctx.agentPresets.composedPreset(agent.ctx) === 'leader') schedule(agent.id); return undefined })
   ctx.effect(() => () => { lifetime.abort(); for (const timer of timers.values()) clearTimeout(timer); timers.clear() })
-  return { schedule, automaticBatch: (exec: Pick<ToolExecution, 'callId'>) => automatic.get(exec.callId) }
+  return {
+    schedule,
+    isPending: (root: string) => timers.has(root) || checking.has(root) || executing.has(root),
+    automaticBatch: (exec: Pick<ToolExecution, 'callId'>) => automatic.get(exec.callId),
+  }
 }

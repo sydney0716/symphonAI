@@ -43,7 +43,10 @@ export interface BoardService {
 }
 declare module '@deepseek-ai/cordis' {
   interface Context { symphonaiBoard: BoardService }
-  interface Events { 'symphonai/board-changed'(session: string): void }
+  interface Events {
+    'symphonai/board-changed'(session: string): void
+    'symphonai/work-settled'(session: string): void
+  }
 }
 
 function json(value: unknown, status = 200) {

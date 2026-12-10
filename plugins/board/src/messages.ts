@@ -1,4 +1,6 @@
+import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import type { WorkStore } from './store.js'
 import { prompt, specSections, numbered, reportText, questionPrompt, sortFindings, firstLine, reviewCapGuidance, type Entry, type WorkAgent, type Spec } from './work.js'
 
@@ -51,6 +53,43 @@ export function leanReview(entry: Entry): string {
     + `\n${suggestions} suggestions: read_report ${entry.review_id}`
     + (fixes.length ? entry.review!.round === 2 ? `\nReview cap reached. Stop here. ${reviewCapGuidance}` : '\nSend must_fix follow-ups with follows set to their spec id.' : '')
 }
+
+type WorkNotice = { sender: Agent['id']; entry: string; text: string }
+const notices = new WeakMap<Agent, { sending: Set<WorkNotice>; accepted: Map<string, WorkNotice> }>()
+
+export function workMessageSender(message: UserMessage) {
+  const source: { kind: string; senderSessionId?: Agent['id'] } = message.source
+  return source.kind === 'agent-message' ? source.senderSessionId : undefined
+}
+
+export function workNotice(leader: Agent, message: UserMessage) {
+  const state = notices.get(leader)
+  const sender = workMessageSender(message)
+  if (!state || !sender) return
+  const content = message.content[1]
+  // Harness publishes the inbox insertion before returning its message id.
+  return state.accepted.get(message.id) ?? [...state.sending].find(notice =>
+    notice.sender === sender && message.content.length === 2 && content?.type === 'text' && content.text === notice.text,
+  )
+}
+
+export async function sendWorkNotice(ctx: Context, sender: Agent, root: Agent['id'], entry: string, text: string, signal: AbortSignal) {
+  const leader = ctx.agents.get(root)
+  const content = [{ type: 'text' as const, text }]
+  if (!leader) return ctx.subagents.sendMessage(sender, root, content, { signal })
+  const state = notices.get(leader) ?? { sending: new Set<WorkNotice>(), accepted: new Map<string, WorkNotice>() }
+  notices.set(leader, state)
+  const notice = { sender: sender.id, entry, text }
+  state.sending.add(notice)
+  try {
+    const id = await ctx.subagents.sendMessage(sender, root, content, { signal })
+    state.accepted.set(id, notice)
+    const pending = new Set([...leader.inbox.nextStep, ...leader.inbox.nextTurn].map(message => message.id as string))
+    for (const id of state.accepted.keys()) if (!pending.has(id)) state.accepted.delete(id)
+    return id
+  } finally { state.sending.delete(notice) }
+}
+
 export async function recordDelivery(store: WorkStore, root: string, child: string, id: string, kind: string, text: string): Promise<void> {
   await store.transact(root, current => ({
     data: {

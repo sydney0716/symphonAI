@@ -10,13 +10,14 @@ import type {} from './index.js'
 import { phaseName } from './roadmap.js'
 import { registerReads } from './read-work.js'
 import { readableToolInput, validateSizes } from './limits.js'
-import { requestFor, specMessageText, leanReport, recordDelivery, effectiveSpec } from './messages.js'
+import { requestFor, specMessageText, leanReport, recordDelivery, effectiveSpec, sendWorkNotice } from './messages.js'
 import { registerStops } from './stops.js'
 import { registerCancellation } from './recovery.js'
 import { registerPhaseRunDecisions, registerMergeWork } from './decisions.js'
 import { registerProposals } from './propose-plan.js'
 import { resolveDraft } from './plans.js'
 import { registerReviews } from './reviewer.js'
+import { registerWaitWork } from './wait-work.js'
 import { batchFor } from './reviews.js'
 import { completedCompaction } from './compaction.js'
 import { reviewCapGuidance, reviewRequestSchema, nextReviewId, reviewPrompt, parseSpec, completeReport, createCheckRunner, withChecks, checkText, nextSpecId, firstLine, isPhaseSpec, phaseRunFor, workAgents, type Entry } from './work.js'
@@ -184,9 +185,7 @@ export function apply(ctx: Context, config: Config): void {
           try {
             if (ctx.symphonaiBoard.stops.isHeld(root.id)) await ctx.symphonaiBoard.stops.keep(root.id, deliveredText)
             else
-              await ctx.subagents.sendMessage(root.agent, root.id as Agent['id'], [{ type: 'text', text: deliveredText }], {
-                signal: exec.signal,
-              })
+              await sendWorkNotice(ctx, root.agent, root.id as Agent['id'], saved.id, deliveredText, exec.signal)
             delivered = !ctx.symphonaiBoard.stops.isHeld(root.id)
             if (delivered) await recordDelivery(ctx.symphonaiBoard.store, root.id, root.agent.id, entry.id, 'report', deliveredText)
           } catch {
@@ -221,6 +220,7 @@ export function apply(ctx: Context, config: Config): void {
   registerMergeWork(ctx)
   registerCancellation(ctx)
   registerStops(ctx)
+  registerWaitWork(ctx)
   ctx.tools.register(defineTool({ name: 'unqueue', description: 'Remove queued work by its id. Running work is not affected.', parameters: { id: { type: 'string', required: true } }, output,
     async execute(args, exec) {
       const root = caller(exec)

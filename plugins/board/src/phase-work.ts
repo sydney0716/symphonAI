@@ -388,6 +388,7 @@ export function createPhaseRuns(ctx: Context, store: WorkStore) {
           .finally(() => {
             busy.delete(root)
             if (dirty.delete(root)) schedule(root)
+            ctx.emit('symphonai/work-settled', root)
           })
       }, 0),
     )
@@ -409,5 +410,7 @@ export function createPhaseRuns(ctx: Context, store: WorkStore) {
   ctx.effect(() => () => {
     for (const timer of timers.values()) clearTimeout(timer)
   })
-  return { workspaces, recovery, decisions, preview, start, beforeDelivery, complete, cleanup, schedule, directory }
+  return { workspaces, recovery, decisions, preview, start, beforeDelivery, complete, cleanup, schedule, directory,
+    isPending: (root: string) => timers.has(root) || busy.has(root) || recovery.isRecovering(root),
+  }
 }

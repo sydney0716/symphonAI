@@ -3,7 +3,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { readableToolInput } from './limits.js'
-import { leanReview, recordDelivery } from './messages.js'
+import { leanReview, recordDelivery, sendWorkNotice } from './messages.js'
 import { findingsSchema, sortFindings, type Entry } from './work.js'
 import type {} from './index.js'
 const latestReview = (entries: readonly Entry[]) => entries.findLast(entry => entry.review && !entry.error)
@@ -44,7 +44,7 @@ export function registerReviews(ctx: Context): void {
       try {
         if (ctx.symphonaiBoard.stops.isHeld(root.id)) await ctx.symphonaiBoard.stops.keep(root.id, deliveredText)
         else
-          await ctx.subagents.sendMessage(agent, root.id as Agent['id'], [{ type: 'text', text: deliveredText }], { signal: exec.signal })
+          await sendWorkNotice(ctx, agent, root.id as Agent['id'], saved.id, deliveredText, exec.signal)
         delivered = !ctx.symphonaiBoard.stops.isHeld(root.id)
         if (delivered) await recordDelivery(ctx.symphonaiBoard.store, root.id, agent.id, saved.id, 'review', deliveredText)
       } catch {

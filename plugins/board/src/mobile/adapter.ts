@@ -77,7 +77,7 @@ function transcript(events: readonly { event: SessionWireEvent }[]) {
       const key = 'tool-' + call
       const previous = items.get(key)
       const name = clean(string(data.name ?? result.name ?? result.toolName), 100) ?? previous?.name ?? 'Tool'
-      if (name === 'agent' || name === 'wait_agent') continue
+      if (name === 'agent' || name === 'wait_agent' || name === 'wait_work') continue
       if (facts && (name === 'ask_user_question' || name === 'request_approval')) facts.question = true
       const state = event.type === 'tool/call' ? 'running' : result.isError ? 'failed' : 'finished'
       let summary = previous?.summary

@@ -223,7 +223,10 @@ export function createRecovery(ctx: Context, store: WorkStore) {
     ctx.symphonaiBoard.queue.hold(leader.id)
     const promise = new Promise<void>(resolve => setTimeout(resolve, 0))
       .then(() => recover(leader))
-      .finally(() => pending.delete(leader.id))
+      .finally(() => {
+        pending.delete(leader.id)
+        ctx.emit('symphonai/work-settled', leader.id)
+      })
     pending.set(leader.id, promise)
     void promise.catch(() => {})
   }
