@@ -3,7 +3,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { workMessageSender, workNotice } from './messages.js'
 import { entryId, entryStatus } from './work-card.js'
-import { phaseRunFor, type Entry } from './work.js'
+import { phaseRunFor, reportChecksRunning, type Entry } from './work.js'
 import type {} from './index.js'
 
 const finished = (entry: Entry) => Boolean(entry.report || entry.findings !== undefined || entry.error || entry.stopped || entry.stop_reason)
@@ -56,21 +56,24 @@ export function registerWaitWork(ctx: Context) {
           if (snapshot.error) throw new Error(snapshot.error)
           const work = snapshot.agents.flatMap(owner => owner.entries.filter(entry => entry.spec_id || entry.review_id))
           const running = ctx.agents.list().filter(agent => agent.status === 'running' && agent.session.header.parentSession === root)
+          const checking = new Set<string>()
           for (const agent of running) {
             const entry = snapshot.agents.find(owner => owner.id === agent.id)?.entries.at(-1)
-            if (entry) observed.add(entry.id)
+            if (!entry) continue
+            observed.add(entry.id)
+            if (reportChecksRunning(entry, true)) checking.add(entry.id)
           }
           const inbox = [...leader.inbox.nextStep, ...leader.inbox.nextTurn]
           const reported = new Set(inbox.flatMap(message => {
             const notice = workNotice(leader, message)
             return notice ? [notice.entry] : []
           }))
-          initial ??= new Set(work.filter(finished).map(entry => entry.id))
+          initial ??= new Set(work.filter(entry => finished(entry) && !checking.has(entry.id)).map(entry => entry.id))
           initialChecks ??= new Map((snapshot.phaseRuns ?? []).filter(run => run.final_checks !== undefined)
             .map(run => [run.id, JSON.stringify(run.final_checks)]))
           let needsAttention = false
           for (const entry of work) {
-            if (!finished(entry) || (initial.has(entry.id) && !reported.has(entry.id))) continue
+            if (checking.has(entry.id) || !finished(entry) || (initial.has(entry.id) && !reported.has(entry.id))) continue
             const decision = entry.report?.summary.startsWith('Decision needed:')
             const status = entryStatus(entry, false)
             if (decision || status === 'failed') needsAttention = true

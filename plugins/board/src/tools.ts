@@ -96,6 +96,9 @@ export function apply(ctx: Context, config: Config): void {
       if (!parent || ctx.agentPresets.composedPreset(agent.ctx) !== 'implementer') return
       const { agents } = await ctx.symphonaiBoard.store.read(parent)
       const entry = latestSpec(agents.find(value => value.id === agent.id)?.entries ?? [])
+      // A new turn or restored agent cannot own the preceding turn's checks.
+      if (entry?.checks_running)
+        await revise(parent, agent.id, entry.id, value => ({ ...value, checks_running: undefined }))
       specs.set(agent.session, { turn, text: entry && specMessageText(entry, agents.flatMap(value => value.entries)) })
     }
     ctx.on('agent/created', async ({ agent }) => {
@@ -180,16 +183,26 @@ export function apply(ctx: Context, config: Config): void {
             if (!current?.spec) throw new Error('Spec entry is unavailable.')
             const existing = current.check_results ?? current.report?.checks
             const saved = withChecks(input, existing ?? unfinishedChecks(current.spec))
+            const runPending = existing === undefined && saved.checks.length > 0
             return {
               agents: agents.map(owner => owner.id === root.agent.id ? {
-                ...owner, entries: owner.entries.map(value => value.id === entry.id ? { ...value, report: saved, check_results: saved.checks } : value),
+                ...owner, entries: owner.entries.map(value => value.id === entry.id ? {
+                  ...value, report: saved, check_results: saved.checks, checks_running: runPending ? true : undefined,
+                } : value),
               } : owner),
-              result: { saved, runPending: existing === undefined },
+              result: { saved, runPending },
             }
           })
           // The turn owns report checks so the run_code deadline cannot limit the check set.
           state.report = async signal => {
-            const report = runPending ? await runChecks(root.id, root.agent, entry, saved, signal, dshEnv) : saved
+            let report = saved
+            if (runPending) {
+              try {
+                report = await runChecks(root.id, root.agent, entry, saved, signal, dshEnv)
+              } finally {
+                await revise(root.id, root.agent.id, entry.id, value => ({ ...value, checks_running: undefined }))
+              }
+            }
             const phaseRunNotice = await ctx.symphonaiBoard.phaseRuns.complete(root.id, entry.id)
             const deliveredText = leanReport(entry.spec_id ?? entry.id, report) +
               (phaseRunNotice ? '\n' + phaseRunNotice : '')

@@ -4,7 +4,7 @@ import type { UsageResponse } from '../usage.js'
 import type { RoadmapView, RoadmapWorkView } from '../roadmap.js'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
-import type { WorkResponse, Entry, PhaseRun, QueueItem } from '../work.js'
+import { reportChecksRunning, type WorkResponse, type Entry, type PhaseRun, type QueueItem } from '../work.js'
 import { agentName, roadmapWorkState } from './presentation.js'
 import { DecisionButtons } from './decision-buttons.js'
 import { CardDetail } from './detail.js'
@@ -37,8 +37,9 @@ function cardsFor(snapshot: WorkResponse | undefined, session: SessionId, runnin
   for (const [index, agent] of snapshot.agents.entries()) {
     for (const entry of agent.entries) {
       const live = running.has(agent.id) && agent.entries.at(-1) === entry && !entry.error && !entry.stopped && !entry.stop_reason
-      const pending = questions.has(entryId(entry)) || (entry.plan && !entry.plan.decision)
-      const active = live && !entry.plan && !entry.report && !entry.findings && !entry.unformatted
+      const checking = reportChecksRunning(entry, live)
+      const pending = !checking && (questions.has(entryId(entry)) || (entry.plan && !entry.plan.decision))
+      const active = checking || (live && !entry.plan && !entry.report && !entry.findings && !entry.unformatted)
       const phaseRun = snapshot.phaseRuns?.find(phaseRun => phaseRun.plan_id === entry.plan_id)
       const checks = entry.report?.checks ?? entry.check_results ?? []
       const passed = checks.filter(check => 'passed' in check && check.passed).length
@@ -58,7 +59,7 @@ function cardsFor(snapshot: WorkResponse | undefined, session: SessionId, runnin
                 : entry.plan?.decision?.state === 'cancelled'
                   ? 'Cancelled'
                   : 'No plan submitted'
-      else if (entry.report)
+      else if (entry.report && !checking)
         status = checks.length ? `${passed === checks.length ? '✓' : '✗'} ${passed}/${checks.length} checks` : 'No checks'
       else if (entry.findings) status = entry.findings.length ? `${entry.findings.length} ${entry.findings.length === 1 ? 'finding' : 'findings'}, ${entry.findings.filter(item => item.severity === 'must_fix').length} must-fix` : 'No findings'
       else if (!active) status = 'No result'

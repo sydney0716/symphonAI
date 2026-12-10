@@ -1,4 +1,4 @@
-import type { Entry } from './work.js'
+import { reportChecksRunning, type Entry } from './work.js'
 
 export const workAgentLabel = (label?: string) => /^(Implementer|Reviewer)\b/u.test(label ?? '')
 
@@ -7,6 +7,7 @@ export const entryTitle = (entry: Entry) => entry.plan?.summary ?? entry.plannin
 
 export function entryStatus(entry: Entry | undefined, running: boolean): 'stopped' | 'running' | 'completed' | 'failed' | 'no report' | 'no answer' | 'no review' | 'no plan' {
   if(entry?.stopped&&!entry.report)return 'stopped'
+  if (reportChecksRunning(entry, running)) return 'running'
   if (entry?.error || (entry?.stop_reason !== undefined && entry.stop_reason !== 'completed') || entry?.report?.outcome === 'failed' || entry?.findings?.some(finding => finding.severity === 'must_fix')) return 'failed'
   if (entry?.plan || entry?.report || entry?.findings !== undefined) return 'completed'
   if (running && entry?.stop_reason === undefined) return 'running'
@@ -18,8 +19,8 @@ export const workCardLabel = {
 } as const
 
 export function workCard(entry: Entry | undefined, running: boolean, waiting: boolean) {
-  const result = entryStatus(entry, false)
-  const state: keyof typeof workCardLabel = waiting ? 'waiting' : running ? 'running'
+  const result = entryStatus(entry, running)
+  const state: keyof typeof workCardLabel = reportChecksRunning(entry, running) ? 'running' : waiting ? 'waiting' : running ? 'running'
     : result === 'completed' || result === 'failed' ? result : 'idle'
   const checks = entry?.check_results ?? entry?.report?.checks
   const failed = checks?.filter(check => !check.passed).length

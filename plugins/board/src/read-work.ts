@@ -4,7 +4,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fullSpec, fullReport, recordDelivery } from './messages.js'
-import { savedSpecText, workAgents, type BoardSnapshot, type Entry, type PhaseLink } from './work.js'
+import { reportChecksRunning, savedSpecText, workAgents, type BoardSnapshot, type Entry, type PhaseLink } from './work.js'
 import { parseSavedWork, UnsupportedWorkFormat, validateSessionId } from './store.js'
 import { pendingFor } from './decide.js'
 import type {} from './index.js'
@@ -76,7 +76,8 @@ export function roadmapWork(ctx: Context, session: string, snapshot: BoardSnapsh
       'Review ' + entry.review?.spec_ids.map(id => byId.get(id)?.spec?.description ?? id).join(', ')
     const failed = entry.error || entry.stopped || entry.stop_reason !== undefined && entry.stop_reason !== 'completed' ||
       entry.report?.outcome === 'failed' || entry.findings?.some(finding => finding.severity === 'must_fix')
-    const state = pending.has(id) || entry.plan && !entry.plan.decision ? 'waiting'
+    const state = reportChecksRunning(entry, running) ? 'running'
+      : pending.has(id) || entry.plan && !entry.plan.decision ? 'waiting'
       : failed ? 'failed' : entry.plan || entry.report || entry.findings !== undefined ? 'completed'
         : running ? 'running' : queued ? 'idle' : 'failed'
     const row: RoadmapWork = { session, id, title, kind, state, date: entry.created_at }

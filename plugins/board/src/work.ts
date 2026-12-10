@@ -106,6 +106,7 @@ export const entrySchema = z
       .max(256)
       .optional(),
     check_results: z.array(systemCheckSchema).optional(),
+    checks_running: z.literal(true).optional(),
     report: systemReportSchema.optional(),
     unformatted: z.string().max(20000).optional(),
     error: z.string().max(1000).optional(),
@@ -292,6 +293,9 @@ export function savedSpecText(spec: Spec, specId: string, follows?: string): str
   return header + '\n\n' + specMarkdown(specSections(spec, { separateCheckNotes: true }).sections)
 }
 export function withChecks(report: z.infer<typeof reportSchema>, checks: SystemCheck[]): z.infer<typeof systemReportSchema> { return systemReportSchema.parse({ ...report, checks }) }
+export function reportChecksRunning(entry: Entry | undefined, running: boolean): boolean {
+  return running && entry?.checks_running === true && !entry.stopped && !entry.stop_reason && !entry.error
+}
 export function unfinishedChecks(spec: Spec): SystemCheck[] {
   return checksFor(spec).map((command, index) => ({
     number: index + 1, source: 'system', command, passed: false, exit_code: null, timed_out: false, aborted: true,
