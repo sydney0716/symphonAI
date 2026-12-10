@@ -40,15 +40,6 @@ const roadmapSchema = z.object({
   version: z.literal(2), ...common, setup: setupCommandSchema.optional(), phases: z.array(phaseSchema).max(100),
 }).refine(data => new Set(data.phases.map(phase => phase.key)).size === data.phases.length &&
   data.phases.every(phase => phase.key < data.next))
-const legacySchema = z.object({
-  version: z.literal(1), ...common,
-  goals: z.array(z.object({
-    id: z.string().regex(/^G[1-9]\d*$/u),
-    title: z.string().min(1).max(120).regex(/^[^\r\n\u2028\u2029]+$/u),
-    description: z.string().max(2000).optional(), ...metadata,
-    tries: z.array(runSchema).optional(),
-  })).max(100),
-})
 const actionSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('list') }),
   z.object({ action: z.literal('setup'), setup: setupCommandSchema.nullable() }),
@@ -182,16 +173,18 @@ async function serial<T>(key: string, run: () => Promise<T>) {
   finally { if (tails.get(key) === job) tails.delete(key) }
 }
 
-async function load(file: string, project?: string): Promise<Roadmap> {
+async function load(file: string, project?: string, warn?: (reason: string) => void): Promise<Roadmap> {
   try {
     const raw = JSON.parse(await readFile(file,'utf8'))
-    const legacy = raw?.version === 1 ? legacySchema.parse(raw) : undefined
-    const data = roadmapSchema.parse(legacy ? {
-      version: 2, project: legacy.project, next: legacy.next,
-      phases: legacy.goals.map(({ id, title, description, tries, ...rest }) => ({
-        ...rest, key: Number(id.slice(1)), title: title.slice(0,80), gives: description?.slice(0,500) ?? '', check: '', runs: tries,
-      })),
-    } : { ...raw, phases: Array.isArray(raw?.phases) ? raw.phases.map((phase: Phase & {id?: number}) => ({ ...phase, key:phase.key ?? phase.id })) : raw?.phases })
+    const unsupported = raw?.version === 1 || (raw?.version === 2 && Array.isArray(raw.phases) &&
+      raw.phases.some((phase: { key?: number; id?: number } | null) => phase?.key === undefined && typeof phase?.id === 'number'))
+    if (unsupported) {
+      if (project === undefined || !warn || raw.project !== project) throw new Error('Unsupported roadmap format.')
+      await rename(file, file.replace(/\.json$/u, `.unsupported-${randomUUID()}.json`))
+      warn(`Roadmap for ${project} was archived: obsolete roadmap format.`)
+      return { version: 2, project, next: 1, phases: [] }
+    }
+    const data = roadmapSchema.parse(raw)
     if (project !== undefined && data.project !== project) throw new Error('Project mismatch.')
     return data
   } catch (error) {
@@ -251,7 +244,8 @@ async function saveRoadmap(file: string, data: Roadmap) {
 
 export async function projectSetup(ctx: Context, session: string) {
   const project = await projectFor(ctx, session)
-  return (await load(roadmapFile(project.id), project.path)).setup
+  const file = roadmapFile(project.id)
+  return serial(file, async () => (await load(file, project.path, message => ctx.logger('symphonai-board').warn(message))).setup)
 }
 
 export async function phaseFromPlan(ctx: Context, session: string, entryId: string, plan: {
@@ -260,7 +254,7 @@ export async function phaseFromPlan(ctx: Context, session: string, entryId: stri
   const project = await projectFor(ctx, session)
   const file = roadmapFile(project.id)
   return serial(file, async () => {
-    const data = await load(file, project.path)
+    const data = await load(file, project.path, message => ctx.logger('symphonai-board').warn(message))
     let phase = data.phases.find(phase => phase.runs?.some(run => run.session === session && run.plan_entry === entryId))
     if (!phase) {
       const now = Date.now()
@@ -283,7 +277,7 @@ export async function roadmap(ctx: Context, session: string, action: Action, lea
   const directory = dshHomePath('symphonai','roadmaps')
   const file = join(directory,project.id + '.json')
   return serial(file, async () => {
-    const data = await load(file,project.path)
+    const data = await load(file, project.path, message => ctx.logger('symphonai-board').warn(message))
     const now = Date.now()
     const store = ctx.symphonaiBoard.store
     const snapshotFor = async (phase: Phase) => {

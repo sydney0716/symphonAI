@@ -17,7 +17,7 @@ export type PhoneDecision = {
 export type Answer = { selected: string[]; custom?: string }
 export type Agent = { id: string; title: string; role?: string; model?: string; state: string; label?: string; spec?: string; workId?: string; specId?: string; running?: boolean; parent?: string }
 export const agentName = (agent: { role?: string; number?: number }, index: number) =>
-  `${agent.role === 'planner' ? 'Planner' : agent.role === 'reviewer' ? 'Reviewer' : agent.role === 'explorer' ? 'Explorer' : 'Implementer'} ${agent.number ?? index + 1}`
+  `${agent.role === 'reviewer' ? 'Reviewer' : 'Implementer'} ${agent.number ?? index + 1}`
 export type Agents = { agents: Agent[]; stopped?: boolean; phaseRuns: { id: string; title: string; state: string; specs: { id: string; title: string; state: string }[] }[] }
 export type MemoryRows = Record<'person' | 'project', { id: string; title: string; type: string; text: string; age: string }[]>
 export const memoryScopes = [['person', 'User'], ['project', 'Project']] as const

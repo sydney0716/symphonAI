@@ -3,7 +3,7 @@ import { IconLoadingOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives
 import type { ScopeStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { Entry, PendingDecision, WorkResponse } from '../work.js'
-import { workCard, workCardLabel } from '../work-card.js'
+import { workAgentLabel, workCard, workCardLabel } from '../work-card.js'
 import { agentName, agentStateLabel, workStateColor } from './presentation.js'
 import type { Actions } from './index.js'
 
@@ -22,16 +22,16 @@ type Member = {
 export function useTeam(props: ScopeStandardProps<'session'>, root: SessionId, snapshot?: WorkResponse) {
   const projections = props.useSessions(state => state.projectionsBySession)
   const statuses = props.useSessionStatus(value => value)
-  const catalog = (projections[root]?.values.subagentCatalog ?? []).filter(agent => agent.mode === 'continuable')
+  const catalog = (projections[root]?.values.subagentCatalog ?? []).filter(agent => agent.mode === 'continuable' && workAgentLabel(agent.label))
   const saved = snapshot?.agents ?? []
   const ids = [...new Set([...catalog].sort((a, b) => a.createdAt - b.createdAt).map(agent => agent.id)
-    .concat(saved.filter(agent => agent.id !== root && agent.role !== 'planner').map(agent => agent.id as SessionId)))]
+    .concat(saved.filter(agent => agent.id !== root).map(agent => agent.id as SessionId)))]
   const agents: Member[] = ids.map((id, index) => {
     const agent = saved.find(agent => agent.id === id)
     const child = catalog.find(agent => agent.id === id)
     const entry = agent?.entries.at(-1)
     const status = statuses.get(id)
-    const name = agent ? agentName(agent, index) : child?.label.split(/\s+\u00b7\s+/u)[0] ?? `Agent ${index + 1}`
+    const name = agent ? agentName(agent, index) : child?.label?.split(/\s+\u00b7\s+/u)[0] ?? `Agent ${index + 1}`
     const card = workCard(entry, Boolean(status?.running), Boolean(status?.pendingInteraction))
     const values = projections[id]?.values as { subagentTiming?: { active?: { since: number } } } | undefined
     return { id, name, entry, ...card,

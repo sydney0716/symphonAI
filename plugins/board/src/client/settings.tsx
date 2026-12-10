@@ -106,7 +106,7 @@ function registerNotchActivity(ctx: Context) {
     const publish = () => {
       const { byId, ids, projectionsBySession } = sessions.getSnapshot()
       const preset = (id: SessionId) => projectionsBySession[id]?.values.agentPreset ?? byId[id]?.projectionValues?.agentPreset
-      const labels = new Map<string, NotchActivity['label']>([['leader', 'Leader'], ['implementer', 'Imp'], ['explorer', 'Exp'], ['reviewer', 'Rev']])
+      const labels = new Map<string, NotchActivity['label']>([['leader', 'Leader'], ['implementer', 'Imp'], ['reviewer', 'Rev']])
       const children = new Map<SessionId, { root: SessionId; label?: string }>()
       for (const id of ids) {
         for (const child of projectionsBySession[id]?.values.subagentCatalog ?? []) {
@@ -122,7 +122,7 @@ function registerNotchActivity(ctx: Context) {
         const root = parent ?? row.id
         const owner = byId[root]
         const kind = preset(row.id)
-        const namedRole = related?.label?.match(/^(implementer|explorer|reviewer)\b/i)?.[1].toLowerCase()
+        const namedRole = related?.label?.match(/^(implementer|reviewer)\b/i)?.[1].toLowerCase()
         const label = labels.get(kind ?? namedRole ?? '')
         if (!label || !owner || (!parent && kind !== 'leader') || (parent && preset(root) !== 'leader')) continue
         const since = started.get(row.id) ?? Date.now()

@@ -2,7 +2,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import type { WorkStore } from './store.js'
-import { prompt, specSections, numbered, reportText, questionPrompt, sortFindings, firstLine, reviewCapGuidance, REQUEST_LIMIT, quoteRequest, type Entry, type WorkAgent, type Spec } from './work.js'
+import { prompt, specSections, numbered, reportText, sortFindings, firstLine, reviewCapGuidance, REQUEST_LIMIT, quoteRequest, type Entry, type WorkAgent, type Spec } from './work.js'
 
 export function requestFor(agent: Agent, batch: string): string | undefined {
   const event = agent.session.snapshotEvents().findLast(event => event.type === 'user/message' && event.data.id === batch && event.data.source.kind === 'user')
@@ -34,17 +34,11 @@ export function specMessageText(entry: Entry, entries: readonly Entry[]) {
 }
 export function leanReport(id: string, report: NonNullable<Entry['report']>): string {
   let text = `${id} · ${report.outcome}\n${firstLine(report.summary, 600)}\nFiles: ${report.changed_files.join(', ') || 'none'}`
-  if ('criteria' in report) {
-    for (const item of report.criteria.filter(item => !item.met)) text += `\nCriterion ${item.number} failed: ${item.evidence}`
-    for (const item of report.checks?.filter(item => !item.passed) ?? [])
-      text +=
-        'source' in item
-          ? `\nCheck ${item.number} failed: ${item.command} · ${item.timed_out ? 'timeout' : item.aborted ? 'cancelled' : `exit ${item.exit_code ?? 'unavailable'}`}\n${item.output.slice(-500)}`
-          : `\nCheck ${item.number} failed: ${item.evidence}`
-  }
+  for (const item of report.criteria.filter(item => !item.met)) text += `\nCriterion ${item.number} failed: ${item.evidence}`
+  for (const item of report.checks.filter(item => !item.passed))
+    text += `\nCheck ${item.number} failed: ${item.command} · ${item.timed_out ? 'timeout' : item.aborted ? 'cancelled' : `exit ${item.exit_code ?? 'unavailable'}`}\n${item.output.slice(-500)}`
   return text + `\nFull report: read_report ${id}`
 }
-export function leanAnswer(id: string, answer: NonNullable<Entry['answer']>): string { return `${id} · answered\n${firstLine(answer.answer)}\nFull answer: read_report ${id}` }
 export function leanReview(entry: Entry): string {
   const findings = sortFindings(entry.findings!)
   const fixes = findings.filter(item => item.severity === 'must_fix')
@@ -117,20 +111,16 @@ export async function recordDelivery(store: WorkStore, root: string, child: stri
 export function fullPlan(entry: Entry): string {
   return (
     `Plan ${entry.plan_id}\n${entry.plan!.summary}${
-      entry.plan!.outcome ? `\n\nOutcome: ${entry.plan!.outcome}` : ''
-    }${
       entry.plan!.verification ? `\n\nHow it will be checked: ${entry.plan!.verification}` : ''
     }${
       entry.plan!.assumptions?.length ? `\n\n## Assumptions\n${entry.plan!.assumptions.map((value, index) => `${index + 1}. ${value}`).join('\n')}` : ''
-    }${
-      entry.plan!.shared ? `\n\n## Shared (${entry.plan_id})\n${entry.plan!.shared}` : ''
     }\nState: ${entry.plan!.decision?.state ?? 'waiting for approval'}${entry.plan!.decision?.note ? `\nNote: ${entry.plan!.decision.note}` : ''}\n\n` +
     entry
       .plan!.drafts.map(
         (draft, index) =>
-          `Description: ${draft.description}\n${prompt(draft, `${entry.plan_id}.${index + 1}`).replace(/^Spec /, 'Draft ')}\nAfter: ${draft.after?.join(', ') || 'none'}${
+          `Description: ${draft.description}\n${prompt(draft, `${entry.plan_id}.${index + 1}`).replace(/^Spec /, 'Draft ')}${
             draft.cwd ? `\nDirectory: ${draft.cwd}` : ''
-          }${draft.agent_id ? `\nAgent: ${draft.agent_id}` : ''}${draft.sent_as ? `\nSent as ${draft.sent_as}` : ''}`,
+          }${draft.sent_as ? `\nSent as ${draft.sent_as}` : ''}`,
       )
       .join('\n\n')
   )
@@ -143,25 +133,22 @@ export function effectiveSpec(entry: Entry, entries: readonly Entry[], seen = ne
   const parent = entries.find(parent => parent.spec_id === entry.follows)
   if (!parent?.spec) return entry.spec
   const inherited = effectiveSpec(parent, entries, seen)
-  return { ...entry.spec, ...(!entry.own_fields.includes('context') ? { context: inherited.context } : {}), ...(!entry.own_fields.includes('do_not_touch') && 'edit' in inherited ? { do_not_touch: inherited.do_not_touch } : {}) }
+  return { ...entry.spec, ...(!entry.own_fields.includes('context') ? { context: inherited.context } : {}), ...(!entry.own_fields.includes('do_not_touch') ? { do_not_touch: inherited.do_not_touch } : {}) }
 }
 export function fullSpec(entry: Entry, agents: readonly WorkAgent[]): string {
   if (entry.spec) {
-    const plan = entry.draft_id ? agents.flatMap(agent => agent.entries).find(plan => plan.plan_id === entry.draft_id!.split('.')[0]) : undefined
     const spec = effectiveSpec(entry, agents.flatMap(agent => agent.entries))
-    return `${entry.request === undefined ? '' : quoteRequest(entry.request) + '\n\n'}${prompt(spec, entry.spec_id ?? 'legacy', false, entry.follows)}\nDescription: ${entry.spec.description}${
+    return `${entry.request === undefined ? '' : quoteRequest(entry.request) + '\n\n'}${prompt(spec, entry.spec_id ?? entry.id, false, entry.follows)}\nDescription: ${entry.spec.description}${
       entry.spec.cwd ? `\nDirectory: ${entry.spec.cwd}` : ''
-    }${entry.follows ? `\nParent: ${entry.follows}` : ''}${plan?.plan?.shared ? `\n\n## Shared (${plan.plan_id})\n${plan.plan.shared}` : ''}`
+    }${entry.follows ? `\nParent: ${entry.follows}` : ''}`
   }
-  if (entry.question) return questionPrompt(entry.question, entry.question_id!, entry.follows ?? 'new')
   if (entry.plan) return fullPlan(entry)
   if (entry.planning) return `Planning request\nGoal: ${entry.planning.goal}${entry.planning.context ? `\nContext: ${entry.planning.context}` : ''}`
   if (entry.review) return `Review ${entry.review_id}\nSpecs: ${entry.review.spec_ids.join(', ')}\nRound: ${entry.review.round}${entry.review.context ? `\nContext: ${entry.review.context}` : ''}`
-  return entry.follow_up ?? ''
+  return ''
 }
 export function fullReport(entry: Entry): string {
   if (entry.report) return reportText(entry.report)
-  if (entry.answer) return `${entry.question_id}\n${entry.answer.answer}${entry.answer.references?.length ? `\nReferences:\n${entry.answer.references.join('\n')}` : ''}`
   if (entry.findings) return `Review ${entry.review_id}\n` + (entry.findings.length ? sortFindings(entry.findings).map(item => `${item.severity} ${item.spec_id}: ${item.finding}\nEvidence: ${item.evidence}`).join('\n\n') : 'No findings.')
   if (entry.plan) return fullPlan(entry)
   return entry.unformatted ?? 'No saved report yet.'

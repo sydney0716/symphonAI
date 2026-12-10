@@ -173,10 +173,10 @@ export const routeFor = (event: Assistant): ModelRoute => {
 }
 export const ownEvents = (log: SessionLogSnapshot) => log.events.slice(log.inheritedEventCount)
 export const modelSteps = (log: SessionLogSnapshot) => ownEvents(log).filter(event => event.type === 'assistant/message')
-const itemId = (entry: Entry) => entry.spec_id ?? entry.question_id ?? entry.review_id ?? entry.plan_id ?? entry.id
+const itemId = (entry: Entry) => entry.spec_id ?? entry.review_id ?? entry.plan_id ?? entry.id
 
 function childAssignments(log: SessionLogSnapshot, entries: Entry[], root: SessionId) {
-  const pending = entries.filter(entry => entry.spec || entry.follow_up || entry.review || entry.question)
+  const pending = entries.filter(entry => entry.spec || entry.review)
   const starts: { seq?: number; time: number; entry: Entry }[] = []
   let firstPrompt = true
   for (const event of ownEvents(log)) {
@@ -188,11 +188,11 @@ function childAssignments(log: SessionLogSnapshot, entries: Entry[], root: Sessi
     const blocks = event.data.content.flatMap(block => block.type === 'text' ? [block.text] : [])
     const eligible = pending.filter(entry => (entry.created_at ?? -Infinity) <= event.time)
     const matchesId = (entry: Entry) => {
-      const id = entry.spec_id ?? entry.review_id ?? entry.question_id
-      return id && blocks.some(text => new RegExp(`^(?:Spec |New spec |Question |Review )${id}(?:[ .·]|$)|^Follow-up to [^\\n]+ \\(${id}\\)\\.`, 'm').test(text))
+      const id = entry.spec_id ?? entry.review_id
+      return id && blocks.some(text => new RegExp(`^(?:Spec |New spec |Review )${id}(?:[ .·]|$)|^Follow-up to [^\\n]+ \\(${id}\\)\\.`, 'm').test(text))
     }
     const entry = eligible.find(matchesId) ?? eligible.find(entry => {
-      const kind = entry.review ? 'review request' : entry.question ? 'question' : 'spec'
+      const kind = entry.review ? 'review request' : 'spec'
       return entry.deliveries?.some(delivery => delivery.kind === kind && blocks.some(text => text.length === delivery.characters))
     }) ?? (initial ? eligible[0] : undefined)
     if (!entry) continue
@@ -202,7 +202,7 @@ function childAssignments(log: SessionLogSnapshot, entries: Entry[], root: Sessi
   // Older work may lack delivery measurements. A saved delivery time is the
   // fallback only when the store records that the request was sent.
   for (const entry of pending) {
-    if (entry.created_at !== undefined && entry.deliveries?.some(delivery => ['spec', 'question', 'review request'].includes(delivery.kind))) starts.push({ time: entry.created_at, entry })
+    if (entry.created_at !== undefined && entry.deliveries?.some(delivery => ['spec', 'review request'].includes(delivery.kind))) starts.push({ time: entry.created_at, entry })
   }
   return starts.sort((a, b) => a.time - b.time)
 }
@@ -245,7 +245,7 @@ export async function conversationUsage(ctx: Context, root: SessionId, snapshot:
     catch (error) {
       const missing = (error as { code?: string } | null)?.code === 'SESSION_QUERY_SESSION_NOT_FOUND'
       const entries = owners.get(id)?.entries ?? []
-      const delivered = entries.some(entry => entry.deliveries?.length || entry.report || entry.findings || entry.answer)
+      const delivered = entries.some(entry => entry.deliveries?.length || entry.report || entry.findings)
       // A saved item may precede activation. It has no usage if there was
       // never a delivery or a published child session.
       if (!missing || cataloged.has(id) || delivered) throw error

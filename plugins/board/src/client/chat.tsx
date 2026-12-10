@@ -18,7 +18,7 @@ export function useRole(props: ScopeStandardProps<'session'>) {
   const preset = (current?.projectionValues as { agentPreset?: string } | undefined)?.agentPreset
   const parent = current?.origin === 'subagent' ? current.parentId : undefined
   const parentPreset = parent === undefined ? undefined : (byId[parent]?.projectionValues as { agentPreset?: string } | undefined)?.agentPreset
-  return { leader: preset === 'leader', implementer: (preset === 'implementer' || preset === 'explorer' || preset === 'reviewer') && parentPreset === 'leader',
+  return { leader: preset === 'leader', implementer: (preset === 'implementer' || preset === 'reviewer') && parentPreset === 'leader',
     parent, onTeam: parentPreset === 'leader' }
 
 }

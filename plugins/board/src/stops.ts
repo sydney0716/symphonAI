@@ -150,7 +150,7 @@ export function createStops(ctx: Context, store: WorkStore) {
                   .filter(owner => running.some(agent => agent.id === owner.id))
                   .map(owner => {
                     const entry = owner.entries.at(-1)
-                    return entry?.spec_id ?? entry?.question_id ?? entry?.review_id ?? entry?.plan_id ?? owner.label
+                    return entry?.spec_id ?? entry?.review_id ?? entry?.plan_id ?? owner.label
                   }),
                 agents: running.map(agent => agent.id),
                 queued: current.queue?.filter(item => item.state === 'queued' || item.state === 'held').length ?? 0,

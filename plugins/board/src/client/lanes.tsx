@@ -38,9 +38,9 @@ function cardsFor(snapshot: WorkResponse | undefined, session: SessionId, runnin
     for (const entry of agent.entries) {
       const live = running.has(agent.id) && agent.entries.at(-1) === entry && !entry.error && !entry.stopped && !entry.stop_reason
       const pending = questions.has(entryId(entry)) || (entry.plan && !entry.plan.decision)
-      const active = live && !entry.plan && !entry.report && !entry.answer && !entry.findings && !entry.unformatted
+      const active = live && !entry.plan && !entry.report && !entry.findings && !entry.unformatted
       const phaseRun = snapshot.phaseRuns?.find(phaseRun => phaseRun.plan_id === entry.plan_id)
-      const checks = entry.report && 'checks' in entry.report ? entry.report.checks ?? [] : entry.check_results ?? []
+      const checks = entry.report?.checks ?? entry.check_results ?? []
       const passed = checks.filter(check => 'passed' in check && check.passed).length
       let status = 'Running'
       if (entry.stopped || entry.stop_reason === 'aborted') status = 'Stopped'
@@ -60,7 +60,6 @@ function cardsFor(snapshot: WorkResponse | undefined, session: SessionId, runnin
                   : 'No plan submitted'
       else if (entry.report)
         status = checks.length ? `${passed === checks.length ? '✓' : '✗'} ${passed}/${checks.length} checks` : 'No checks'
-      else if (entry.answer) status = 'Answered'
       else if (entry.findings) status = entry.findings.length ? `${entry.findings.length} ${entry.findings.length === 1 ? 'finding' : 'findings'}, ${entry.findings.filter(item => item.severity === 'must_fix').length} must-fix` : 'No findings'
       else if (!active) status = 'No result'
       cards.push({

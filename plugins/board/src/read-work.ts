@@ -4,8 +4,8 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fullSpec, fullReport, recordDelivery } from './messages.js'
-import { fileSchema, prompt, workAgents, type BoardSnapshot, type Entry, type PhaseLink } from './work.js'
-import { validateSessionId } from './store.js'
+import { prompt, workAgents, type BoardSnapshot, type Entry, type PhaseLink } from './work.js'
+import { parseSavedWork, UnsupportedWorkFormat, validateSessionId } from './store.js'
 import { pendingFor } from './decide.js'
 import type {} from './index.js'
 
@@ -27,9 +27,13 @@ export async function workspaceLeaders(ctx: Context, session: SessionId) {
 export async function readSavedWork(ctx: Context, session: string): Promise<BoardSnapshot | 'unreadable' | undefined> {
   try {
     const file = join(ctx.symphonaiBoard.store.directory, validateSessionId(session) + '.json')
-    return fileSchema.parse(JSON.parse(await readFile(file, 'utf8')))
+    return parseSavedWork(JSON.parse(await readFile(file, 'utf8')))
   } catch (error) {
     if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return undefined
+    if (error instanceof UnsupportedWorkFormat) {
+      ctx.logger('symphonai-board').warn(`Work for ${session} was hidden: ${error.message}.`)
+      return undefined
+    }
     return 'unreadable'
   }
 }
@@ -82,7 +86,7 @@ export function roadmapWork(ctx: Context, session: string, snapshot: BoardSnapsh
 
 export function registerReads(ctx: Context): void {
   for (const name of ['read_spec', 'read_report'] as const) ctx.tools.register(defineTool({
-    name, description: `Read full saved ${name === 'read_spec' ? 'work, draft or shared plan' : 'report, answer, findings or plan'} by S/Q/R/P id, including P1.2. Reads only this Leader's work store. Implementers can read only their own ids.`,
+    name, description: `Read full saved ${name === 'read_spec' ? 'work, draft or shared plan' : 'report, findings or plan'} by S/R/P id, including P1.2. Reads only this Leader's work store. Implementers can read only their own ids.`,
     parameters: { id: { type: 'string', required: true } }, isConcurrencySafe: () => true,
     output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
     async execute(args, exec) {
@@ -90,15 +94,15 @@ export function registerReads(ctx: Context): void {
       const root = ctx.symphonaiBoard.root(exec.agent)
       const snapshot = await ctx.symphonaiBoard.store.read(root.id)
       const draftMatch = /^(P[1-9]\d{0,8})\.([1-9]\d{0,2})$/.exec(args.id)
-      const owner = workAgents(snapshot).find(agent => agent.entries.some(entry => (entry.spec_id ?? entry.question_id ?? entry.review_id ?? entry.plan_id) === (draftMatch?.[1] ?? args.id) || (!draftMatch && entry.id === args.id)))
-      const entry = owner?.entries.find(entry => (entry.spec_id ?? entry.question_id ?? entry.review_id ?? entry.plan_id) === (draftMatch?.[1] ?? args.id) || (!draftMatch && entry.id === args.id))
+      const owner = workAgents(snapshot).find(agent => agent.entries.some(entry => (entry.spec_id ?? entry.review_id ?? entry.plan_id) === (draftMatch?.[1] ?? args.id) || (!draftMatch && entry.id === args.id)))
+      const entry = owner?.entries.find(entry => (entry.spec_id ?? entry.review_id ?? entry.plan_id) === (draftMatch?.[1] ?? args.id) || (!draftMatch && entry.id === args.id))
       if (!entry) throw new Error('Unknown work id.')
       const measured = async (text: string, agentId = owner!.id, entryId = entry.id) => {
         try { await recordDelivery(ctx.symphonaiBoard.store, root.id, agentId, entryId, 'read', text) } catch { /* Reading must succeed even when measurement cannot be saved. */ }
         return text
       }
       const preset = ctx.agentPresets.composedPreset(exec.agent.ctx)
-      const restricted = preset === 'implementer' || preset === 'explorer'
+      const restricted = preset === 'implementer'
       if (draftMatch) {
         const draft = entry.plan?.drafts[Number(draftMatch[2]) - 1]
         if (!draft) throw new Error('Unknown draft id.')
@@ -106,7 +110,7 @@ export function registerReads(ctx: Context): void {
         if (restricted && sentOwner?.id !== exec.agent.id) throw new Error('You can read only your own conversation’s work ids.')
         const sent = sentOwner?.entries.find(entry => entry.spec_id === draft.sent_as)
         if (name === 'read_report') return sent ? measured(fullReport(sent), sentOwner!.id, sent.id) : measured('Draft has not been sent; no report yet.')
-        return measured(`${entry.plan?.shared ? `## Shared (${entry.plan_id})\n${entry.plan.shared}\n\n` : ''}${prompt(draft, args.id).replace(/^Spec /, 'Draft ')}\nAfter: ${draft.after?.join(', ') || 'none'}${draft.cwd ? `\nDirectory: ${draft.cwd}` : ''}${draft.agent_id ? `\nAgent: ${draft.agent_id}` : ''}`)
+        return measured(`${prompt(draft, args.id).replace(/^Spec /, 'Draft ')}${draft.cwd ? `\nDirectory: ${draft.cwd}` : ''}`)
       }
       if (restricted && owner?.id !== exec.agent.id) throw new Error('You can read only your own conversation’s work ids.')
       return measured(name === 'read_spec' ? fullSpec(entry, snapshot.agents) + (entry.notes?.length ? `\n\n## Notes\n${entry.notes.map(note => `${note.id}: ${note.text}${note.error ? ` (${note.error})` : ''}`).join('\n\n')}` : '') : fullReport(entry))

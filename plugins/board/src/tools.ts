@@ -13,7 +13,7 @@ import { readableToolInput, validateSizes } from './limits.js'
 import { requestFor, specMessageText, leanReport, recordDelivery, effectiveSpec, sendWorkNotice } from './messages.js'
 import { registerStops } from './stops.js'
 import { registerCancellation } from './recovery.js'
-import { registerPhaseRunDecisions, registerMergeWork } from './decisions.js'
+import { checkTree, registerPhaseRunDecisions, registerMergeWork } from './decisions.js'
 import { registerProposals } from './propose-plan.js'
 import { resolveDraft } from './plans.js'
 import { registerReviews } from './reviewer.js'
@@ -88,7 +88,7 @@ export function apply(ctx: Context, config: Config): void {
         return undefined
       })
     })
-    const runChecks = createCheckRunner(ctx)
+    const runChecks = createCheckRunner(ctx, checkTree)
     const turns = new WeakMap<Agent['session'], { turn: number; nudged: boolean; concluded: boolean }>()
     const specs = new WeakMap<Agent['session'], { turn?: number; text?: string }>()
     const rememberSpec = async (agent: Agent, turn?: number) => {
@@ -176,11 +176,9 @@ export function apply(ctx: Context, config: Config): void {
             result: { id: entry.id, report },
           }))
           const phaseRunNotice = await ctx.symphonaiBoard.phaseRuns.complete(root.id, entry.id)
-          const blocked = await ctx.symphonaiBoard.queue.blockFailed(root.id)
           const deliveredText =
             leanReport(entry.spec_id ?? entry.id, saved.report) +
-            (phaseRunNotice ? '\n' + phaseRunNotice : '') +
-            (blocked.length ? '\n' + blocked.join('\n') : '')
+            (phaseRunNotice ? '\n' + phaseRunNotice : '')
           let delivered = false
           try {
             if (ctx.symphonaiBoard.stops.isHeld(root.id)) await ctx.symphonaiBoard.stops.keep(root.id, deliveredText)
@@ -266,7 +264,7 @@ export function apply(ctx: Context, config: Config): void {
     const note = { id: randomUUID(), text: message }
     const noteTarget = await ctx.symphonaiBoard.store.mutate(root.id, agents => {
       const agent = agents.find(value => value.id === target)
-      const entry = agent?.entries.findLast(entry => (entry.spec || entry.question || entry.review || entry.planning) && entry.error === undefined)
+      const entry = agent?.entries.findLast(entry => (entry.spec || entry.review || entry.planning) && entry.error === undefined)
       if (agent === undefined || entry === undefined) throw new Error('No spec exists for this note. Call agent with agent_id and a spec.')
       return {
         agents: agents.map(value =>
@@ -277,7 +275,7 @@ export function apply(ctx: Context, config: Config): void {
               }
             : value,
         ),
-        result: { id: entry.id, workId: entry.spec_id ?? entry.question_id ?? entry.review_id ?? entry.plan_id ?? entry.id },
+        result: { id: entry.id, workId: entry.spec_id ?? entry.review_id ?? entry.plan_id ?? entry.id },
       }
     })
     const failed = () => revise(root.id, target, noteTarget.id, entry => ({ ...entry, notes: entry.notes?.map(value => value.id === note.id ? { ...value, error: 'Note delivery failed.' } : value) }))
@@ -433,7 +431,7 @@ export function apply(ctx: Context, config: Config): void {
         if (queued && (current.queue ?? []).filter(item => (item.state === 'queued' || item.state === 'held')).length >= 16) throw new Error('Queue full (16). Wait for work to finish.')
         const specId = queueItem?.work_id ?? (review ? nextReviewId(ids) : nextSpecId(ids, args.follows))
         const sending = args.draft
-          ? resolveDraft(agents, args.draft, id => ctx.agents.get(id as Agent['id'])?.status === 'running', true, queueItem?.work_id)
+          ? resolveDraft(agents, args.draft, queueItem?.work_id)
           : undefined
         const currentAgents = sending
           ? agents.map(agent => ({

@@ -85,7 +85,7 @@ export function apply(ctx: Context, config: Config): void {
     queue?.schedule(root)
     phaseRuns?.schedule(root)
     void busy.changed(root).catch(() => ctx.logger('symphonai-board').warn('Could not update phase activity.'))
-  })
+  }, message => ctx.logger('symphonai-board').warn(message))
   const busy = createBusy(ctx, store)
   const stops = createStops(ctx, store)
   phaseRuns = createPhaseRuns(ctx, store)
@@ -97,14 +97,14 @@ export function apply(ctx: Context, config: Config): void {
     stops,
     phaseRuns,
     queue,
-    plans: createPlanService(ctx, store),
+    plans: createPlanService(store),
     reviews,
     roles: roleSettings,
     store,
     root(agent) {
       const preset = ctx.agentPresets.composedPreset(agent.ctx)
       if (preset === 'leader') return { id: validateSessionId(agent.id), leader: true }
-      if ((preset !== 'implementer' && preset !== 'explorer' && preset !== 'reviewer') || agent.session.header.origin !== 'subagent' || agent.session.header.parentSession === undefined) {
+      if ((preset !== 'implementer' && preset !== 'reviewer') || agent.session.header.origin !== 'subagent' || agent.session.header.parentSession === undefined) {
         throw new Error('Work tools are available only to the Leader and its work agents.')
       }
       // Published immutable child metadata names the direct parent. Only a

@@ -36,7 +36,7 @@ export function registerReviews(ctx: Context): void {
         if (!entry?.review_id) throw new Error('No review exists for this Reviewer.')
         if (entry.findings !== undefined) throw new Error('This review already has findings. Wait for the next review.')
         if (findings.some(finding => !entry.review!.spec_ids.includes(finding.spec_id))) throw new Error('Each finding must name one of the reviewed spec ids.')
-        const completed = { ...entry, findings, ...(entry.review!.round === 2 && findings.some(finding => finding.severity === 'must_fix') ? { cap_notice: true } : {}) }
+        const completed = { ...entry, findings }
         return { agents: agents.map(value => value.id === agent.id ? { ...value, entries: value.entries.map(value => value.id === entry.id ? completed : value) } : value), result: completed }
       })
       const deliveredText = leanReview(saved)

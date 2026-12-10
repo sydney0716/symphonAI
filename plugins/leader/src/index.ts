@@ -32,7 +32,6 @@ export function apply(ctx: Context): void {
     stopped?: boolean
     batch_id?: string
     spec_id?: string
-    question_id?: string
     review_id?: string
     plan_id?: string
     spec?: unknown
@@ -47,7 +46,7 @@ export function apply(ctx: Context): void {
       current(callId: string): { work_id: string; entry: Continuation } | undefined
     }
     stops: { isHeld(root: string): boolean }
-    plans: { resolve(root: string, id: string, reserved?: string): Promise<{ agent_id?: string; wait_reason?: string }> }
+    plans: { resolve(root: string, id: string, reserved?: string): Promise<void> }
     store: {
       read(root: string): Promise<{
         agents: { id: string; role?: string; entries: SavedEntry[] }[]
@@ -75,7 +74,7 @@ export function apply(ctx: Context): void {
   // Recheck the dsh-agent request-error hook on every Harness upgrade.
   ctx.on('agent/request-error', async ({ agent, turn, step, failure, retryPolicy, signal }, next) => {
     if (failure.code !== 'MALFORMED_RESPONSE' ||
-        !['leader', 'implementer', 'explorer', 'reviewer'].includes(ctx.agentPresets.composedPreset(agent.ctx) ?? '') ||
+        !['leader', 'implementer', 'reviewer'].includes(ctx.agentPresets.composedPreset(agent.ctx) ?? '') ||
         retryPolicy?.mode === 'always' || retryPolicy?.retryableCodes.includes(failure.code)) return next()
     if (signal.aborted) return
     const previous = malformedRetries.get(agent.session)
@@ -178,7 +177,7 @@ export function apply(ctx: Context): void {
     return unfinished
   }
 
-  const workId = (entry: SavedEntry) => entry.spec_id ?? entry.question_id ?? entry.review_id ?? entry.plan_id
+  const workId = (entry: SavedEntry) => entry.spec_id ?? entry.review_id ?? entry.plan_id
   async function followUpOwner(root: string, follows: unknown, role: Role, requested: unknown) {
     const service = board()
     if (!service) return { deny: 'The spec store is unavailable; the follow-up cannot be routed.' }
@@ -266,7 +265,7 @@ export function apply(ctx: Context): void {
       if (args.draft !== undefined && (typeof args.draft !== 'string' || args.follows !== 'new' || (args.role !== undefined && args.role !== 'implementer'))) {
         return { kind: 'deny', reason: 'Send a draft as new Implementer work, with follows set to new.' }
       }
-      const draft = args.draft === undefined ? undefined : await service.plans.resolve(agent.id, args.draft as string, pendingItem?.work_id)
+      if (args.draft !== undefined) await service.plans.resolve(agent.id, args.draft as string, pendingItem?.work_id)
       const limits = service.roles.settings()
       const limit = limits[role].limit
       using observation = await sessions().observeSession(agent.id, { signal: exec.signal })
@@ -290,10 +289,7 @@ export function apply(ctx: Context): void {
         ...[...team.pending.values()].filter(claim => claim.role === role).map(claim => claim.id),
       ])
       const members = roster.map(child => `${child.id} (${JSON.stringify(child.label)}) [${busy(child.id) ? 'busy' : 'idle'}]`).join(', ') || 'none'
-      let requested = args.agent_id ?? draft?.agent_id
-      if (draft?.agent_id && args.agent_id !== undefined && args.agent_id !== draft.agent_id) {
-        return { kind: 'deny', reason: 'agent_id must match the approved draft.' }
-      }
+      let requested = args.agent_id
       if (args.follows !== 'new') {
         const owner = await followUpOwner(agent.id, args.follows, role, requested)
         if (owner.deny !== undefined) return { kind: 'deny', reason: owner.deny }
@@ -326,7 +322,6 @@ export function apply(ctx: Context): void {
         }
       }
       const target = typeof requested === 'string' ? requested : undefined
-      if (draft?.wait_reason) return wait(role, draft.wait_reason, target)
       if (active.size >= limit) return wait(role, `for a free ${role}`, target)
       if (stopped) return wait(role, 'for resume', target)
       if (forced && !forced.immediate) return wait(role, 'for phase delivery', target)
@@ -351,7 +346,7 @@ export function apply(ctx: Context): void {
   ctx.tools.guard(exec => {
     if (exec.agent === undefined) return
     const preset = ctx.agentPresets.composedPreset(exec.agent.ctx)
-    if ((preset === 'implementer' || preset === 'explorer' || preset === 'reviewer') && agentStartingTools.has(exec.name)) {
+    if ((preset === 'implementer' || preset === 'reviewer') && agentStartingTools.has(exec.name)) {
       return 'Only the SymphonAI leader starts agents; work agents carry out delegated work.'
     }
     if (preset === 'leader' && exec.name === 'exit_plan_mode') return "Use propose_plan for plans."

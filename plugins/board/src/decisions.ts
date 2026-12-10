@@ -1,3 +1,8 @@
+import { execFile } from 'node:child_process'
+import { copyFile, mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
 import { runCheck, type CheckShell } from './check-runner.js'
 import { phaseFinishNotice, phaseName, phaseTargetParameters, selectPhaseRun } from './roadmap.js'
 import { randomUUID } from 'node:crypto'
@@ -15,6 +20,31 @@ const failedChecks = (phaseRun: PhaseRun) => (phaseRun.final_checks ?? []).filte
 const failedCheckText = (phaseRun: PhaseRun) =>
   shorten(failedChecks(phaseRun).map(check => `${check.spec_id} · ${check.command}${check.output ? ` (${check.output.trim()})` : ''}`).join('; '), 1000)
 const missingFix = (phaseRun: PhaseRun, work: Entry[]) => failedChecks(phaseRun).some(check => !work.some(entry => entry.spec && entry.follows === check.spec_id))
+
+const checkGit = promisify(execFile)
+export async function checkTree(workdir: string, signal: AbortSignal) {
+  let scratch: string | undefined
+  const git = async (cwd: string, args: string[], env?: NodeJS.ProcessEnv) =>
+    (await checkGit('git', args, { cwd, env, signal, timeout: 15000 })).stdout.replace(/\n$/u, '')
+  try {
+    const cwd_prefix = await git(workdir, ['rev-parse', '--show-prefix'])
+    const root = await git(workdir, ['rev-parse', '--show-toplevel'])
+    const index = await git(root, ['rev-parse', '--path-format=absolute', '--git-path', 'index'])
+    scratch = await mkdtemp(join(tmpdir(), 'symphonai-check-'))
+    const GIT_INDEX_FILE = join(scratch, 'index')
+    await copyFile(index, GIT_INDEX_FILE).catch(error => {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    })
+    const env = { ...process.env, GIT_INDEX_FILE }
+    await git(root, ['add', '-A'], env)
+    const tree = await git(root, ['write-tree'], env)
+    return { tree, cwd_prefix }
+  } catch {
+    return undefined
+  } finally {
+    if (scratch) await rm(scratch, { recursive: true, force: true }).catch(() => {})
+  }
+}
 
 export function createPhaseCheckAgent(ctx: Context, parentSession: Agent['id'], cwd: string, signal?: AbortSignal) {
   return ctx.agents.create({
@@ -200,6 +230,15 @@ export function createDecisions(ctx: Context, store: WorkStore) {
       const setupFailure = plan?.setup && await runPhaseSetup(ctx, checkAgent, plan.setup, phaseRun.integration_path, signal)
       if (signal.aborted) return
       const latest = new Map<string, string>()
+      const reportTrees = new Map<string, Set<string>>()
+      for (const entry of work) {
+        for (const check of entry.check_results ?? []) {
+          if (!check.passed || !check.tree || !check.tree_stable || check.cwd_prefix !== '') continue
+          const trees = reportTrees.get(check.command) ?? new Set<string>()
+          trees.add(check.tree)
+          reportTrees.set(check.command, trees)
+        }
+      }
       for (const { spec_id: id } of work) {
         const [base, follow] = id!.split('F')
         const previous = latest.get(base)
@@ -218,6 +257,18 @@ export function createDecisions(ctx: Context, store: WorkStore) {
           if (setupFailure) {
             records.push({ spec_id, command, exit_code: null, passed: false, output: setupFailure })
             continue
+          }
+          const checkedTrees = reportTrees.get(command)
+          if (checkedTrees) {
+            const branchTree = await git(phaseRun.repo, 'rev-parse', `refs/heads/${phaseRun.branch}^{tree}`).catch(() => undefined)
+            if (branchTree && checkedTrees.has(branchTree)) {
+              const current = await checkTree(phaseRun.integration_path, signal)
+              if (current?.tree === branchTree && current.cwd_prefix === '') {
+                if (signal.aborted || ctx.symphonaiBoard.stops.isHeld(leader.id)) return
+                records.push({ spec_id, command, exit_code: 0, passed: true, output: 'Reused the passed check from the report on this Git tree.' })
+                continue
+              }
+            }
           }
           let output = '', exit_code: number | null = null
           try {

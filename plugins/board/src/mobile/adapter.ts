@@ -11,7 +11,7 @@ import { specMessage } from '../messages.js'
 import { directChildren } from '../children.js'
 import { memoryHandler, type MemoryView } from '../memory.js'
 import { conversationUsage, type PriceOverride } from '../usage.js'
-import { entryId, entryTitle, workCard } from '../work-card.js'
+import { entryId, entryTitle, workAgentLabel, workCard } from '../work-card.js'
 import { tokenFields } from '../prices.js'
 import { decisionHandler, pendingFor } from '../decide.js'
 import type { PendingDecision } from '../work.js'
@@ -178,7 +178,7 @@ export function mobileData(ctx: Context, previews: () => Promise<Preview[]>, dec
         id: item.key, session: item.session,
         conversation: row.projections?.values.title ?? 'Conversation', time: firstSeen.get(item.key)!,
         kind: plan ? 'plan' : phaseRun ? 'merge' : 'question', title: plan?.summary ?? item.question,
-        detail: plan?.outcome ?? entry?.question?.context ?? phaseRun?.reason,
+        detail: phaseRun?.reason,
         specs: plan?.drafts.map(draft => draft.description) ?? [], options: item.options,
         custom: item.custom, multi: false, customOption: item.custom ? 'Keep planning' : undefined,
       } satisfies PhoneDecision }
@@ -211,9 +211,10 @@ export function mobileData(ctx: Context, previews: () => Promise<Preview[]>, dec
       directChildren(ctx, root, signal).catch(() => []),
     ])
     const saved = snapshot.agents
-    const children = catalog.filter(child => child.mode === 'continuable').sort((left, right) => left.createdAt - right.createdAt)
+    const children = catalog.filter(child => child.mode === 'continuable' && workAgentLabel(child.label))
+      .sort((left, right) => left.createdAt - right.createdAt)
     const members = new Set<string>([...children.map(child => child.id),
-      ...saved.filter(agent => agent.id !== root && agent.role !== 'planner').map(agent => agent.id)])
+      ...saved.filter(agent => agent.id !== root).map(agent => agent.id)])
     const offered = new Set(decisions.list().map(item => item.session))
     const live = new Map(await Promise.all([root, ...members].map(async id => {
       const sessionId = conversation(id)
@@ -330,8 +331,7 @@ export function mobileData(ctx: Context, previews: () => Promise<Preview[]>, dec
         const entry = entries.find(item => item.spec && item.spec_id === path[2])
         if (!entry) throw new MobileError(404, 'Spec unavailable.')
         const report = entry.report
-        const criteria = report && ('criteria' in report ? report.criteria : [{ number: 1, met: report.outcome === 'completed' }])
-        return { ...specMessage(entry, entries), summary: report?.summary, criteria } satisfies SpecDetail
+        return { ...specMessage(entry, entries), summary: report?.summary, criteria: report?.criteria } satisfies SpecDetail
       }
       if (area === 'phases' && path.length === 3) {
         const root = conversation(target)
