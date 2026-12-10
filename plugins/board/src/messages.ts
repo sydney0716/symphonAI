@@ -2,13 +2,12 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import type { WorkStore } from './store.js'
-import { prompt, specSections, numbered, reportText, questionPrompt, sortFindings, firstLine, reviewCapGuidance, type Entry, type WorkAgent, type Spec } from './work.js'
+import { prompt, specSections, numbered, reportText, questionPrompt, sortFindings, firstLine, reviewCapGuidance, REQUEST_LIMIT, quoteRequest, type Entry, type WorkAgent, type Spec } from './work.js'
 
 export function requestFor(agent: Agent, batch: string): string | undefined {
   const event = agent.session.snapshotEvents().findLast(event => event.type === 'user/message' && event.data.id === batch && event.data.source.kind === 'user')
-  return event?.type === 'user/message' ? event.data.content.filter(block => block.type === 'text').map(block => block.text).join('').slice(0, 500) : undefined
+  return event?.type === 'user/message' ? event.data.content.filter(block => block.type === 'text').map(block => block.text).join('').slice(0, REQUEST_LIMIT) : undefined
 }
-export const quoteRequest = (request: string) => `## Request\n> ${request.replace(/\n/g, '\n> ')}`
 export function specMessage(entry: Entry, entries: readonly Entry[]) {
   const spec = effectiveSpec(entry, entries)
   const id = entry.spec_id ?? entry.id
@@ -30,7 +29,8 @@ export function specMessage(entry: Entry, entries: readonly Entry[]) {
 export function specMessageText(entry: Entry, entries: readonly Entry[]) {
   const { id, name, followUp, sections } = specMessage(entry, entries)
   const header = [`${id} ${name}`, followUp].filter(Boolean).join('\n')
-  return [header, ...sections.map(({ title, body }) => `## ${title}\n${Array.isArray(body) ? numbered(body) : body}`)].join('\n\n')
+  const request = entry.request === undefined ? [] : [quoteRequest(entry.request)]
+  return [...request, header, ...sections.map(({ title, body }) => `## ${title}\n${Array.isArray(body) ? numbered(body) : body}`)].join('\n\n')
 }
 export function leanReport(id: string, report: NonNullable<Entry['report']>): string {
   let text = `${id} · ${report.outcome}\n${firstLine(report.summary, 600)}\nFiles: ${report.changed_files.join(', ') || 'none'}`

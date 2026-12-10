@@ -2,6 +2,8 @@ import { z } from 'zod'
 import { runCheck, type CheckShell } from './check-runner.js'
 import { validateSizes, shorten } from './limits.js'
 export const WORK_ROUTE = '/symphonai/work'
+export const REQUEST_LIMIT = 20000
+export const quoteRequest = (request: string) => `## Request\n> ${request.replace(/\n/g, '\n> ')}`
 const text = z.string().trim().min(1).max(20000)
 export const setupCommandSchema = text
 const optionalText = z.preprocess(value => typeof value === 'string' && value.trim() === '' ? undefined : value, text.optional())
@@ -113,7 +115,7 @@ export const entrySchema = z.preprocess(
       worktree_removed: z.boolean().optional(),
       commit: z.string().optional(),
       integration: z.enum(['pending', 'done', 'conflict']).optional(),
-      request: z.string().max(500).optional(),
+      request: z.string().max(REQUEST_LIMIT).optional(),
       request_changed: z.boolean().optional(),
       own_fields: z.array(z.string()).optional(),
       deliveries: z.array(z.object({ kind: z.string(), characters: z.number().int().min(0) })).optional(),
@@ -410,7 +412,7 @@ export function reviewPrompt(entry: Entry, agents: readonly WorkAgent[]): string
   const entries = agents.flatMap(agent => agent.entries)
   return `Review ${entry.review_id} · round ${entry.review!.round}/2\nCheck the result against the person’s request first, then against the specs. Treat a mismatch with the request as must_fix. Read each full spec with read_spec. The reports are included below.\n\n` + entry.review!.spec_ids.map(id => {
     const work = entries.find(entry => entry.spec_id === id)!
-    const request = work.request ? `## Request\n> ${work.request.replace(/\n/g, '\n> ')}\n\n` : ''
+    const request = work.request ? quoteRequest(work.request) + '\n\n' : ''
     return `# ${id} · ${work.spec!.description}\n\n${request}${reportText(work.report!)}`
   }).join('\n\n') + (entry.review!.context ? `\n\nContext: ${firstLine(entry.review!.context)}` : '')
 }
