@@ -84,6 +84,70 @@ function tokens(source, mapping) {
     Number.isSafeInteger(source[field]) && source[field] >= 0 ? [[key, source[field]]] : []))
 }
 
+function claudeTokens(source, modelUsage) {
+  const usage = tokens(source, {
+    inputTokens: 'input_tokens', cacheReadTokens: 'cache_read_input_tokens',
+    cacheWriteTokens: 'cache_creation_input_tokens', outputTokens: 'output_tokens', reasoningTokens: 'reasoning_tokens',
+  })
+  if (!usage) return
+  let tiers = tokens(source.cache_creation, {
+    cacheWrite5mTokens: 'ephemeral_5m_input_tokens', cacheWrite1hTokens: 'ephemeral_1h_input_tokens',
+  })
+  if (!tiers && usage.cacheWriteTokens !== undefined && usage.cacheWriteTokens === modelUsage?.cacheCreationInputTokens) {
+    tiers = tokens(modelUsage, { cacheWrite5mTokens: 'cacheCreationEphemeral5mInputTokens',
+      cacheWrite1hTokens: 'cacheCreationEphemeral1hInputTokens' })
+  }
+  if (tiers && Object.keys(tiers).length) {
+    const classified = (tiers.cacheWrite5mTokens ?? 0) + (tiers.cacheWrite1hTokens ?? 0)
+    const remainder = (usage.cacheWriteTokens ?? classified) - classified
+    if (remainder >= 0) {
+      delete usage.cacheWriteTokens
+      if (remainder > 0) usage.cacheWriteTokens = remainder
+      Object.assign(usage, tiers)
+    }
+  }
+  return Object.keys(usage).length ? usage : undefined
+}
+
+function claudeTurnUsage(defaultModel) {
+  const partial = new Map()
+  let model = defaultModel
+  let total
+  return {
+    observe(event) {
+      if (event.type === 'system' && event.subtype === 'init') model = event.model ?? model
+      if (event.type === 'result') {
+        const details = event.modelUsage?.[model]
+        const usage = claudeTokens(event.usage, details)
+        if (usage) total = { model: details?.canonicalModel ?? model, usage, perCall: false }
+      }
+      if (event.type === 'assistant') {
+        const reply = event.message
+        if (!event.parent_tool_use_id && reply?.model && reply.model !== '<synthetic>') model = reply.model
+        const usage = claudeTokens(reply?.usage)
+        if (usage) partial.set(reply.id ?? partial.size, { model: reply.model ?? model, usage })
+      }
+    },
+    calls() { return total ? [total] : [...partial.values()] },
+  }
+}
+
+export function archivedClaudeUsage(events, model) {
+  let turn = claudeTurnUsage(model)
+  const calls = []
+  const flush = () => {
+    calls.push(...turn.calls())
+    turn = claudeTurnUsage(model)
+  }
+  for (const event of events) {
+    if (event.type === 'system' && event.subtype === 'init') flush()
+    turn.observe(event)
+    if (event.type === 'result') flush()
+  }
+  flush()
+  return calls.map(call => ({ provider: 'anthropic', ...call }))
+}
+
 function codexTokens(usage) {
   const record = tokens(usage, { inputTokens: 'input_tokens', cacheReadTokens: 'cached_input_tokens',
     cacheWriteTokens: 'cache_write_input_tokens', outputTokens: 'output_tokens', reasoningTokens: 'reasoning_output_tokens' })
@@ -140,6 +204,7 @@ export async function cliTurn(arm, home, cwd, text, session, { onChild, textOutp
   const startedAt = now()
   const started = performance.now()
   const calls = new Map()
+  const claude = arm.kind === 'claude' ? claudeTurnUsage(arm.model) : undefined
   let turnUsage
   for await (const row of createInterface({ input: child.stdout })) {
     let event
@@ -163,16 +228,11 @@ export async function cliTurn(arm, home, cwd, text, session, { onChild, textOutp
       ? item : event.message?.content?.filter(block => block.type === 'tool_use')
     const access = JSON.stringify(tool)
     if (access?.includes(protectedPath) || /eval[\\/]+tasks/u.test(access ?? '')) leak = true
+    claude?.observe(event)
     if (arm.kind === 'claude' && event.type === 'assistant') {
       if (event.error) transient = transientFrom({ error: event.error, result: event.message?.content?.map(block => block.text ?? '').join(' ') }) ?? transient
       const message = event.message
       for (const block of message?.content ?? []) if (block.type === 'text' && block.text.trim()) await textOutput(block.text)
-      const usage = tokens(message?.usage, {
-        inputTokens: 'input_tokens', cacheReadTokens: 'cache_read_input_tokens',
-        cacheWriteTokens: 'cache_creation_input_tokens', outputTokens: 'output_tokens',
-        reasoningTokens: 'reasoning_tokens',
-      })
-      if (usage) calls.set(message.id ?? calls.size, { model: message.model ?? arm.model, usage })
     }
     if (arm.kind === 'claude' && event.type === 'result' && Number.isFinite(event.total_cost_usd)) ownCost = event.total_cost_usd
     if (arm.kind === 'codex' && event.type === 'item.completed' && item?.type === 'agent_message' && item.text?.trim()) await textOutput(item.text)
@@ -190,7 +250,7 @@ export async function cliTurn(arm, home, cwd, text, session, { onChild, textOutp
       for (const record of records) calls.set(calls.size, record)
     } else if (turnUsage) calls.set(0, { model: arm.model, usage: turnUsage, perCall: false })
   }
-  for (const call of calls.values()) await usageOutput({
+  for (const call of claude?.calls() ?? calls.values()) await usageOutput({
     startedAt, ...(call.perCall === true ? {} : { durationMs: performance.now() - started }),
     provider: arm.kind === 'claude' ? 'anthropic' : 'openai',
     reasoningEffort: arm.effort, purpose: 'agent-loop', sessionId: session,

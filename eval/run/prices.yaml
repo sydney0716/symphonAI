@@ -8,6 +8,7 @@
   input: 4
   cacheRead: 0.2
   cacheWrite: 5      # 5-minute cache write
+  cacheWrite1h: 8    # 1-hour cache write
   output: 20
 - arms: [codex, symphonai-mixed]
   provider: openai
@@ -16,7 +17,7 @@
   source: https://developers.openai.com/api/docs/pricing
   input: 2
   cacheRead: 0.1
-  cacheWrite: 0      # no separate cache-write price
+  cacheWrite: 2.5    # 30-minute cache write
   output: 10
   longContext:
     threshold: 272000

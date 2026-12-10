@@ -129,7 +129,8 @@ export default {
     await go(page, profile, '/fit3')
     await ingest(page, profile, 'sets.txt')
     await importedWorkouts(profile, 1)
-    await go(page, profile, '/goals', 'Goals')
+    await go(page, profile, '/goals')
+    await page.waitForURL(url => url.pathname === '/goals' || url.hash === '#/goals')
     await text(page, 'Reached on 2026-12-09').waitFor()
   }),
   'R4.7': ctx => ui(ctx, scenario, async (page, profile) => {

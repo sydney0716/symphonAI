@@ -2,9 +2,11 @@
 import { readdir, stat } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fail, here, json, lines, optional, options, readJSON, yaml } from './common.mjs'
+import { archivedClaudeUsage } from './cli.mjs'
 
 const kinds = {
   inputTokens: 'input', cacheReadTokens: 'cacheRead', cacheWriteTokens: 'cacheWrite',
+  cacheWrite5mTokens: 'cacheWrite', cacheWrite1hTokens: 'cacheWrite',
   outputTokens: 'output', reasoningTokens: 'reasoning',
 }
 const empty = () => Object.fromEntries([...Object.values(kinds), 'total'].map(kind => [kind, 0]))
@@ -42,7 +44,12 @@ export async function price(root, tableFile, destination) {
     let peakCalls = 0
     let longContextCalls = 0
     let turnTotals = 0
-    const calls = await lines(file)
+    let outputTokens = 0
+    const ledger = await lines(file)
+    const replay = run.arm === 'claude-code' ? archivedClaudeUsage(await lines(join(directory, 'events.jsonl')),
+      ledger.find(call => call.model && call.model !== '<synthetic>')?.model) : []
+    const calls = (replay.length ? replay : ledger).filter(call => call.model !== '<synthetic>' ||
+      Object.values(call.usage ?? {}).some(count => count != null && count !== 0))
     for (const call of calls) {
       const key = call.provider + '/' + call.model
       const entry = index.get(key)
@@ -53,7 +60,7 @@ export async function price(root, tableFile, destination) {
       const peak = entry.peak?.weekdays.includes(time.getUTCDay()) &&
         entry.peak.ranges.some(([start, end]) => time.getUTCHours() >= start && time.getUTCHours() < end)
       const total = call.perCall === false
-      const input = ['inputTokens', 'cacheReadTokens', 'cacheWriteTokens']
+      const input = ['inputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'cacheWrite5mTokens', 'cacheWrite1hTokens']
         .reduce((sum, field) => sum + (call.usage?.[field] ?? 0), 0)
       const long = !total && entry.longContext && input > entry.longContext.threshold
       if (peak) peakCalls++
@@ -63,19 +70,21 @@ export async function price(root, tableFile, destination) {
       for (const [field, count] of Object.entries(call.usage ?? {})) {
         if (field === 'totalTokens' || count == null) continue
         const kind = kinds[field]
-        const rate = kind === 'reasoning' ? rates.reasoning ?? rates.output : rates[kind]
+        const rate = field === 'cacheWrite1hTokens' ? rates.cacheWrite1h
+          : kind === 'reasoning' ? rates.reasoning ?? rates.output : rates[kind]
         if (!kind || !Number.isFinite(rate) || rate < 0) throw new Error('Missing ' + field + ' price for ' + key)
         if (!Number.isSafeInteger(count) || count < 0) throw new Error('Invalid ' + field + ' count for ' + key)
         const multipliers = entry.longContext?.multipliers
         const factor = long ? (kind === 'reasoning' ? multipliers?.reasoning ?? multipliers?.output : multipliers?.[kind]) : 1
         if (!Number.isFinite(factor) || factor < 0) throw new Error('Missing ' + field + ' long-context multiplier for ' + key)
         const value = count * rate * factor / 1_000_000
+        if (kind === 'output') outputTokens += count
         cost[kind] += value
         cost.total += value
       }
     }
     summary.stages.push({ chain: run.chain, arm: run.arm, stage: run.stage, status: run.status,
-      calls: calls.length, peakCalls, longContextCalls, turnTotals, cost,
+      calls: calls.length, peakCalls, longContextCalls, turnTotals, outputTokens, cost,
       ...(run.reportedCostUSD === undefined ? {} : { reportedCostUSD: run.reportedCostUSD }) })
     add(summary.arms[run.arm] ??= empty(), cost)
     add(summary.chains[run.chain] ??= empty(), cost)
