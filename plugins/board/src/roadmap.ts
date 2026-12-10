@@ -423,11 +423,11 @@ export const inject = ['tools','agentPresets','sessionQuery','symphonaiBoard']
 export function apply(ctx: Context) {
   ctx.tools.register(readableToolInput(defineTool({
     name:'roadmap',
-    description:"Read or change this project's roadmap of phases. Change it only after the person agrees. Start a phase only when the person asks. Phase numbers are positions and change when phases are moved or removed.",
+    description:"List, edit or start project phases.",
     parameters:{
       action:{type:'string',enum:['list','add','update','move','remove','start','setup']},
-      setup:{oneOf:[{type:'string'},{type:'null'}],description:'With action setup, save one setup command for this project or use null to clear it. Change it only when the person asks.'},
-      phase:{type:'integer'},title:{type:'string'},gives:{type:'string'},check:{type:'string'},position:{type:'integer'},
+      setup:{oneOf:[{type:'string'},{type:'null'}],description:'Project setup command, or null to clear it.'},
+      phase:{type:'integer',description:'Current phase position in Roadmap.'},title:{type:'string'},gives:{type:'string'},check:{type:'string'},position:{type:'integer'},
       done:{type:'boolean'},done_note:{type:'string'},
       blocked:{oneOf:[{type:'string'},{type:'null'}],description:'Block with a reason, or use null to unblock.'},
     },
@@ -441,7 +441,7 @@ export function apply(ctx: Context) {
         if (action.action === 'setup') return setup
         if (action.action === 'start') {
           const phase = view.phases[action.phase - 1]
-          return `Phase ${phase.position} started in plan mode. Plan it now: read the code, ask the person the big choices, then call propose_plan with this phase's specs only. The phase gives: ${phase.gives}. Its check: ${phase.check}. ${setup}`
+          return `Phase ${phase.position} started in plan mode. Search for the areas this phase touches and propose drafts for this phase. The phase gives: ${phase.gives}. Its check: ${phase.check}. ${setup}`
         }
         const phases = view.phases.map(phase => `Phase ${phase.position} · ${phase.state} · ${phase.title}\n  Gives: ${phase.gives}\n  Check: ${phase.check}`)
         return (action.action === 'list' ? [setup, ...phases] : phases).join('\n\n')

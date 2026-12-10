@@ -516,13 +516,13 @@ export function apply(ctx: Context) {
   })
   ctx.tools.register(readableToolInput(defineTool({
     name: 'memory',
-    description: 'Remember the person and this project across conversations. Save when the person states a preference, corrects how you work, confirms an approach that worked, or tells you a fact about the project or an outside resource that the code and git do not show. Save when they ask you to remember something; forget when they ask you to. Types: user (who they are), feedback (how they want work done, with the reason), project (goals and constraints not in the code), reference (where outside information lives). Scope person applies in every project; project applies only here. Give each memory a one-line title. Never save code structure, anything already in the repository, secrets, keys or passwords. Update an existing memory instead of saving a near-duplicate. A memory is what was true when it was saved: check it against the current code or the person before relying on an old one.',
+    description: 'Save, find or forget information across conversations.',
     parameters: {
       action: { type: 'string', enum: ['list', 'save', 'read', 'forget'] },
-      scope: { type: 'string', description: 'Use person or project to filter list or set the scope of a bare id. A scoped id takes precedence.' },
+      scope: { type: 'string', description: 'Person-wide or project-only scope. A scoped ID takes precedence.' },
       type: { type: 'string', enum: ['user', 'feedback', 'project', 'reference'] },
-      id: { type: 'string', description: 'A displayed id such as project:M1, or M1 with a separate scope. Required for read and forget.' },
-      title: { type: 'string' }, text: { type: 'string' },
+      id: { type: 'string', description: 'Existing memory ID, such as project:M1.' },
+      title: { type: 'string', description: 'One-line title.' }, text: { type: 'string', description: 'What to remember.' },
     },
     output: { schema: { type: 'json' }, render: (_args, value) => [{ type: 'text', text: String(value) }] },
     async execute(args, exec) {

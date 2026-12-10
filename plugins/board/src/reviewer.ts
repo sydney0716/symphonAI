@@ -21,9 +21,9 @@ export function registerReviews(ctx: Context): void {
     agent.steer({ id: randomUUID() as Parameters<Agent['steer']>[0]['id'], role: 'user', source: { kind: 'symphonai-report-nudge' }, content: [{ type: 'text', text: 'Call submit_review now. Report specific findings with evidence; an empty list means no findings.' }] })
   })
   ctx.tools.register(readableToolInput(defineTool({
-    name: 'submit_review', description: 'Save findings for the latest review, deliver must-fix findings first to the Leader and end your turn. An empty list means no findings.',
+    name: 'submit_review', description: 'Submit review findings and end the turn. Use an empty list when there are none.',
     parameters: { findings: { type: 'array', required: true, items: { type: 'object', additionalProperties: false, properties: {
-      spec_id: { type: 'string', required: true }, severity: { type: 'string', enum: ['must_fix', 'suggestion'], required: true }, finding: { type: 'string', required: true }, evidence: { type: 'string', required: true, description: 'Short evidence, with path:line where it helps.' },
+      spec_id: { type: 'string', required: true }, severity: { type: 'string', enum: ['must_fix', 'suggestion'], required: true }, finding: { type: 'string', required: true }, evidence: { type: 'string', required: true, description: 'Evidence for the finding.' },
     } } } },
     output: { schema: { type: 'json' }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
     async execute(args, exec) {

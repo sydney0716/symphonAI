@@ -13,14 +13,14 @@ import { readableToolInput, validateSizes } from './limits.js'
 import { requestFor, specMessageText, leanReport, recordDelivery, effectiveSpec, sendWorkNotice } from './messages.js'
 import { registerStops } from './stops.js'
 import { registerCancellation } from './recovery.js'
-import { checkTree, registerPhaseRunDecisions, registerMergeWork } from './decisions.js'
+import { checkTree, registerPhaseRunDecisions } from './decisions.js'
 import { registerProposals } from './propose-plan.js'
 import { resolveDraft } from './plans.js'
 import { registerReviews } from './reviewer.js'
 import { registerWaitWork } from './wait-work.js'
 import { batchFor } from './reviews.js'
 import { completedCompaction } from './compaction.js'
-import { reviewCapGuidance, reviewRequestSchema, nextReviewId, reviewPrompt, parseSpec, completeReport, createCheckRunner, withChecks, nextSpecId, firstLine, isPhaseSpec, phaseRunFor, workAgents, type Entry } from './work.js'
+import { reviewCapGuidance, reviewRequestSchema, nextReviewId, reviewPrompt, parseSpec, completeReport, createCheckRunner, unfinishedChecks, withChecks, nextSpecId, firstLine, isPhaseSpec, phaseRunFor, workAgents, type Entry } from './work.js'
 
 declare module '@deepseek-ai/dsh-llm/message' {
   interface MessageSourceMap { 'symphonai-report-nudge': { kind: 'symphonai-report-nudge' } }
@@ -39,7 +39,7 @@ const resultItems = (flag: 'met') => ({
     evidence: {
       type: 'string' as const,
       required: true as const,
-      description: 'Concise evidence; use path:line for locations when useful.',
+      description: 'Evidence for this result.',
     },
   },
 })
@@ -57,7 +57,7 @@ export function apply(ctx: Context, config: Config): void {
   const revise = (root: string, child: string, id: string, change: (entry: Entry) => Entry) => ctx.symphonaiBoard.store.mutate(root, agents => ({
     agents: agents.map(agent => agent.id === child ? { ...agent, entries: agent.entries.map(entry => entry.id === id ? change(entry) : entry) } : agent), result: undefined,
   }))
-  registerReads(ctx)
+  if (config.role !== 'implementer') registerReads(ctx, config.role)
   ctx.tools.guard(exec => {
     if (
       exec.agent &&
@@ -152,17 +152,17 @@ export function apply(ctx: Context, config: Config): void {
       defineTool({
         name: 'submit_report',
         description:
-          'Report every numbered criterion for the latest spec and end your turn. The system runs each check once with up to 10 minutes per check, then derives and delivers the outcome.',
+          'Save the report for your current spec and end the turn for system checks.',
         parameters: {
-          summary: { ...field(true), description: 'Lead with the result; keep the summary concise. Full text is saved.' },
+          summary: { ...field(true), description: 'Result summary.' },
           changed_files: { type: 'array', required: true, items: { type: 'string' } },
           criteria: {
             type: 'array',
             required: true,
-            description: 'Exactly one numbered result for every acceptance criterion.',
+            description: 'Numbered acceptance criterion results.',
             items: resultItems('met'),
           },
-          risks_and_notes: field(),
+          risks_and_notes: { ...field(), description: 'Remaining risks or notes.' },
         },
         output,
         async execute(args, exec) {
@@ -175,18 +175,21 @@ export function apply(ctx: Context, config: Config): void {
           if (!state || state.concluded) throw new Error('Reports must be submitted during an open work turn.')
           const env = ctx.get('shellEnv') as { collect(exec: ToolRunContext): unknown }
           const dshEnv = env.collect(exec)
+          const { saved, runPending } = await ctx.symphonaiBoard.store.mutate(root.id, agents => {
+            const current = agents.find(owner => owner.id === root.agent.id)?.entries.find(value => value.id === entry.id)
+            if (!current?.spec) throw new Error('Spec entry is unavailable.')
+            const existing = current.check_results ?? current.report?.checks
+            const saved = withChecks(input, existing ?? unfinishedChecks(current.spec))
+            return {
+              agents: agents.map(owner => owner.id === root.agent.id ? {
+                ...owner, entries: owner.entries.map(value => value.id === entry.id ? { ...value, report: saved, check_results: saved.checks } : value),
+              } : owner),
+              result: { saved, runPending: existing === undefined },
+            }
+          })
           // The turn owns report checks so the run_code deadline cannot limit the check set.
           state.report = async signal => {
-            const checks = await runChecks(root.id, root.agent, entry, signal, dshEnv)
-            const report = withChecks(input, checks)
-            await ctx.symphonaiBoard.store.mutate(root.id, agents => ({
-              agents: agents.map(value =>
-                value.id === root.agent.id
-                  ? { ...value, entries: value.entries.map(value => (value.id === entry.id ? { ...value, report } : value)) }
-                  : value,
-              ),
-              result: undefined,
-            }))
+            const report = runPending ? await runChecks(root.id, root.agent, entry, saved, signal, dshEnv) : saved
             const phaseRunNotice = await ctx.symphonaiBoard.phaseRuns.complete(root.id, entry.id)
             const deliveredText = leanReport(entry.spec_id ?? entry.id, report) +
               (phaseRunNotice ? '\n' + phaseRunNotice : '')
@@ -213,11 +216,10 @@ export function apply(ctx: Context, config: Config): void {
   ctx.tools.guard(exec=>{if(exec.name==='send_message'&&exec.agent&&ctx.symphonaiBoard.stops.isHeld(exec.agent.id))return'Work is stopped. Queue new specs with agent, or call resume_work after the person asks to continue.'})
   registerProposals(ctx)
   registerPhaseRunDecisions(ctx)
-  registerMergeWork(ctx)
   registerCancellation(ctx)
   registerStops(ctx)
   registerWaitWork(ctx)
-  ctx.tools.register(defineTool({ name: 'unqueue', description: 'Remove queued work by its id. Running work is not affected.', parameters: { id: { type: 'string', required: true } }, output,
+  ctx.tools.register(defineTool({ name: 'unqueue', description: 'Remove a queued item before it starts.', parameters: { id: { type: 'string', required: true, description: 'Queued work ID.' } }, output,
     async execute(args, exec) {
       const root = caller(exec)
       await ctx.symphonaiBoard.store.transact(root.id, current => {
@@ -287,44 +289,41 @@ export function apply(ctx: Context, config: Config): void {
 
   const definition = readableToolInput(defineTool({
     name: 'agent',
-    description:
-      'Delegate a spec to an implementer (default role) or spec_ids to a reviewer. Use draft to send an approved plan draft as new Implementer work. Every call sets follows to an earlier S or R id or new. New work reuses an idle agent of that role or starts one within its limit.',
+    description: 'Delegate implementation or review work.',
     parameters: {
       role: {
         type: 'string',
         enum: ['implementer', 'reviewer'],
-        description: 'Defaults to implementer. Reviewers check spec_ids and do not change files.',
+        description: 'Defaults to implementer.',
       },
-      draft: { ...field(), description: 'Send an approved plan draft, such as P1.2, using its approved spec fields.' },
-      spec_ids: { type: 'array', items: { type: 'string' }, description: 'Reviewer only: ids of specs with reports to review.' },
-      description: { ...field(), description: 'A short description naming what this builds; full text is saved.' },
-      goal: { ...field(), description: 'State the outcome and why it matters in one to three sentences. Leave implementation choices to the Implementer. For a follow-up, state what changes.' },
-      edit: { ...field(), description: 'Files/folders this spec may change. Optional on follow-ups: inherited from parent.' },
+      draft: { ...field(), description: 'Approved draft ID, such as P1.2. Omit spec overrides.' },
+      spec_ids: { type: 'array', items: { type: 'string' }, description: 'Completed spec IDs for review.' },
+      description: { ...field(), description: 'Spec title.' },
+      goal: { ...field(), description: 'Requested outcome.' },
+      edit: { ...field(), description: 'Files or folders to edit. Inherits on follow-ups.' },
       acceptance_criteria: {
         type: 'array',
         items: { type: 'string' },
-        description: 'At least one criterion describing done; give this follow-up’s own criteria.',
+        description: 'Criteria for this spec.',
       },
-      do_not_touch: field(),
-      context: { ...field(), description: 'Briefly record decisions the person made and point to relevant files by path. Inherited if omitted on a follow-up.' },
-      contract: { ...field(), description: 'Briefly state fixed interfaces another spec depends on, such as a file format one spec writes and another reads.' },
+      do_not_touch: { ...field(), description: 'Files or areas outside the edit scope.' },
+      context: { ...field(), description: 'Relevant background. Inherits on follow-ups.' },
+      contract: { ...field(), description: 'Requirements any implementation must preserve.' },
       no_checks: {
         ...field(),
-        description:
-          'Explain verification that cannot be run, such as documentation; prefer concise notes and provide checks when possible.',
+        description: 'Why verification cannot be run when no check is supplied.',
       },
       checks: {
         type: 'array',
         items: { type: 'string' },
-        description: 'Give one command that verifies the outcome, or two at most. The system gives each check up to 10 minutes, including at final verification when needed.',
+        description: 'Verification commands. Up to 10 minutes per command.',
       },
-      cwd: field(),
-      agent_id: field(),
+      cwd: { ...field(), description: 'Working directory for the spec.' },
+      agent_id: { ...field(), description: 'Target agent for an explicit assignment.' },
       follows: {
         type: 'string',
         required: true,
-        description:
-          'The work id this continues, such as S2 or R2, including fixes and follow-up reviews. Use new only for work that does not continue earlier work.',
+        description: 'Parent work ID or new.',
       },
     },
     output: {

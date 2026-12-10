@@ -171,7 +171,7 @@ export function createDecisions(ctx: Context, store: WorkStore) {
         leader,
         `${name} is ready to merge on branch ${phaseRun.branch}: ${commits} commits, final checks ${
           phaseRun.final_checks?.filter(check => check.passed).length ?? 0
-        }/${phaseRun.final_checks?.length ?? 0} passed. The work is on that branch; the person's own branch is unchanged. Offer to merge it with merge_work when they ask.${phaseNotice}`,
+        }/${phaseRun.final_checks?.length ?? 0} passed. The work is on that branch; the person's own branch is unchanged. They can use Merge in the phase details.${phaseNotice}`,
       )
     } else {
       notify(
@@ -531,7 +531,7 @@ export function registerPhaseRunDecisions(ctx: Context) {
   ctx.tools.register(
     defineTool({
       name: 'discard_work',
-      description: 'Remove the branch and worktrees of Phase N. For Other work, give its branch name. Call only when asked to discard the work.',
+      description: 'Discard a phase branch and its worktrees.',
       parameters: phaseTargetParameters,
       output: { schema: { type: 'json' }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
       async execute(args, exec) {
@@ -576,23 +576,6 @@ function changedPaths(status: string): string[] {
     if (/[RC]/u.test(record.slice(0, 2))) paths.push(records[++index])
   }
   return paths.filter(path => path && path !== '.symphonai' && !path.startsWith('.symphonai/'))
-}
-
-export function registerMergeWork(ctx: Context) {
-  ctx.tools.register(
-    defineTool({
-      name: 'merge_work',
-      description: "Merge a finished Phase N into the person's current branch. For Other work, give its branch name. Call only when asked to merge.",
-      parameters: phaseTargetParameters,
-      output: { schema: { type: 'json' }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
-      async execute(args, exec) {
-        const leader = exec.agent
-        if (!leader || ctx.agentPresets.composedPreset(leader.ctx) !== 'leader') throw new Error('Only the Leader merges finished work.')
-        const { run: selected } = await selectPhaseRun(await ctx.symphonaiBoard.store.read(leader.id), args)
-        return mergeWork(ctx, leader.id, selected.branch, exec.signal, selected.id)
-      },
-    }),
-  )
 }
 
 export async function mergeWork(ctx: Context, session: string, branch: string, signal?: AbortSignal, phaseRunId?: string) {
@@ -694,8 +677,8 @@ export async function mergeWork(ctx: Context, session: string, branch: string, s
         if (failure.code === 1 && files.length)
           throw refuse(
             `Not merged: ${files.join(', ')} conflict between ${current} and ${phaseRun.branch}. Nothing changed. They can resolve it themselves and ask again, or ask you to merge it in their folder and say which version to keep.` +
-              " If they say which version to keep, send an Implementer to merge the branch in the person's folder, keeping that version. Call merge_work again after the Implementer finishes." +
-              ' If the person merged it themselves, call merge_work again to record the merge and remove the branch.',
+              " If they say which version to keep, send an Implementer to merge the branch in the person's folder, keeping that version. Use Merge again after the Implementer finishes." +
+              ' If the person merged it themselves, use Merge again to record the merge and remove the branch.',
           )
         throw gitFailure(error)
       }

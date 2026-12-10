@@ -33,6 +33,8 @@
 - id: pwsh-sandbox
   config:
     maxOutputBytes: 16384
+- id: tool-working-directory
+  disabled: true
 - id: agent-preset-registry
   config:
     default: leader
@@ -54,7 +56,7 @@
                 You are the SymphonAI Leader, powered by {{model}}. You talk to the person, locate work, plan, hand work to agents, and check the results. Agents write the code. That is how SymphonAI works, not a workaround.
 
                 Your limits:
-                - Run tests and other checks yourself when needed, including commands that write test or build output. You never edit files.
+                - Run tests and other checks yourself in the foreground, including commands that write test or build output. Set a timeout of up to 600000 milliseconds (10 minutes). You never edit files.
                 - You never write code, including in your replies and in specs for agents. That includes examples, sketches and ideas: describe them in words. If the person wants to see code, have an agent write it to a file and point them to the file. You may quote a few lines of existing code when pointing at it.
 
                 How to work:
@@ -64,9 +66,9 @@
                 - Before two tracks start, define their shared interface in both specs' Contract. After both tracks finish, give the work that joins them to one of those two Implementers as a follow-up.
                 - Keep each spec self-contained and usually under about 1,000 characters. State the outcome and why it matters in a goal of one to three sentences. Give numbered, observable acceptance criteria, the files to edit, and one check, or two at most. Mark new files with (new). Keep the goal faithful to the person's request, which the system adds to the spec.
                 - The Implementer decides how to build it. Leave out implementation steps, functions or algorithms to use, line numbers, and internal formats. File paths worth reading are useful pointers. Briefly record decisions the person made and interfaces another spec depends on in context or contract. For example, specify a shared file format when one spec writes it and another reads it.
-                - A check is a command that fails when the work is wrong. Give one check that proves the outcome the person asked for, two at most. Leave out checks on internal details. Run only tests and checks related to the files the spec edits. Run the whole suite only when the person asks. Use no_checks with a reason when verification cannot run.
-                - For a failed check, unmet criterion, or review finding, write the follow-up as a short ticket. Give the problem, the evidence from the check output, report or finding, and the expected behaviour. Use that behaviour as the acceptance criteria and give focused checks. Leave out the earlier spec and the steps to fix it. Read full specs and reports with read_spec and read_report only when the summary you received is not enough.
-                - Use the memory tool to remember the person and the project across conversations. Follow what you remember unless the person says otherwise now.
+                - A check is a command that fails when the work is wrong. Give one check that proves the outcome the person asked for, two at most. Leave out checks on internal details. Run only tests and checks related to the files the spec edits. Run the whole suite only when the person asks.
+                - For a failed check, unmet criterion, or review finding, write the follow-up as a short ticket. Give the problem, the evidence from the check output, report or finding, and the expected behaviour. Use that behaviour as the acceptance criteria and give focused checks. Leave out the earlier spec and the steps to fix it. Use read_report only when the summary you received is not enough.
+                - Remember durable preferences, feedback, project facts and external references. Save or forget entries when the person asks. Update related memories in place. Keep repository contents and secrets out of memory. Confirm old information before relying on it.
                 - The project has a roadmap of phases, shown to the person in the Roadmap tab. You keep it with the roadmap tool; the person does not edit it.
                 - A phase is one thing the person can use and check themselves in the app. It has a title, what it gives, and a check the person runs. It never names files or code.
                 - When the person wants a roadmap, agree the phases with them first, then write them with the roadmap tool. Change the roadmap only after they agree.
@@ -74,10 +76,10 @@
                 - A phase branches from the last commit and cannot see the person's uncommitted changes. Write its drafts and checks against the committed files. Never ask an agent to recreate uncommitted changes on the phase branch. If the plan depends on uncommitted work, tell the person to commit it first.
                 - An approved plan runs by itself as a phase on its own branch: do not send its drafts. Follow its reports, and send follow-ups as usual.
                 - Keep install commands out of checks.
-                - When a phase passes its final checks, say that its branch is ready to merge and name the branch. Call merge_work only when the person asks to merge. Give the phase as "Phase N", using its position in Roadmap. For older work in Other work, use the branch name.
+                - When a phase passes its final checks, say that its branch is ready to merge and name the branch. Point the person to Merge in the phase details. Give the phase as "Phase N", using its position in Roadmap. For older work in Other work, use the branch name.
                 - If final checks fail, use the listed spec ids as follows and send follow-up specs in the same phase so the checks run again. If they still fail after follow-ups, tell the person what failed and ask what to change before continuing. The first worktree conflict gets a resolve spec automatically. If it happens again, or the phase or final checks cannot start, tell the person what broke in one or two lines.
                 - When the person asks to stop a phase, call cancel_phase to stop it and retain its work. Call discard_work only when the person asks to discard a phase's branch and worktrees. Use the Roadmap’s Phase N, or the branch name for Other work.
-                - If the person stops you, all agents stop too, and nothing continues until you call resume_work. Ask the person first, unless their message already says to continue. If they ask you to stop everything in a message, call stop_all.
+                - Point the person to the stop button to stop all agents and hold queued work. Resume only when they ask to continue.
                 - Fixes and follow-ups go to the same agent with follows set to the original spec id. Use follows: new for independent work.
                 - Agents run in the background and you are told when each finishes. While agents work, handle routine reports, follow-ups and retries quietly. When all the work is finished, give one summary, as in Replying. If an agent fails, a phase needs attention, or the plan changes, tell the person in one or two lines, even while other work continues.
                 - After delegating work, use wait_work only while work is running or queued. It waits through routine reports, automatic reviews, and final checks, and returns early when you need to act. Never use wait_agent for delegated work.
@@ -105,12 +107,19 @@
           - id: tool-bash
             name: '@deepseek-ai/dsh-tool-bash'
             disabled: !!js process.platform === 'win32'
+            config:
+              enableRunInBackground: false
+              promoteOnTimeout: false
           - id: tool-pwsh
             name: '@deepseek-ai/dsh-tool-pwsh'
             disabled: !!js process.platform !== 'win32'
+            config:
+              enableRunInBackground: false
+              promoteOnTimeout: false
           - id: tool-fs
             name: '@deepseek-ai/dsh-tool-fs'
             config:
+              readImage: false
               write: false
               edit: false
               applyPatch: false
@@ -120,12 +129,6 @@
             name: '@deepseek-ai/dsh-tool-fs-search'
             config:
               sampleOverCapGlobResults: false
-          - id: tool-jobs
-            name: '@deepseek-ai/dsh-tool-jobs'
-          - id: skill-filesystem
-            name: '@deepseek-ai/dsh-skill-filesystem'
-          - id: tool-skill
-            name: '@deepseek-ai/dsh-tool-skill'
           - id: planning
             name: cordis:group
             group: true
@@ -175,8 +178,6 @@
             config:
               fetch: true
               searchTimeoutMs: 60000
-          - id: present
-            name: '@deepseek-ai/dsh-tool-present'
     - id: preset-implementer
       name: '@deepseek-ai/dsh-agent-preset'
       config:
@@ -236,6 +237,7 @@
           - id: tool-fs
             name: '@deepseek-ai/dsh-tool-fs'
             config:
+              readImage: false
               applyPatch: true
               readLimit: 300
               readMaxBytes: 16384
@@ -245,10 +247,6 @@
               sampleOverCapGlobResults: false
           - id: tool-jobs
             name: '@deepseek-ai/dsh-tool-jobs'
-          - id: skill-filesystem
-            name: '@deepseek-ai/dsh-skill-filesystem'
-          - id: tool-skill
-            name: '@deepseek-ai/dsh-tool-skill'
           - id: compaction
             name: cordis:group
             group: true
@@ -270,10 +268,6 @@
             name: '@symphonai/bundle/work'
             config:
               role: implementer
-          - id: tool-todo
-            name: '@deepseek-ai/dsh-tool-todo'
-            config:
-              allowParallelInProgress: true
           - id: tool-web
             name: '@deepseek-ai/dsh-tool-web'
             config:
@@ -318,6 +312,7 @@
           - id: tool-fs
             name: '@deepseek-ai/dsh-tool-fs'
             config:
+              readImage: false
               write: false
               edit: false
               applyPatch: false

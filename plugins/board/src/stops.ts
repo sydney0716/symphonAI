@@ -351,21 +351,17 @@ export function createStops(ctx: Context, store: WorkStore) {
   }
 }
 export function registerStops(ctx: Context) {
-  for (const name of ['stop_all', 'resume_work'] as const)
-    ctx.tools.register(
-      defineTool({
-        name,
-        description:
-          name === 'stop_all'
-            ? 'Stop all agents and hold this conversation’s work without deleting anything.'
-            : 'Resume stopped work and deliver held results after the person asks to continue.',
-        parameters: {},
-        output: { schema: { type: 'json' }, render: (_args, value) => [{ type: 'text', text: String(value) }] },
-        async execute(_args, exec) {
-          if (!exec.agent || ctx.agentPresets.composedPreset(exec.agent.ctx) !== 'leader')
-            throw new Error('Only the Leader controls stopped work.')
-          return name === 'stop_all' ? ctx.symphonaiBoard.stops.stop(exec.agent) : ctx.symphonaiBoard.stops.resume(exec.agent)
-        },
-      }),
-    )
+  ctx.tools.register(
+    defineTool({
+      name: 'resume_work',
+      description: 'Resume held work and deliver saved results.',
+      parameters: {},
+      output: { schema: { type: 'json' }, render: (_args, value) => [{ type: 'text', text: String(value) }] },
+      async execute(_args, exec) {
+        if (!exec.agent || ctx.agentPresets.composedPreset(exec.agent.ctx) !== 'leader')
+          throw new Error('Only the Leader resumes held work.')
+        return ctx.symphonaiBoard.stops.resume(exec.agent)
+      },
+    }),
+  )
 }

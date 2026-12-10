@@ -14,7 +14,7 @@ export function registerWaitWork(ctx: Context) {
   ctx.effect(() => () => lifetime.abort())
   ctx.tools.register(defineTool({
     name: 'wait_work',
-    description: 'Wait for this Leader’s running and queued work, including automatic reviews and final checks. Returns early for work that needs attention or a new message from the person or an agent. Reports still arrive as usual.',
+    description: 'Wait for active work or a message that needs attention.',
     parameters: {},
     output: { schema: { type: 'string' }, render: (_args, text) => [{ type: 'text', text }] },
     async execute(_args, exec) {

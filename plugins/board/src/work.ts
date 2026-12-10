@@ -292,6 +292,12 @@ export function savedSpecText(spec: Spec, specId: string, follows?: string): str
   return header + '\n\n' + specMarkdown(specSections(spec, { separateCheckNotes: true }).sections)
 }
 export function withChecks(report: z.infer<typeof reportSchema>, checks: SystemCheck[]): z.infer<typeof systemReportSchema> { return systemReportSchema.parse({ ...report, checks }) }
+export function unfinishedChecks(spec: Spec): SystemCheck[] {
+  return checksFor(spec).map((command, index) => ({
+    number: index + 1, source: 'system', command, passed: false, exit_code: null, timed_out: false, aborted: true,
+    output: 'Check did not complete; interrupted before its result was saved.',
+  }))
+}
 export function checkText(item: SystemCheck): string {
   return `${item.number}. ${item.passed ? '✓' : '✗'} System: ${item.command}\n${item.timed_out ? 'Timeout' : item.aborted ? 'Cancelled' : `Exit code: ${item.exit_code ?? 'unavailable'}`}\n${item.output}`
 }
@@ -329,71 +335,60 @@ export function nextPlanId(agents: readonly WorkAgent[]): string {
 }
 
 export function createCheckRunner(ctx: import('@deepseek-ai/cordis').Context, checkTree: (workdir: string, signal: AbortSignal) => Promise<{ tree: string; cwd_prefix: string } | undefined>) {
-  const active = new Map<string, Promise<SystemCheck[]>>()
   const shutdown = new AbortController()
   ctx.effect(() => () => shutdown.abort())
-  return (root: string, agent: import('@deepseek-ai/dsh-agent').Agent, entry: Entry, turnSignal: AbortSignal, dshEnv: unknown): Promise<SystemCheck[]> => {
-    const key = `${root}:${entry.id}`
-    const existing = active.get(key)
-    if (existing) return existing
-    const run = async () => {
-      const store = ctx.symphonaiBoard.store
-      const commands = checksFor(entry.spec!)
-      const results = await store.mutate(root, agents => {
-        const current = agents.find(value => value.id === agent.id)?.entries.find(value => value.id === entry.id)
-        if (!current) throw new Error('Spec entry is unavailable.')
-        const results = current.check_results ?? commands.map((command, index): SystemCheck => ({ number: index + 1, source: 'system', command, passed: false, exit_code: null, timed_out: false, aborted: true, output: 'Check did not complete; interrupted before its result was saved.' }))
-        const claimed = current.check_results !== undefined || current.report !== undefined
-        if (claimed && current.check_results === undefined) for (const result of results) result.output = 'This report has no saved check results. Create a follow-up to run its checks.'
-        return { agents: agents.map(value => value.id === agent.id ? { ...value, entries: value.entries.map(value => value.id === entry.id ? { ...value, check_results: results } : value) } : value), result: { results, claimed } }
-      })
-      if (results.claimed) return results.results
-      const records = results.results
-      if (records.length === 0) return records
-      const shell = ctx.get('shell') as CheckShell
-      const cwdService = ctx.get('workingDirectory') as { ensure(agent: import('@deepseek-ai/dsh-agent').Agent, signal: AbortSignal): Promise<string> }
-      const policyService = shell.sandboxMode === undefined ? undefined : ctx.get('sandboxPolicy') as { resolve(input: { session: typeof agent.session }): unknown } | undefined
-      if (shell.sandboxMode !== undefined && policyService === undefined) throw new Error('Check shell requires sandboxPolicy.')
-      const signal = AbortSignal.any([turnSignal, shutdown.signal, ctx.symphonaiBoard.stops.signal(root)])
-      for (let index = 0; index < commands.length; index++) {
-        if (signal.aborted) break
-        let output = ''
-        let record: SystemCheck = { ...records[index]!, aborted: false }
-        try {
-          const workdir = await cwdService.ensure(agent, signal)
-          const policy = policyService?.resolve({ session: agent.session })
-          const before = await checkTree(workdir, signal)
-          if (before) record = { ...record, ...before }
-          signal.throwIfAborted()
-          const check = await runCheck(shell, {
-            command: commands[index]!, workdir, timeoutMs: CHECK_TIMEOUT_MS, signal,
-            dshEnv, ...(policy === undefined ? {} : { sandboxPolicy: policy }),
-          }, 4000)
-          output = check.output
-          if (!check.result) throw new Error('Check execution failed.')
-          const { exitCode, timedOut, aborted } = check.result
-          record = {
-            ...record, exit_code: exitCode, timed_out: timedOut, aborted,
-            passed: exitCode === 0 && !timedOut && !aborted,
-            output: timedOut ? 'Check reached its 10-minute limit.\n' + output.slice(-3900) : output,
-          }
-          if (record.passed && before) {
-            const after = await checkTree(workdir, signal)
-            if (after?.tree === before.tree && after.cwd_prefix === before.cwd_prefix) record.tree_stable = true
-          }
-        } catch {
-          record = { ...record, aborted: signal.aborted, output: output || 'Check could not execute under the implementer shell policy.' }
+  return async (root: string, agent: import('@deepseek-ai/dsh-agent').Agent, entry: Entry, report: Report, turnSignal: AbortSignal, dshEnv: unknown): Promise<Report> => {
+    const store = ctx.symphonaiBoard.store
+    const records = [...report.checks]
+    if (records.length === 0) return report
+    const shell = ctx.get('shell') as CheckShell
+    const cwdService = ctx.get('workingDirectory') as { ensure(agent: import('@deepseek-ai/dsh-agent').Agent, signal: AbortSignal): Promise<string> }
+    const policyService = shell.sandboxMode === undefined ? undefined : ctx.get('sandboxPolicy') as { resolve(input: { session: typeof agent.session }): unknown } | undefined
+    if (shell.sandboxMode !== undefined && policyService === undefined) throw new Error('Check shell requires sandboxPolicy.')
+    const signal = AbortSignal.any([turnSignal, shutdown.signal, ctx.symphonaiBoard.stops.signal(root)])
+    for (let index = 0; index < records.length; index++) {
+      if (signal.aborted) break
+      const pending = records[index]!
+      let output = ''
+      let record: SystemCheck = { ...pending, aborted: false }
+      try {
+        const workdir = await cwdService.ensure(agent, signal)
+        const policy = policyService?.resolve({ session: agent.session })
+        const before = await checkTree(workdir, signal)
+        if (before) record = { ...record, ...before }
+        signal.throwIfAborted()
+        const check = await runCheck(shell, {
+          command: pending.command, workdir, timeoutMs: CHECK_TIMEOUT_MS, signal,
+          dshEnv, ...(policy === undefined ? {} : { sandboxPolicy: policy }),
+        }, 4000)
+        output = check.output
+        if (!check.result) throw new Error('Check execution failed.')
+        const { exitCode, timedOut, aborted } = check.result
+        record = {
+          ...record, exit_code: exitCode, timed_out: timedOut, aborted,
+          passed: exitCode === 0 && !timedOut && !aborted,
+          output: timedOut ? 'Check reached its 10-minute limit.\n' + output.slice(-3900) : aborted && !output ? pending.output : output,
         }
-        records[index] = record
-        await store.mutate(root, agents => ({ agents: agents.map(value => value.id === agent.id ? { ...value, entries: value.entries.map(value => value.id === entry.id ? { ...value, check_results: [...records] } : value) } : value), result: undefined }))
+        if (record.passed && before) {
+          const after = await checkTree(workdir, signal)
+          if (after?.tree === before.tree && after.cwd_prefix === before.cwd_prefix) record.tree_stable = true
+        }
+      } catch {
+        record = { ...record, aborted: signal.aborted,
+          output: output || (signal.aborted ? pending.output : 'Check could not execute under the implementer shell policy.') }
       }
-      if (!ctx.symphonaiBoard.stops.isHeld(root)) turnSignal.throwIfAborted()
-      if (shutdown.signal.aborted) throw new Error('Check run cancelled.')
-      return records
+      records[index] = record
+      report = withChecks(report, records)
+      await store.mutate(root, agents => ({
+        agents: agents.map(owner => owner.id === agent.id ? {
+          ...owner, entries: owner.entries.map(value => value.id === entry.id ? { ...value, report, check_results: report.checks } : value),
+        } : owner),
+        result: undefined,
+      }))
     }
-    const promise = run()
-    active.set(key, promise)
-    return promise.finally(() => { if (active.get(key) === promise) active.delete(key) })
+    if (!ctx.symphonaiBoard.stops.isHeld(root)) turnSignal.throwIfAborted()
+    if (shutdown.signal.aborted) throw new Error('Check run cancelled.')
+    return report
   }
 }
 

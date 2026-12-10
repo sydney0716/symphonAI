@@ -40,14 +40,14 @@ export function registerProposals(ctx: Context): void {
   // Re-entering the same in-flight call cannot save/show/start its plan twice.
   const active = new Map<string, Promise<{ planId: string; state: string; next: string; execution?: string; note?: string }>>()
   ctx.tools.register(readableToolInput(defineTool({
-    name: 'propose_plan', description: 'Save your plan and show it in a popup. Wait for approval or a request for changes before starting work.',
+    name: 'propose_plan', description: 'Show draft specs for approval in plan mode.',
     parameters: {
-      summary: { ...field(true), description: 'The plan\'s title: one short sentence naming what will be built, such as "A small Node web app with login, a dashboard and a JSON API".' },
-      verification: { ...field(true), description: 'One or two sentences on how the finished work is checked end to end, such as starting the app and logging in.' },
-      setup: { ...field(), description: 'One shell command to install dependencies in each fresh worktree, such as npm ci. On approval this becomes the project setup. Omit to reuse the saved setup.' },
-      assumptions: { ...strings(), items: { type: 'string', description: 'One short phrase, such as "Plain Node.js, no dependencies".' } },
-      drafts: { type: 'array', required: true, description: 'Use one draft unless the work can run in parallel on separate files.', items: { type: 'object', additionalProperties: false, properties: {
-        description: { ...field(true), description: 'A short title for the spec.' }, goal: field(true), edit: field(true), acceptance_criteria: strings(true), checks: strings(), no_checks: field(), context: field(), contract: field(), do_not_touch: field(), cwd: field(),
+      summary: { ...field(true), description: 'Plan title.' },
+      verification: { ...field(true), description: 'How the person checks the finished work.' },
+      setup: { ...field(), description: 'Project setup command. Omit to reuse saved setup.' },
+      assumptions: { ...strings(), items: { type: 'string', description: 'Assumption the person should see.' } },
+      drafts: { type: 'array', required: true, description: 'Specs for approval.', items: { type: 'object', additionalProperties: false, properties: {
+        description: { ...field(true), description: 'Spec title.' }, goal: field(true), edit: field(true), acceptance_criteria: strings(true), checks: strings(), no_checks: field(), context: field(), contract: field(), do_not_touch: field(), cwd: field(),
       } } },
     },
     output: { schema: { type: 'json' }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
