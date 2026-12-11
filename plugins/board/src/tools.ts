@@ -46,6 +46,65 @@ const resultItems = (flag: 'met') => ({
 const field = (required = false) => ({ type: 'string' as const, ...(required ? { required: true as const } : {}) })
 const latestSpec = (entries: readonly Entry[]) => entries.findLast(entry => entry.spec !== undefined && entry.error === undefined)
 
+function watchDeliveredTurn(ctx: Context, childId: Agent['id']) {
+  type Outcome = Pick<Entry, 'stop_reason' | 'unformatted' | 'error'>
+  const claims = new Map<string, { session: Agent['session']; turn: number }>()
+  const early = new Map<string, Outcome>()
+  let resolveOutcome!: (outcome: Outcome) => void
+  const result = new Promise<Outcome>(resolve => { resolveOutcome = resolve })
+  let delivered: string | undefined
+  const settle = (id: string, outcome: Outcome) => {
+    if (delivered === undefined) early.set(id, outcome)
+    else if (delivered === id) {
+      dispose()
+      resolveOutcome(outcome)
+    }
+  }
+  // A restored child can claim and finish the message before sendMessage returns its ID.
+  const listeners = [
+    ctx.on('agent/inbox/claimed', ({ agent, message, turn }) => {
+      if (agent.id === childId && (delivered === undefined || delivered === message.id))
+        claims.set(message.id, { session: agent.session, turn })
+    }, { global: true }),
+    ctx.on('session/event', (session, event) => {
+      if (session.id !== childId || event.type !== 'turn/end') return
+      for (const [id, claim] of claims) {
+        if (claim.session !== session || claim.turn !== event.data.turn) continue
+        claims.delete(id)
+        const { kind } = event.data.reason
+        if (kind === 'completed' || kind === 'max-tokens') {
+          const closing = session.snapshotEvents().findLast(item =>
+            item.type === 'assistant/message' && item.data.turn === claim.turn && item.data.message.content.length > 0)
+          const text = closing?.type === 'assistant/message'
+            ? closing.data.message.content.filter(block => block.type === 'text').map(block => block.text).join('\n').slice(0, 20000)
+            : ''
+          settle(id, { stop_reason: kind, ...(text ? { unformatted: text } : {}) })
+        } else if (kind === 'aborted' || kind === 'interrupted' || kind === 'blocked') {
+          settle(id, { stop_reason: kind === 'blocked' ? 'refusal' : 'aborted' })
+        } else {
+          settle(id, { stop_reason: 'error', error: 'Agent turn failed.' })
+        }
+      }
+    }, { global: true }),
+    ctx.on('agent/inbox/discarded', ({ agent, message }) => {
+      if (agent.id === childId) settle(message.id, { stop_reason: 'aborted' })
+    }, { global: true }),
+  ]
+  const dispose = () => {
+    for (const off of listeners) off()
+  }
+  return {
+    dispose,
+    forMessage(id: string) {
+      delivered = id
+      const outcome = early.get(id)
+      early.clear()
+      if (outcome) settle(id, outcome)
+      return result
+    },
+  }
+}
+
 export function apply(ctx: Context, config: Config): void {
   if (config.role !== 'leader' && config.role !== 'implementer' && config.role !== 'reviewer') throw new Error('Work tools need a Leader, Implementer or Reviewer role.')
   const caller = (exec: Pick<ToolRunContext, 'agent'>) => {
@@ -592,9 +651,23 @@ export function apply(ctx: Context, config: Config): void {
         if (ctx.symphonaiBoard.stops.isHeld(root.id)) throw new Error('Work is stopped.')
         if (!isNew) {
           if (workspace && ctx.agents.get(childId)) await ctx.symphonaiBoard.phaseRuns.directory().set(ctx.agents.get(childId)!, workspace, exec.signal)
-          await ctx.subagents.sendMessage(root.agent, childId, [{ type: 'text', text: message }], { signal: deliverySignal })
-          if(await stopLateDelivery())return{kind:'stopped',workId:specId,text:`${specId} stopped; waiting for resume.`}
-          await recordDelivery(ctx.symphonaiBoard.store, root.id, childId, entry.id, review ? 'review request' : 'spec', message)
+          const turn = watchDeliveredTurn(ctx, childId)
+          try {
+            const messageId = await ctx.subagents.sendMessage(root.agent, childId, [{ type: 'text', text: message }], { signal: deliverySignal })
+            if (await stopLateDelivery()) {
+              turn.dispose()
+              return { kind: 'stopped', workId: specId, text: `${specId} stopped; waiting for resume.` }
+            }
+            await recordDelivery(ctx.symphonaiBoard.store, root.id, childId, entry.id, review ? 'review request' : 'spec', message)
+            void turn.forMessage(messageId).then(outcome => {
+              if (ctx.symphonaiBoard.stops.isHeld(root.id)) return
+              return revise(root.id, childId, entry.id, value =>
+                value.report || value.findings !== undefined || value.stopped ? value : { ...value, ...outcome })
+            }).catch(() => ctx.logger.warn('Could not save the reused agent turn outcome.'))
+          } catch (error) {
+            turn.dispose()
+            throw error
+          }
           return { kind: 'activation', subagentId: childId, isNew: false, entryId: entry.id, ...ids, label, description: firstLine(review ? `Review ${review.spec_ids.join(', ')}` : spec!.description, 200) }
         }
         const maxDepth = ctx.subagents.resolveMaxDepth(undefined)
