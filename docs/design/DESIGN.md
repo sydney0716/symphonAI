@@ -1,8 +1,8 @@
 # SymphonAI UI design guide
 
-How every SymphonAI screen looks and reads: the Mac and Web UI (board plugin), the Android app and the notch island. A spec that changes a screen follows this guide. A spec that needs an exception names it.
+How every SymphonAI screen looks and reads: the Mac and Web UI (board plugin), the Android app and the notch island.
 
-For now SymphonAI uses Harness's look (decided 2026-11-29). Colours and fonts come from Harness's theme tokens (`@deepseek-ai/dsh-client-ui-theme`, rc.5), so our screens match Harness's own. A SymphonAI palette will come later. It will change token values in one place, not the rules below, so always write code against the roles in this guide, never raw values.
+For now SymphonAI uses Harness's look. Colours and fonts come from Harness's theme tokens (`@deepseek-ai/dsh-client-ui-theme`, rc.5), so our screens match Harness's own. A SymphonAI palette will come later. It will change token values in one place, not the rules below, so always write code against the roles in this guide, never raw values.
 
 ## Character
 

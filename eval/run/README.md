@@ -1,4 +1,4 @@
-# Phase 29 runs
+# Benchmark runs
 
 Run the commands below from the SymphonAI repository. Build the pinned task snapshots once and pack both archives before starting the SymphonAI arms.
 

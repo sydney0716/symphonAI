@@ -1,6 +1,32 @@
-# SymphonAI on DeepSeek Harness
+# SymphonAI
 
-SymphonAI gives one conversation a **Leader** and a team of agents. The Leader reads the project, plans work, delegates changes, and reports the result. Implementers make changes and submit reports, and Reviewers inspect completed work. DeepSeek Harness provides the underlying conversations, tools, model connections, and Web UI. Choose **Orchestration** in the agent picker to start with the Leader.
+SymphonAI is a multi-agent coding harness. One conversation gets a **Leader** and a team of agents. The Leader reads the project, plans work, delegates changes, and reports the result. Implementers make changes and submit reports, and Reviewers inspect completed work. Each role can use a different model and provider.
+
+It is built on [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (MIT), pinned to `0.2.2-rc.5`. Harness provides the conversations, tools, model connections, and Web UI. SymphonAI changes its behaviour only through Harness plugins and a profile patch, without modifying Harness itself. It ships as a Mac app, an Ubuntu server, and a native Android client.
+
+## How it works
+
+- `bundle/cordis.patch.yml` defines the product: the `leader`, `implementer`, and `reviewer` presets, their prompts, and their tools.
+- `plugins/leader` enforces what presets cannot: only the Leader starts agents, and per-role team limits.
+- `plugins/board` owns the work tools (`agent`, `wait_work`, `submit_report`), git worktrees per spec, the Roadmap, memory, prices, and the Agents panel in the browser UI.
+- `apps/shell` is the Electron Mac app and the Ubuntu server, `apps/mobile` the React Native Android app, and `apps/notch` the Swift notch helper.
+- `eval/` is the benchmark: staged app-building tasks, a driver for each arm, automated checks, blind judging, and scoring.
+
+## Benchmark
+
+One task chain of four stages: customise a fork of an open-source gym app (web, server, and a smartwatch-style band app), with a scripted change of direction mid-chain. Each arm ran each stage once and was scored by hidden automated checks. SymphonAI ran an Opus Leader with GPT Implementers and Reviewers at medium effort. Costs are API list prices.
+
+| | SymphonAI | Claude Code | Codex |
+|---|---|---|---|
+| Checks passed | 78/81 | 75/81 | 81/81 |
+| Stages fully passed | 3/4 | 2/4 | 4/4 |
+| Total tokens | 18.3M | 43.3M | 12.4M |
+| Cost | $7.74 | $20.77 | $2.86 |
+| Active time | 60 min | 56 min | 56 min |
+
+Against Claude Code, SymphonAI used 58% fewer tokens and cost 63% less while passing more checks. Codex used fewer tokens, was cheaper, and passed every check. This is a single chain with one run per arm, so treat it as an indication, not a trend. See [eval/README.md](eval/README.md) to run it.
+
+Choose **Orchestration** in the agent picker to start with the Leader.
 
 ## Build and install
 
@@ -175,3 +201,7 @@ Hover to see questions, problems, finished phases, running conversations, and up
 ## Harness upgrades
 
 **Settings → SymphonAI** shows the running Harness version. Run `pnpm run harness:check` in the checkout to compare the pinned runtime with npm's `latest` and `next` releases. After updating the pin and bundle together, rerun `pnpm run app:install` to install the new build.
+
+## License
+
+SymphonAI is released under the [MIT License](LICENSE). DeepSeek Harness is a separate MIT-licensed dependency. The benchmark's reference patches under `eval/tasks/chain-*/stage-*/reference/` modify [openGym](https://github.com/DuarteSantos8/openGym) and are licensed under AGPL-3.0, as described in [eval/tasks/NOTICE.md](eval/tasks/NOTICE.md).

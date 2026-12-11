@@ -38,7 +38,8 @@ function git(cwd, ...command) {
   }).trim()
 }
 
-const fit3Source = realpathSync(process.env.FIT3_SOURCE ?? '/path/to/fit3')
+if (!process.env.FIT3_SOURCE) throw new Error('Set FIT3_SOURCE to the root of a Fit3 source tree.')
+const fit3Source = realpathSync(process.env.FIT3_SOURCE)
 const fit3 = readFileSync(join(here, 'fit3.sha256'), 'utf8').trim().split('\n').map(line => {
   const [digest, path] = line.split('  ')
   const source = join(fit3Source, path)
