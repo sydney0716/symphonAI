@@ -777,6 +777,18 @@ button.symphonai-team-member,
   font: var(--dsw-font-xs-strong-13);
 }
 
+.symphonai-pending-conversation {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-s-strong-14);
+  overflow-wrap: anywhere;
+}
+
 :has(>.symphonai-device-picker) {
   reading-flow: flex-visual;
 }

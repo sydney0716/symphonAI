@@ -77,7 +77,7 @@ function AgentsPanel(props: ScopeStandardProps<'session'> & Actions) {
 }
 
 
-export const inject = ['uiConversation', 'slots', 'sessions', 'sidebarRight', 'sidebarRightTabs', 'uiWorkspace', 'configForms', 'contextMenus']
+export const inject = ['uiConversation', 'layout', 'slots', 'sessions', 'sidebarRight', 'sidebarRightTabs', 'uiWorkspace', 'configForms', 'contextMenus']
 export function apply(ctx: Context): void {
   ctx.effect(mountStyles)
   registerBrand(ctx)

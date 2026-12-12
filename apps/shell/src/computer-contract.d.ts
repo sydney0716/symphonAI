@@ -31,6 +31,7 @@ export interface ComputerRow {
 
 export interface ComputerSnapshot {
   computers: ComputerRow[]
+  pending?: { owner: string; id: string; title: string }
   selected: string
   defaultId: string
 }

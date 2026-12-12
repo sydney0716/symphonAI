@@ -24,15 +24,12 @@ const page = (content: string) => 'data:text/html;charset=utf-8,' + encodeURICom
 <meta charset="utf-8"><meta name="color-scheme" content="light dark">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; form-action symphonai-computer:">
 <title>SymphonAI</title><style>body{font:menu;display:grid;place-content:center;min-height:85vh;padding:12px}a{color:inherit;margin-right:1em}input{min-width:16em}</style>${content}`)
-const openingPage = (label = 'Starting…', actions = '') => page(`<style>
+const openingPage = (label = 'Starting…') => page(`<style>
   body{box-sizing:border-box;margin:0;min-height:100vh;text-align:center}
   main{display:grid;justify-items:center;gap:12px}
   .mark{font-size:40px;line-height:1}
   h1{margin:0;font-size:16px;font-weight:500}
-  nav{display:flex;gap:8px}
-  nav a{margin:0;border:1px solid color-mix(in srgb,currentColor 24%,transparent);border-radius:7px;padding:6px 10px;text-decoration:none}
-  nav a:focus-visible,nav a:hover{background:color-mix(in srgb,currentColor 10%,transparent)}
-</style><main><span class="mark" aria-label="SymphonAI">♫</span><h1>${html(label)}</h1>${actions}</main>`)
+</style><main><span class="mark" aria-label="SymphonAI">♫</span><h1>${html(label)}</h1></main>`)
 const preload = fileURLToPath(new URL('./preload.cjs', import.meta.url))
 const allowedPermission = (name: string) => ['clipboard-read', 'clipboard-sanitized-write', 'notifications'].includes(name)
 const originOf = (raw: string) => {
@@ -107,11 +104,13 @@ type Machine = {
   timer?: ReturnType<typeof setTimeout>
   ready: boolean
   connecting?: boolean
-  startupUnavailable?: boolean
-  pending?: ComputerAction
   sessionTitle?: string
   viewedSession?: string
   expectedOpen?: string
+}
+
+function canOpen(machine: Machine | undefined): machine is Machine & { view: WebContentsView } {
+  return !!(machine?.view && machine.state === 'connected' && machine.ready)
 }
 
 async function run() {
@@ -135,14 +134,16 @@ async function run() {
   const catalogCache: Record<string, ComputerCatalog> = await readFile(catalogFile, 'utf8').then(JSON.parse).catch(() => ({}))
   let catalogWrites = Promise.resolve()
   const lastFile = join(app.getPath('userData'), 'last-conversation.json')
-  const saved = await readFile(lastFile, 'utf8').then(JSON.parse).catch(() => undefined) as { owner?: unknown; id?: unknown } | undefined
+  const saved = await readFile(lastFile, 'utf8').then(JSON.parse).catch(() => undefined) as { owner?: unknown; id?: unknown; mac?: unknown } | undefined
   const last = typeof saved?.owner === 'string' && typeof saved.id === 'string' && /^[A-Za-z0-9_-]{1,200}$/.test(saved.id) &&
     (saved.owner === 'local' || computers.hosts.some(host => host.id === saved.owner))
     ? { owner: saved.owner, id: saved.id } : undefined
+  let lastMac = last?.owner === 'local' ? last.id
+    : typeof saved?.mac === 'string' && /^[A-Za-z0-9_-]{1,200}$/.test(saved.mac) ? saved.mac : undefined
   const window = new BrowserWindow({ width: 1400, height: 900, title: 'SymphonAI',
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } })
-  let basePage = openingPage()
-  void window.loadURL(basePage).catch(() => {})
+  window.webContents.on('will-navigate', event => event.preventDefault())
+  void window.loadURL(openingPage()).catch(() => {})
   const machines = new Map<string, Machine>()
   const notchFile = join(app.getPath('userData'), 'notch.json')
   const savedNotch = await readFile(notchFile, 'utf8').then(value => JSON.parse(value)).catch(() => undefined)
@@ -158,14 +159,14 @@ async function run() {
   const local = new Harness(app.isPackaged ? process.resourcesPath : undefined)
   let addWindow: BrowserWindow | undefined
   let selected = ''
-  let startup: string | undefined = last?.owner ?? computers.defaultId
-  let startupAction: ComputerAction | undefined = last ? { type: 'open', sessionId: last.id } : { type: 'new', draft: '' }
+  const startupId = last?.owner ?? computers.defaultId
+  let startup = true
+  let pending: ComputerSnapshot['pending']
+  let pendingMac: ComputerAction | undefined
   let conversationWrites = Promise.resolve()
   let lastRecorded = last
   let switchTarget: Machine | undefined
   let switchTimer: ReturnType<typeof setTimeout> | undefined
-  let offlineTarget: string | undefined
-  let missingSession = false
   let selection = 0
   let quitting = false
   let quitAllowed = false
@@ -218,80 +219,12 @@ async function run() {
 
   function publish() {
     publishNotch()
-    if (offlineTarget || startup) showOffline()
     for (const machine of machines.values()) {
       const contents = machine.view?.webContents
       if (contents && !contents.isDestroyed()) contents.send('symphonai:computers-change')
       machine.preview?.publishComputers()
     }
   }
-
-  function showOffline() {
-    const id = offlineTarget || startup
-    const owner = id && machines.get(id)
-    if (!owner) return
-    const targetId = owner.computer.id
-    const openLocal = `<a href="${actionScheme}//open-local/">Open This Mac</a>`
-    if (!selected) {
-      const failed = !!offlineTarget || missingSession
-      const label = missingSession ? 'Conversation is unavailable' :
-        targetId === 'local' ? 'This Mac could not start' : targetId === computers.defaultId ? 'Home is offline' : owner.computer.label + ' is offline'
-      const links = failed && (targetId !== 'local' || missingSession) ? `<nav>${openLocal}</nav>` : ''
-      updateFallback(failed ? openingPage(label, links) : openingPage())
-      return
-    }
-    const render = snapshot().computers.map(computer => {
-      const link = (row: ComputerCatalog['ungrouped'][number]) => {
-        const url = new URL(actionScheme + '//session/')
-        url.searchParams.set('owner', computer.id)
-        url.searchParams.set('id', row.id)
-        return `<li><a href="${html(url.href)}">${html(row.title)}</a></li>`
-      }
-      return `<details ${computer.collapsed ? '' : 'open'} class="${computer.state === 'connected' ? '' : 'offline'}"><summary>${html(computer.label)}</summary>
-        ${computer.catalog?.workspaces.map(workspace => workspace.conversations.length ?
-          `<details open><summary>${html(workspace.title)}</summary><ul>${workspace.conversations.map(link).join('')}</ul></details>` : '').join('') ?? ''}
-        <ul>${computer.catalog?.ungrouped.map(link).join('') ?? ''}</ul></details>`
-    }).join('')
-    const label = missingSession ? 'Conversation is unavailable' :
-      offlineTarget ? (targetId === computers.defaultId ? 'Home' : owner.computer.label) + ' is offline' : 'Loading…'
-    const next = page(`<style>body{margin:0;display:grid;grid-template-columns:minmax(190px,260px) 1fr;place-content:stretch;padding:0;min-height:100vh}
-      aside{padding:20px 12px;border-inline-end:1px solid color-mix(in srgb,currentColor 18%,transparent);overflow:auto}
-      section{display:grid;place-content:center;text-align:center} ul{list-style:none;margin:0;padding:0 0 0 18px}
-      summary,li{padding:4px;cursor:pointer} summary+details{margin-left:12px}.offline ul{opacity:.55}</style>
-      <aside aria-label="Computers"><strong>SymphonAI</strong>${render}</aside><section><h1>${html(label)}</h1>
-      ${offlineTarget && (targetId !== 'local' || missingSession) ? openLocal : ''}</section>`)
-    updateFallback(next)
-  }
-
-  function updateFallback(next: string) {
-    if (basePage !== next) {
-      basePage = next
-      void window.loadURL(next).catch(() => {})
-    }
-    for (const machine of machines.values()) machine.view?.setVisible(false)
-  }
-
-  window.webContents.on('will-navigate', event => {
-    event.preventDefault()
-    const url = URL.parse(event.url)
-    if (url?.protocol !== actionScheme) return
-    if (url.hostname === 'open-local') {
-      clearTimeout(switchTimer)
-      switchTarget = undefined
-      startup = 'local'
-      offlineTarget = undefined
-      missingSession = false
-      startupAction = { type: 'new', draft: '' }
-      if (localMachine.state === 'connected') open(localMachine, startupAction)
-      else if (localMachine.state === 'offline') void startLocal()
-      showOffline()
-      return
-    }
-    const target = machines.get(url.searchParams.get('owner') ?? '')
-    if (!target) return
-    const id = url.searchParams.get('id')
-    if (url.hostname === 'session' && id && /^[A-Za-z0-9_-]{1,200}$/.test(id)) open(target, { type: 'open', sessionId: id })
-  })
 
   function checkSender(event: IpcMainInvokeEvent) {
     const machine = senderMachine.get(event.sender)
@@ -301,7 +234,7 @@ async function run() {
   }
 
   function snapshot(): ComputerSnapshot {
-    return { selected, defaultId: computers.defaultId, computers: [...machines.values()].map(machine => {
+    return { selected, pending, defaultId: computers.defaultId, computers: [...machines.values()].map(machine => {
       const visible = (row: { id: string }) => machine.conversationIds?.has(row.id) ?? true
       const catalog = !machine.conversationIds ? catalogCache[machine.computer.id] : machine.catalog && {
         workspaces: machine.catalog.workspaces.map(workspace => ({ ...workspace, conversations: workspace.conversations.filter(visible) })),
@@ -318,18 +251,21 @@ async function run() {
   }
   window.on('resize', resize)
 
-  function choose(machine: Machine) {
-    if (!machine.view || !machine.ready) return
-    startup = undefined
-    offlineTarget = undefined
-    missingSession = false
+  function cancelSwitch() {
+    if (switchTarget) switchTarget.expectedOpen = undefined
     switchTarget = undefined
     clearTimeout(switchTimer)
+  }
+
+  function choose(machine: Machine) {
+    if (!canOpen(machine)) return
+    startup = false
+    cancelSwitch()
     if (selected !== machine.computer.id) {
       selected = machine.computer.id
       selection++
     }
-    window.setTitle(machine.sessionTitle ?? 'SymphonAI')
+    window.setTitle(pending?.title ?? machine.sessionTitle ?? 'SymphonAI')
     for (const view of machines.values()) view.view?.setVisible(view === machine)
     machine.view.webContents.focus()
     publish()
@@ -390,54 +326,52 @@ async function run() {
     })
     window.contentView.addChildView(view)
     resize()
-    view.setVisible(!offlineTarget && selected === machine.computer.id)
+    view.setVisible(selected === machine.computer.id)
     return view
   }
 
-  function deliver(machine: Machine) {
-    if (machine.ready && machine.pending && machine.view && machine.state === 'connected') {
-      machine.view.webContents.send('symphonai:computer-action', machine.pending)
-      machine.pending = undefined
-    }
+  function showMac(fresh = false) {
+    const sessionId = fresh ? undefined : lastMac
+    if (sessionId) choose(localMachine)
+    open(localMachine, sessionId ? { type: 'open', sessionId } : { type: 'new', draft: '' })
   }
 
-  function open(machine: Machine, command?: ComputerAction) {
-    const waitingForStartup = startup === machine.computer.id && selected === ''
-    missingSession = false
-    if (command) {
-      machine.pending = command
-      machine.expectedOpen = command.type === 'open' ? command.sessionId : undefined
-      machine.viewedSession = undefined
-      machine.sessionTitle = command.type === 'open' ? (machine.catalog?.ungrouped.find(row => row.id === command.sessionId) ??
-        machine.catalog?.workspaces.flatMap(workspace => workspace.conversations).find(row => row.id === command.sessionId))?.title : undefined
-    }
-    startup = undefined
-    startupAction = undefined
-    if (machine.state !== 'connected' || !machine.view) {
-      offlineTarget = machine.computer.id
-      showOffline()
+  function conversationTitle(catalog: ComputerCatalog | undefined, id: string) {
+    return (catalog?.ungrouped.find(row => row.id === id) ??
+      catalog?.workspaces.flatMap(workspace => workspace.conversations).find(row => row.id === id))?.title
+  }
+
+  function open(machine: Machine, command: ComputerAction, restoring = false) {
+    if (!restoring) pending = undefined
+    startup = false
+    cancelSwitch()
+    if (!canOpen(machine)) {
+      if (machine !== localMachine) {
+        showMac()
+        return
+      }
+      pendingMac = command
+      if (selected) {
+        selected = ''
+        selection++
+      }
+      for (const entry of machines.values()) entry.view?.setVisible(false)
+      publish()
       return
     }
-    if (!machine.ready) {
-      startup = machine.computer.id
-      showOffline()
-      return
-    }
-    if (command?.type === 'open') {
-      if (waitingForStartup) startup = machine.computer.id
+    pendingMac = undefined
+    machine.viewedSession = undefined
+    machine.expectedOpen = command.type === 'open' ? command.sessionId : undefined
+    machine.sessionTitle = command.type === 'open' ? conversationTitle(machine.catalog, command.sessionId) : undefined
+    if (command.type === 'open') {
       switchTarget = machine
-      clearTimeout(switchTimer)
-      deliver(machine)
       switchTimer = setTimeout(() => {
         if (switchTarget !== machine) return
-        offlineTarget = machine.computer.id
-        missingSession = machine.state === 'connected'
-        showOffline()
+        if (machine === localMachine && lastMac === command.sessionId) lastMac = undefined
+        showMac(true)
       }, 3000)
-      return
-    }
-    choose(machine)
-    deliver(machine)
+    } else choose(machine)
+    machine.view.webContents.send('symphonai:computer-action', command)
   }
 
   function rememberCatalog(machine: Machine) {
@@ -605,7 +539,7 @@ async function run() {
     machine.credentialAttempt = undefined
     machine.socketError = undefined
     machine.retries = 0
-    machine.startupUnavailable = false
+    machine.viewedSession = undefined
     machine.ready = false
     void view.webContents.loadURL(url.href).catch(() => {})
     publish()
@@ -616,7 +550,6 @@ async function run() {
   function retry(machine: Machine, install: boolean, immediate = false) {
     if (quitting) return
     clearTimeout(machine.timer)
-    machine.state = machine.startupUnavailable ? 'offline' : 'reconnecting'
     const seconds = immediate ? 0 : ([1, 2, 5, 10][machine.retries++] ?? 30)
     machine.timer = setTimeout(() => { void connect(machine, install) }, seconds * 1000)
     publish()
@@ -629,23 +562,20 @@ async function run() {
     clearTimeout(machine.timer)
     machine.timer = undefined
     const generation = ++machine.generation
-    machine.state = machine.startupUnavailable ? 'offline' : 'reconnecting'
-    publish()
     try {
       const host = await machine.remote.connect(install, () => {})
       if (quitting || generation !== machine.generation) return
       linked(machine, host.url, host.cookie)
       void host.closed.then(() => {
         if (generation !== machine.generation || quitting) return
-        if (selected === machine.computer.id) offlineTarget = machine.computer.id
+        machine.state = 'reconnecting'
+        machine.ready = false
+        if (selected === machine.computer.id || switchTarget === machine) showMac()
         retry(machine, false)
       })
     } catch (error) {
       if (quitting || generation !== machine.generation) return
-      if (startup === machine.computer.id || selected === machine.computer.id) {
-        offlineTarget = machine.computer.id
-        machine.startupUnavailable = true
-      }
+      machine.state = 'offline'
       if (error instanceof RemoteError && error.kind === 'network') {
         retry(machine, install)
         return
@@ -653,7 +583,6 @@ async function run() {
       if (error instanceof RemoteError && error.kind === 'auth') {
         machine.authRetryInstall = install
       }
-      machine.state = 'offline'
       publish()
     } finally { machine.connecting = false }
   }
@@ -693,19 +622,19 @@ async function run() {
       if (quitting) return
       localMachine.state = 'reconnecting'
       localMachine.socketError = 'The local Harness host stopped.'
-      publish()
+      if (selected === 'local' || switchTarget === localMachine) showMac()
+      else publish()
       localMachine.timer = setTimeout(() => { void startLocal() }, 1000)
     } catch (error) {
       if (quitting) return
       localMachine.state = 'offline'
       localMachine.socketError = error instanceof HomeOwnershipError ? error.message : 'The local Harness host could not start.'
-      if (startup === 'local' || selected === 'local') offlineTarget = 'local'
+      void window.loadURL(openingPage('This Mac could not start')).catch(() => {})
       publish()
     }
   }
   void startLocal()
   for (const computer of computers.hosts) addRemote(computer)
-  showOffline()
 
   let storeWrites = Promise.resolve()
   function changeComputers(update: (current: Computers) => Computers) {
@@ -839,17 +768,25 @@ async function run() {
     if (action === 'notch-preferences' && id === undefined) return notchPreferences
     if (action === 'ready') {
       source.ready = true
-      if (startup === source.computer.id && startupAction) {
-        open(source, startupAction)
-      } else if (startup === source.computer.id || selected === source.computer.id || offlineTarget === source.computer.id) {
-        if (source.pending) open(source, source.pending)
-        else choose(source)
-      }
+      if (startup && (source === localMachine || source.computer.id === startupId)) {
+        const requested = machines.get(startupId)
+        if (canOpen(requested)) open(requested, last ? { type: 'open', sessionId: last.id } : { type: 'new', draft: '' })
+        else if (last) {
+          pending = { ...last, title: conversationTitle(catalogCache[last.owner], last.id)?.trim() || 'Conversation' }
+          choose(localMachine)
+        } else showMac()
+      } else if (pending?.owner === source.computer.id && canOpen(source)) {
+        if (source.conversationIds && !source.conversationIds.has(pending.id)) showMac(true)
+        else open(source, { type: 'open', sessionId: pending.id }, true)
+      } else if (source === localMachine && pendingMac) open(source, pendingMac)
+      else if (selected === source.computer.id) choose(source)
       return
     }
     if (action === 'active-conversation') {
+      if (pending && source !== switchTarget) return
       if (source.computer.id !== selected && source !== switchTarget || typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,200}$/.test(id) ||
           typeof value !== 'string' || value.length > 4096 || source.expectedOpen && source.expectedOpen !== id) return
+      pending = undefined
       source.expectedOpen = undefined
       source.viewedSession = id
       notchAlerts.opened(source.computer.id, id)
@@ -857,9 +794,10 @@ async function run() {
       source.sessionTitle = value || 'SymphonAI'
       if (source === switchTarget) choose(source)
       window.setTitle(source.sessionTitle)
+      if (source === localMachine) lastMac = id
       if (lastRecorded?.owner === source.computer.id && lastRecorded.id === id) return
       lastRecorded = { owner: source.computer.id, id }
-      const body = JSON.stringify(lastRecorded)
+      const body = JSON.stringify({ ...lastRecorded, mac: lastMac })
       conversationWrites = conversationWrites.catch(() => {}).then(async () => {
         const staged = lastFile + '.pending'
         await writeFile(staged, body, { mode: 0o600 })
@@ -918,7 +856,6 @@ async function run() {
       if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{1,200}$/.test(value)) throw new Error('Invalid conversation.')
       open(machine, { type: 'open', sessionId: value })
     } else if (action === 'new') {
-      if (machine.state !== 'connected' || !machine.view) throw new Error('Computer is unavailable.')
       if (typeof value !== 'string' || value.length > 1_000_000) throw new Error('Invalid conversation draft.')
       open(machine, { type: 'new', draft: value })
     } else if (action === 'collapse' && typeof value === 'boolean') {
@@ -945,11 +882,8 @@ async function run() {
       notch.disconnected(machine.computer.id, true)
       detach(machine)
       machines.delete(machine.computer.id)
-      if (selected === machine.computer.id) {
-        selected = 'local'
-        selection++
-        choose(localMachine)
-      }
+      if (pending?.owner === machine.computer.id) showMac(true)
+      else if (selected === machine.computer.id || switchTarget === machine) showMac()
       publish()
     }
   })
@@ -993,7 +927,7 @@ async function run() {
     const source = machines.get(selected)
     const computer = source === localMachine ? 'mac' : source === hub() ? 'ubuntu' : undefined
     const session = source?.viewedSession
-    const view = active && window.isFocused() && !offlineTarget && !missingSession && source?.state === 'connected' && computer && session
+    const view = active && window.isFocused() && source?.state === 'connected' && computer && session
       ? { computer, session } : undefined
     const body = JSON.stringify({ active, view })
     const next = generation + ':' + body

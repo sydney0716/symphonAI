@@ -1,6 +1,6 @@
 import { InlineWarning } from './inline-warning.js'
-import { IconFolderCloseRegular, IconFolderOpenRegular } from '@deepseek-ai/dsh-client-ui-primitives'
-import { useEffect, useState, useRef, type RefCallback } from 'react'
+import { IconFolderCloseRegular, IconFolderOpenRegular, StateDot } from '@deepseek-ai/dsh-client-ui-primitives'
+import { useEffect, useState, useRef, type ReactNode, type RefCallback } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type { PropsRuntime, SlotHookFactory } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
@@ -97,6 +97,7 @@ type TreeProps = PropsRuntime<'sidebar.workspaces'> & { bridge: ComputersBridge 
 
 function ComputerTree({ bridge, useSessions, useSessionStatus, useWorkspaces, useSectionScroller, wide }: TreeProps) {
   const snapshot = useComputerSnapshot(bridge)
+  const pending = snapshot?.pending
   const ownComputer = window.symphonaiShell?.computer?.id
   const list = useSessions(state => state)
   const workspaces = useWorkspaces(state => state)
@@ -125,14 +126,14 @@ function ComputerTree({ bridge, useSessions, useSessionStatus, useWorkspaces, us
   }, [bridge, ownComputer, selectedConversation, selectedItem && selectedItem.displayTitle, snapshot?.selected])
   const renderRows = (computerId: string, rows: ConversationRow[], active: boolean, disabled: boolean) => <ul>
     {[...rows].sort((a, b) => b.updatedAt - a.updatedAt).map(item => {
-      const current = active && item.id === selectedConversation
+      const current = pending ? pending.owner === computerId && pending.id === item.id : active && item.id === selectedConversation
       return <li key={item.id}>
         <button type="button" className="symphonai-conversation-row" aria-current={current ? 'page' : undefined}
           onClick={() => {
             setFailedComputer(undefined)
             void bridge.openConversation(computerId, item.id).catch(() => setFailedComputer(computerId))
           }}>
-          <span className="symphonai-computer-tree-title" title={item.title}>{item.title}</span>
+          <span className="symphonai-computer-tree-title" title={item.title}>{current && pending ? pending.title : item.title}</span>
           {!disabled && item.waiting ? <small aria-label="Question">Question</small> : !disabled && item.running ? <small aria-label="Running">Running</small> : null}
           <small title={item.updatedAt ? new Date(item.updatedAt).toLocaleString() : undefined}>{timeLabel(item.updatedAt)}</small>
         </button>
@@ -144,8 +145,13 @@ function ComputerTree({ bridge, useSessions, useSessionStatus, useWorkspaces, us
     {snapshot?.computers.map(computer => {
       const active = computer.id === snapshot.selected
       const disabled = computer.state !== 'connected'
-      const catalog = computer.id === ownComputer && !disabled && !window.symphonaiShell?.readOnlyPreview ? own : computer.catalog
-      return <details key={computer.id} open={!computer.collapsed} onToggle={event => {
+      let catalog = computer.id === ownComputer && !disabled && !window.symphonaiShell?.readOnlyPreview ? own : computer.catalog
+      if (pending?.owner === computer.id && !catalog?.ungrouped.some(row => row.id === pending.id) &&
+          !catalog?.workspaces.some(group => group.conversations.some(row => row.id === pending.id))) {
+        const row = { id: pending.id, title: pending.title, running: false, waiting: false, updatedAt: 0 }
+        catalog = { workspaces: catalog?.workspaces ?? [], ungrouped: [...(catalog?.ungrouped ?? []), row] }
+      }
+      return <details key={computer.id} open={!computer.collapsed || pending?.owner === computer.id} onToggle={event => {
         const closed = !event.currentTarget.open
         if (closed !== computer.collapsed) void bridge.setCollapsed(computer.id, closed).catch(() => {})
       }}>
@@ -177,6 +183,27 @@ function ComputerTree({ bridge, useSessions, useSessionStatus, useWorkspaces, us
 export function registerComputerTree(ctx: Context) {
   const bridge = computerBridge()
   if (!bridge) return
+  if (window.symphonaiShell?.computer?.id === 'local' && !window.symphonaiShell.readOnlyPreview) {
+    ctx.slots.inject('conversation.hero.frame', () => ctx.slots.register({
+      name: 'conversation.hero.frame', id: 'symphonai-pending',
+    }, function PendingConversation({ children }: { children: ReactNode }) {
+      const pending = useComputerSnapshot(bridge)?.pending
+      useEffect(() => {
+        if (!pending) return
+        const signal = ctx.layout.beginNavigation()
+        const cancel = async () => {
+          if ((await bridge.snapshot()).pending) await bridge.start('local', '')
+        }
+        signal.addEventListener('abort', cancel, { once: true })
+        return () => signal.removeEventListener('abort', cancel)
+      }, [pending?.id])
+      if (!pending) return children
+      return <div className="symphonai-pending-conversation" role="status" aria-busy="true">
+        <StateDot state="ongoing" size={20}/>
+        <span>{pending.title}</span>
+      </div>
+    }))
+  }
   ctx.effect(() => {
     const list = (ctx.sessions as unknown as ISessions).list
     const publish = () => {
