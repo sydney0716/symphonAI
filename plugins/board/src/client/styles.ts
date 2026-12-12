@@ -831,28 +831,63 @@ button.symphonai-team-member,
   color: inherit;
 }
 
-.symphonai-preview form,.symphonai-preview nav {
+.symphonai-preview-toolbar {
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.symphonai-preview nav {
-  flex-wrap: nowrap;
   align-items: center;
+  gap: 4px;
+  border-bottom: 1px solid var(--dsw-alias-border-l2);
+  padding-bottom: 8px;
 }
 
-.symphonai-preview-address {
+.symphonai-preview-toolbar .symphonai-preview-icon {
+  flex: none;
+  width: 28px;
+  padding: 0;
+}
+
+.symphonai-preview-toolbar .symphonai-preview-picker {
+  min-width: 0;
+}
+
+.symphonai-preview-picker button {
+  max-width: 100%;
+  padding-inline: 8px;
+}
+
+.symphonai-preview-picker button > span {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.symphonai-preview-picker button > svg {
+  flex: none;
+}
+
+.symphonai-preview-pick {
+  margin-inline-start: auto;
+}
+
 .symphonai-preview-frame {
+  position: relative;
   flex: 1 0 14em;
   min-height: 14em;
   background: var(--dsw-alias-bg-base);
+}
+
+.symphonai-preview-frame > p {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  margin: 0;
+  padding: 12px;
+  text-align: center;
+}
+
+.symphonai-preview-frame[data-ready=false] > webview {
+  visibility: hidden;
 }
 
 .symphonai-preview-frame webview {
@@ -862,7 +897,6 @@ button.symphonai-team-member,
 }
 
 .symphonai-preview-frame:has(> .symphonai-app-preview) {
-  position: relative;
   overflow: hidden;
 }
 
@@ -882,7 +916,18 @@ button.symphonai-team-member,
   box-sizing: border-box;
   width: 100%;
   min-height: 5em;
+  margin-top: 4px;
+  padding: 8px;
+  border: 1px solid var(--dsw-alias-border-l3);
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-s-14);
   resize: vertical;
+}
+
+.symphonai-preview-editor textarea:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color);
 }
 
 .symphonai-preview-editor img {
@@ -892,42 +937,41 @@ button.symphonai-team-member,
   object-position: left;
 }
 
-.symphonai-preview li {
+.symphonai-preview-notes, .symphonai-preview-editor {
+  border-top: 1px solid var(--dsw-alias-border-l2);
+  padding-top: 8px;
+}
+
+.symphonai-preview-notes h3 {
+  margin: 0;
+  font: var(--dsw-font-s-strong-14);
+}
+
+.symphonai-preview-notes ul {
+  list-style: none;
+  margin: 8px 0;
+  padding: 0;
+}
+
+.symphonai-preview-notes li {
   margin-block: 8px;
   overflow-wrap: anywhere;
 }
 
-.symphonai-preview-launches {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, auto) auto;
-  gap: 8px;
-}
-
-.symphonai-preview-launches li {
-  display: grid;
-  grid-column: 1 / -1;
-  grid-template-columns: subgrid;
-  align-items: baseline;
-  margin: 0;
-}
-
-.symphonai-preview-launches li > :last-child {
-  justify-self: start;
-}
-
-.symphonai-preview-launch-actions {
+.symphonai-preview-note-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
 }
 
-.symphonai-preview li p {
+.symphonai-preview-notes li p {
   margin: 4px 0;
   white-space: pre-wrap;
 }
 
-.symphonai-preview button[aria-pressed=true] {
-  outline: var(--dsw-focus-ring-width) solid var(--dsw-alias-border-selected);
+.symphonai-preview button.symphonai-preview-pick[aria-pressed=true] {
+  background: var(--dsw-alias-interactive-bg-active);
+  --dsh-button-outline-color: var(--dsw-alias-border-selected);
 }
 
 .symphonai-hero-frame [class$="_fishHitbox"] {

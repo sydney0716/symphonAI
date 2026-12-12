@@ -58,6 +58,6 @@ Open **Preview** in the conversation sidebar. Right-click an HTML file and choos
 ]
 ```
 
-Launch names must be unique. `cwd` is optional and resolves inside the project, with the project root as the default. `path` is optional and defaults to `/`. The command needs to listen on the declared port. A new command needs approval before the app starts it. Use **Ports** on an Ubuntu conversation to revisit an open preview or stop a managed launch.
+Launch names must be unique. `cwd` is optional and resolves inside the project, with the project root as the default. `path` is optional and defaults to `/`. The command needs to listen on the declared port. A new command needs approval before the app starts it. Choose a page from the picker in the Preview toolbar to show it, starting its launch if needed, and use the Start/Stop button beside it to start or stop the selected launch.
 
-Use **Pick** to select an element and write a note. Select **Include screenshot** on any note whose image you want to send. **Send** submits the notes together to the Leader, and **Copy for Claude** copies them as Markdown.
+Use **Pick** to select an element and write a note. Select **Include screenshot** on any note whose image you want to send. **Send to Leader** submits the notes together.

@@ -1,10 +1,15 @@
 import { InlineWarning } from './inline-warning.js'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
+import {
+  Button, Checkbox, IconChevronDownOutlineRegular, IconChevronLeftOutlineRegular,
+  IconChevronRightOutlineRegular, IconLoadingOutlineRegular, IconRefreshOutlineRegular,
+  IconStopFillRegular, IconTriangleRightFillRegular, Menu, Tooltip,
+} from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { AppPreviewTarget, ShellPreview } from '../../../../apps/shell/src/preview-contract.js'
 import type { WorkResponse } from '../work.js'
-import { PreviewChip, previewCopyText, previewNote, previewNoteText, type PreviewNote } from './preview-chips.js'
+import { PreviewChip, previewNote, previewNoteText, type PreviewNote } from './preview-chips.js'
 import { refreshWork, useWork } from './use-work.js'
 
 // The optional rc.5 Document Preview package owns this session-scoped slot.
@@ -55,7 +60,6 @@ type Status = {
   revision?: number
   launches?: { name: string; port: number; running: boolean }[]
   staticFiles?: { name: string; port: number }[]
-  phone?: { ready: number[] }
   error?: string
 }
 type PreviewAction = { action: 'file'; file: string } | { action: 'start' | 'stop'; name: string }
@@ -64,9 +68,9 @@ async function updatePreview(session: string, action: PreviewAction, signal?: Ab
   const reply = await fetch(new URL(route, document.baseURI), {
     method: 'POST', credentials: 'same-origin', cache: 'no-store', signal,
     headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session, ...action }),
-  })
-  const body = await reply.json() as { error?: string }
-  if (!reply.ok) throw new Error(body.error ?? 'Preview is unavailable.')
+  }).catch(() => undefined)
+  const body = await reply?.json().catch(() => undefined) as { error?: string } | undefined
+  if (!reply?.ok || body === undefined) throw new Error(body?.error || 'Preview is unavailable.')
   refreshWork(session)
 }
 
@@ -104,6 +108,7 @@ function NativePreview({ sessionId, useTabInfo, bridge, remote }: PreviewProps &
   const own = launch?.target === appTarget
   const [address, setAddress] = useState('')
   const [state, setState] = useState({ ready: false, back: false, forward: false })
+  const [loadFailed, setLoadFailed] = useState(false)
   const [picking, setPicking] = useState(false)
   const [notes, setNotes] = useState<SavedNote[]>([])
   const [draft, setDraft] = useState<Draft>()
@@ -111,20 +116,21 @@ function NativePreview({ sessionId, useTabInfo, bridge, remote }: PreviewProps &
   const sending = useRef(false)
   const [submitting, setSubmitting] = useState(false)
   const [message, setMessage] = useState('')
-  const [busy, setBusy] = useState<string>()
-  const [portsOpen, setPortsOpen] = useState(false)
+  const [busy, setBusy] = useState<PreviewAction>()
+  const [pagesOpen, setPagesOpen] = useState(false)
   const [refresh, setRefresh] = useState(0)
   const status = usePreviewStatus(sessionId, visible, refresh)
-  const staticFiles = status?.staticFiles ?? []
-
-
-
+  const source = status?.preview?.source
+  const projectPage = status?.preview &&
+    !(source?.kind === 'launch' && status.launches?.some(row => row.name === source.name)) &&
+    !(source?.kind === 'file' && status.staticFiles?.some(row => row.name === source.file))
   useEffect(() => {
     if (!status) return
     const old = previous.current
     previous.current = status
     const saved = status.preview && parseAddress(status.preview.target)
     if (!saved) {
+      if (!own) setLoadFailed(!!status.preview)
       if (old?.preview && !own) {
         setTarget(undefined)
         setLaunch(undefined)
@@ -137,9 +143,20 @@ function NativePreview({ sessionId, useTabInfo, bridge, remote }: PreviewProps &
       setTarget(saved.href)
       setAddress(saved.href)
       setMessage('')
-      if (!own && view.current?.isConnected && id.current !== undefined) {
-        void view.current.loadURL(saved.href).catch(() => setMessage('The preview page could not be loaded.'))
+      setLoadFailed(false)
+      setState({ ready: false, back: false, forward: false })
+      const guest = view.current
+      if (!own && guest?.isConnected && id.current !== undefined) {
+        void guest.loadURL(saved.href).catch((error: { code?: string; errno?: number }) => {
+          if (view.current === guest && error?.code !== 'ERR_ABORTED' && error?.errno !== -3) setLoadFailed(true)
+        })
       } else setLaunch({ target: saved.href })
+    } else if (!own && source?.kind === 'launch' &&
+      old?.launches?.some(row => row.name === source.name && row.running) &&
+      !status.launches?.some(row => row.name === source.name && row.running)) {
+      setLaunch(undefined)
+      setLoadFailed(false)
+      setState({ ready: false, back: false, forward: false })
     } else if (old?.revision !== undefined && status.revision !== undefined && old.revision !== status.revision && id.current !== undefined && !own) {
       view.current?.reload()
     }
@@ -196,7 +213,10 @@ function NativePreview({ sessionId, useTabInfo, bridge, remote }: PreviewProps &
     })
     const failed = (event: Event) => {
       const failure = event as Event & { isMainFrame?: boolean; errorCode?: number }
-      if (failure.isMainFrame && failure.errorCode !== -3) setMessage('The preview page could not be loaded.')
+      if (failure.isMainFrame && failure.errorCode !== -3) {
+        setLoadFailed(true)
+        setState({ ready: false, back: false, forward: false })
+      }
     }
     guest.addEventListener('dom-ready', synchronize)
     guest.addEventListener('did-navigate', synchronize)
@@ -206,7 +226,7 @@ function NativePreview({ sessionId, useTabInfo, bridge, remote }: PreviewProps &
       if (!mounted) return
       guest.setAttribute('src', source)
       panel.append(guest)
-    }, () => { if (mounted) setMessage('The preview address could not be opened.') })
+    }, () => { if (mounted) setLoadFailed(true) })
     return () => {
       mounted = false
       resize?.disconnect()
@@ -228,17 +248,21 @@ function NativePreview({ sessionId, useTabInfo, bridge, remote }: PreviewProps &
     setPicking(false)
   }, [visible, bridge])
 
-  const perform = async (request: PreviewAction, name: string) => {
+  const perform = async (request: PreviewAction) => {
+    if (action.current) return
     const controller = new AbortController()
     action.current = controller
-    setBusy(name)
+    setBusy(request)
     setMessage('')
     try {
       await updatePreview(sessionId, request, controller.signal)
       if (!controller.signal.aborted) setRefresh(value => value + 1)
     } catch (error) {
-      if (!controller.signal.aborted) setMessage(error instanceof Error ? error.message : 'Preview is unavailable.')
-    } finally { if (!controller.signal.aborted) setBusy(undefined) }
+      if (!controller.signal.aborted) setMessage(error instanceof Error && error.message || 'Preview is unavailable.')
+    } finally {
+      action.current = undefined
+      if (!controller.signal.aborted) setBusy(undefined)
+    }
   }
 
   const togglePick = async () => {
@@ -272,13 +296,13 @@ function NativePreview({ sessionId, useTabInfo, bridge, remote }: PreviewProps &
           text: previewNoteText(previewAddress, notes),
           images: notes.flatMap(({ includeScreenshot, element }) => includeScreenshot && element.screenshot ? [element.screenshot] : []),
         }),
-      })
-      const body = await reply.json() as { accepted?: boolean; error?: string }
-      if (!reply.ok || body.accepted !== true) throw new Error(body.error ?? 'Could not send preview notes.')
+      }).catch(() => undefined)
+      const body = await reply?.json().catch(() => undefined) as { accepted?: boolean; error?: string } | undefined
+      if (!reply?.ok || body?.accepted !== true) throw new Error(body?.error || 'Could not send preview notes.')
       submission.current = undefined
       setNotes([])
       setMessage('Sent.')
-    } catch (error) { setMessage(error instanceof Error ? error.message : 'Could not send preview notes.') }
+    } catch (error) { setMessage(error instanceof Error && error.message || 'Could not send preview notes.') }
     finally { sending.current = false; setSubmitting(false) }
   }
 
@@ -286,75 +310,84 @@ function NativePreview({ sessionId, useTabInfo, bridge, remote }: PreviewProps &
     setMessage('')
     setAddress('')
     setPicking(false)
+    setLoadFailed(false)
+    setState({ ready: false, back: false, forward: false })
     setTarget(destination)
     setLaunch({ target: destination })
   }
-  const copy = async () => {
-    if (!notes.length || draft || picking || submitting) return
-    try {
-      await navigator.clipboard.writeText(previewCopyText(address || notes[0].element.page, notes))
-      setMessage('Copied')
-    } catch { setMessage('Could not copy preview notes.') }
+  const reload = () => {
+    setLoadFailed(false)
+    if (id.current !== undefined) view.current?.reload()
+    else if (target) setLaunch({ target })
+    else setRefresh(value => value + 1)
   }
-  const confirmed = message === 'Sent.' || message === 'Copied'
-
-  useEffect(() => {
-    if (message !== 'Copied') return
-    const timer = setTimeout(() => setMessage(''), 3000)
-    return () => clearTimeout(timer)
-  }, [message])
-
-  const hasPorts = !!status?.launches?.length || staticFiles.length > 0
+  const pages = [
+    ...(projectPage ? [{ id: 'project', label: 'Project preview' }] : []),
+    ...(status?.launches ?? []).map(row => ({ id: 'launch:' + row.name, label: row.name })),
+    ...(status?.staticFiles ?? []).map(row => ({ id: 'file:' + row.name, label: row.name })),
+    { id: 'app', label: 'SymphonAI (this app)' },
+  ]
+  const selectedId = busy?.action === 'start' ? 'launch:' + busy.name
+    : busy?.action === 'file' ? 'file:' + busy.file
+    : own ? 'app'
+    : !target ? undefined
+    : projectPage ? 'project'
+    : source?.kind === 'launch' ? 'launch:' + source.name
+    : source?.kind === 'file' ? 'file:' + source.file : undefined
+  const selected = pages.find(page => page.id === selectedId)
+  const selectedLaunch = status?.launches?.find(row => 'launch:' + row.name === selectedId)
+  const launchAction = busy?.action === 'stop' ? 'Stopping…' : busy?.action === 'start' ? 'Starting…'
+    : selectedLaunch?.running ? 'Stop' : 'Start'
+  const LaunchIcon = busy ? IconLoadingOutlineRegular : selectedLaunch?.running ? IconStopFillRegular : IconTriangleRightFillRegular
+  const locked = !!busy || !!draft || picking || submitting
+  const ready = state.ready && !loadFailed
+  const pageMessage = busy?.action === 'start' || busy?.action === 'file' ? 'Starting…'
+    : loadFailed ? 'The preview page could not be loaded.'
+    : ready ? undefined
+    : launch ? 'Starting…'
+    : 'Ask the Leader to start the app, or right-click an HTML file.'
 
   return <section className="symphonai-preview" aria-label="Preview" onKeyDown={event => {
     if (event.key === 'Escape' && picking) { event.preventDefault(); void togglePick() }
   }}>
-    <nav aria-label="Preview navigation">
-      <button type="button" disabled={!state.back} onClick={() => view.current?.goBack()}>Back</button>
-      <button type="button" disabled={!state.forward} onClick={() => view.current?.goForward()}>Forward</button>
-      <button type="button" disabled={!state.ready} onClick={() => view.current?.reload()}>Reload</button>
-      <button type="button" aria-pressed={picking} disabled={!state.ready || !!draft || submitting} onClick={() => { void togglePick() }}>Pick</button>
-      {address && <span className="symphonai-preview-address" aria-label="Preview address" title={own ? 'SymphonAI (this app)' : address}>{own ? 'SymphonAI (this app)' : address}</span>}
-      <InlineWarning message={confirmed ? undefined : message || status?.error}/>
-      {confirmed && <span role="status">{message}</span>}
+    <nav className="symphonai-preview-toolbar" aria-label="Preview navigation">
+      {[
+        { label: 'Back', Icon: IconChevronLeftOutlineRegular, enabled: state.back, go: () => view.current?.goBack() },
+        { label: 'Forward', Icon: IconChevronRightOutlineRegular, enabled: state.forward, go: () => view.current?.goForward() },
+        { label: 'Reload', Icon: IconRefreshOutlineRegular, enabled: ready || loadFailed, go: reload },
+      ].map(({ label, Icon, enabled, go }) => <Tooltip key={label} portal side="bottom" label={label}>
+        <Button size="sm" className="symphonai-preview-icon" aria-label={label} disabled={!enabled || !!busy}
+          icon={<Icon size={16} aria-hidden="true"/>} onClick={go}/>
+      </Tooltip>)}
+      {pages.length > 1 && <Menu portal compact autoFocus className="symphonai-preview-picker" open={pagesOpen && !locked}
+        selectedId={selectedId} items={pages} onClose={() => setPagesOpen(false)}
+        onSelect={id => {
+          setPagesOpen(false)
+          if (id === 'app') {
+            if (!own || loadFailed) selectPreview(appTarget)
+          } else if (id === 'project') {
+            if ((own || loadFailed) && status?.preview) selectPreview(status.preview.target)
+          } else if (id.startsWith('launch:')) {
+            if (id !== selectedId || !ready || !selectedLaunch?.running) void perform({ action: 'start', name: id.slice(7) })
+          } else if (id !== selectedId || !ready) {
+            void perform({ action: 'file', file: id.slice(5) })
+          }
+        }}
+        anchor={<Button size="sm" variant="toolbar" aria-label={selected ? 'Preview page: ' + selected.label : 'Choose a page'}
+          aria-haspopup="menu" aria-expanded={pagesOpen && !locked} disabled={locked} onClick={() => setPagesOpen(!pagesOpen)}>
+          <span>{selected?.label ?? 'Choose a page'}</span><IconChevronDownOutlineRegular size={16} aria-hidden="true"/>
+        </Button>}/>}
+      {selectedLaunch && <Tooltip portal side="bottom" label={launchAction}>
+        <Button size="sm" className="symphonai-preview-icon" aria-label={launchAction} disabled={locked}
+          icon={<LaunchIcon size={16} aria-hidden="true" className={busy ? 'symphonai-status-spinner' : undefined}/>}
+          onClick={() => { void perform({ action: selectedLaunch.running ? 'stop' : 'start', name: selectedLaunch.name }) }}/>
+      </Tooltip>}
+      <Button size="sm" variant="outline" className="symphonai-preview-pick" aria-pressed={picking}
+        disabled={!ready || !!busy || !!draft || submitting} onClick={() => { void togglePick() }}>Pick</Button>
     </nav>
-    <div className="symphonai-preview-frame" ref={frame} hidden={!target}/>
-    <ul aria-label="Preview pages">
-      <li><button type="button" disabled={own || !!draft || picking || submitting}
-        onClick={() => selectPreview(appTarget)}>SymphonAI (this app)</button></li>
-      {own && status?.preview && <li><button type="button" disabled={!!draft || picking || submitting}
-        onClick={() => selectPreview(status.preview!.target)}>Project preview</button></li>}
-    </ul>
-    {remote ? <details
-      open={portsOpen && hasPorts} onToggle={event => { if (hasPorts) setPortsOpen(event.currentTarget.open) }}>
-      <summary onClick={event => { if (!hasPorts) event.preventDefault() }}>Ports</summary>
-      <ul className="symphonai-preview-launches">{staticFiles.map(({ name: file, port }) => <li key={file}>
-        <span>{file}</span>
-        <span>Port {port}</span>
-        <span>{status?.phone && !status.phone.ready.includes(port) ? 'Getting certificate…' : 'Running'}</span>
-        <button type="button" disabled={!!busy} onClick={() => { void perform({ action: 'file', file }, file) }}>Open in Preview</button>
-      </li>)}
-      {status?.launches?.map(row => <li key={row.name}>
-        <span>{row.name}</span>
-        <span>Port {row.port}</span>
-        <span>{row.running ? status.phone && !status.phone.ready.includes(row.port) ? 'Getting certificate…' : 'Running' : 'Stopped'}</span>
-        <span className="symphonai-preview-launch-actions">
-          <button type="button" disabled={!!busy} onClick={() => { void perform({ action: 'start', name: row.name }, row.name) }}>Open in Preview</button>
-          {row.running && <button type="button" disabled={!!busy} onClick={() => { void perform({ action: 'stop', name: row.name }, row.name) }}>Stop</button>}
-        </span>
-      </li>)}</ul>
-    </details> : status?.launches?.length ? <section aria-label="Saved launches">
-      <h3>Saved launches</h3>
-      <ul className="symphonai-preview-launches">{status.launches.map(row => <li key={row.name}>
-        <span>{row.name}</span>
-        <span>Port {row.port}</span>
-        <span>{row.running ? 'Running' : 'Stopped'}</span>
-        <button type="button" disabled={!!busy} onClick={() => { void perform({ action: row.running ? 'stop' : 'start', name: row.name }, row.name) }}>
-          {busy === row.name ? row.running ? 'Stopping…' : 'Starting…' : row.running ? 'Stop' : 'Start'}
-        </button>
-      </li>)}</ul>
-    </section> : null}
-    {!target && <p>Right-click an HTML file and choose Open in Preview, or ask Leader to show the app.</p>}
+    <div className="symphonai-preview-frame" ref={frame} data-ready={!pageMessage}>
+      {pageMessage && <p role="status">{pageMessage}</p>}
+    </div>
     {draft && <form className="symphonai-preview-editor" aria-label="Element note" onSubmit={event => {
       event.preventDefault()
       if (!draft.text.trim()) return
@@ -365,30 +398,33 @@ function NativePreview({ sessionId, useTabInfo, bridge, remote }: PreviewProps &
     }}>
       <span title={draft.element.boundary ? `Picked the ${draft.element.boundary} host.` : undefined}><strong>{draft.element.tag}</strong> {draft.element.selector}</span>
       {draft.element.screenshot && <img src={draft.element.screenshot} alt="Selected element"/>}
-      <label><input type="checkbox" checked={draft.includeScreenshot} disabled={!draft.element.screenshot}
-        onChange={event => setDraft({ ...draft, includeScreenshot: event.target.checked })}/> Include screenshot</label>
+      <Checkbox label="Include screenshot" checked={draft.includeScreenshot} disabled={!draft.element.screenshot}
+        onChange={includeScreenshot => setDraft({ ...draft, includeScreenshot })}/>
       <label>Note<textarea autoFocus value={draft.text} maxLength={4000}
         onChange={event => setDraft({ ...draft, text: event.target.value })}/></label>
-      <div>
-        <button type="submit" disabled={!draft.text.trim()}>Save note</button>{' '}
-        <button type="button" onClick={() => setDraft(undefined)}>Cancel</button>
+      <div className="symphonai-preview-note-actions">
+        <Button size="sm" variant="primary" type="submit" disabled={!draft.text.trim()}>Save note</Button>
+        <Button size="sm" onClick={() => setDraft(undefined)}>Cancel</Button>
       </div>
     </form>}
-    {notes.length > 0 && <section aria-label="Preview notes">
+    {notes.length > 0 && <section className="symphonai-preview-notes" aria-label="Preview notes">
       <h3>Notes</h3>
-      <ol>{notes.map((note, index) => <li key={index}>
+      <ul role="list">{notes.map((note, index) => <li key={index}>
         <PreviewChip {...previewNote(address || target || note.element.page, note)}/>
         {note.includeScreenshot && <> <span title="Screenshot included" aria-label="Screenshot included">📎</span></>}
         <p>{note.text}</p>
-        <button type="button" disabled={!!draft || submitting} onClick={() => setDraft({ ...note, index })}>Edit</button>{' '}
-        <button type="button" disabled={!!draft || submitting} onClick={() => {
-          submission.current = undefined
-          setNotes(current => current.filter((_, position) => position !== index))
-        }}>Remove</button>
-      </li>)}</ol>
-      <button type="button" disabled={!!draft || picking || submitting} onClick={() => { void send() }}>{submitting ? 'Sending…' : 'Send'}</button>{' '}
-      <button type="button" disabled={!!draft || picking || submitting} onClick={() => { void copy() }}>Copy for Claude</button>
+        <div className="symphonai-preview-note-actions">
+          <Button size="sm" disabled={!!draft || submitting} onClick={() => setDraft({ ...note, index })}>Edit</Button>
+          <Button size="sm" disabled={!!draft || submitting} onClick={() => {
+            submission.current = undefined
+            setNotes(current => current.filter((_, position) => position !== index))
+          }}>Remove</Button>
+        </div>
+      </li>)}</ul>
+      <Button size="sm" variant={draft ? 'ghost' : 'primary'} disabled={locked}
+        onClick={() => { void send() }}>{submitting ? 'Sending…' : 'Send to Leader'}</Button>
     </section>}
+    {message === 'Sent.' ? <span role="status">{message}</span> : <InlineWarning message={message || status?.error}/>}
   </section>
 }
 
