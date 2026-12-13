@@ -74,8 +74,9 @@ Open the URL Harness prints, configure a model in **Settings → Providers**, an
 
 ## Documentation
 
-- [User guide](docs/user-guide.md): agents, plans and phases, Roadmap, memory, prices, and Preview
-- [Devices](docs/devices.md): Ubuntu server, phone access, Android app, and the notch island
+- [User guide](docs/user-guide.md): agents, plans and phases, Roadmap, memory, prices, Preview, and the notch island
+- [Home server](docs/home-server.md): Ubuntu setup, SSH help, and keeping it awake
+- [Phone](docs/phone.md): phone access, push notifications, and the Android app
 - [Benchmark](eval/README.md): tasks, run driver, judging, and scoring
 - [UI design guide](docs/design/DESIGN.md)
 

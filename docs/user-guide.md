@@ -6,6 +6,8 @@ Run `pnpm run app:install` and open SymphonAI from Applications. The locally sig
 
 The Mac app stores its data in `~/.symphonai-app` and checks for its `.symphonai-home` marker. Set `DSH_HOME` to use another data directory.
 
+**Settings → SymphonAI** shows the running Harness version. Run `pnpm run harness:check` in the checkout to compare the pinned runtime with npm's `latest` and `next` releases. After updating the pin and bundle together, rerun `pnpm run app:install` to install the new build.
+
 ## Agents
 
 Open **Agents** from the conversation header. The Team list shows each agent’s state and opens agent conversations. Open a work row to see its spec, saved report, check output, and available Git changes. Use **Settings → SymphonAI** to set each role's model and limit. The Leader can continue an agent on a follow-up or start a fresh one with the parent spec and report. When new work is assigned automatically at the role limit, a fresh agent takes the longest-idle agent’s place. Earlier work remains available under the replaced agent.
@@ -61,3 +63,9 @@ Open **Preview** in the conversation sidebar. Right-click an HTML file and choos
 Launch names must be unique. `cwd` is optional and resolves inside the project, with the project root as the default. `path` is optional and defaults to `/`. The command needs to listen on the declared port. A new command needs approval before the app starts it. Choose a page from the picker in the Preview toolbar to show it, starting its launch if needed, and use the Start/Stop button beside it to start or stop the selected launch.
 
 Use **Pick** to select an element and write a note. Select **Include screenshot** on any note whose image you want to send. **Send to Leader** submits the notes together.
+
+## Notch island
+
+The notch island shows while SymphonAI is in the background and hides when a SymphonAI window is focused. On the left, ♫ is followed by Q for questions, P for problems, and D for finished phases when those states are present. On the right, a spinner appears while conversations run, with a count when two or more are running.
+
+Hover to see questions, problems, finished phases, running conversations, and up to five conversations touched in the last two hours. Click a row to open its conversation. Native full screen hides the island. The island moves to an external display when one is connected. On a display without a notch, it appears at the top center. In **Settings → SymphonAI**, use **Notch island** to turn it on or off and **Sounds** to enable alerts.
