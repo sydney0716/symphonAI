@@ -11,7 +11,7 @@ import { specMessage } from '../messages.js'
 import { directChildren } from '../children.js'
 import { memoryHandler, type MemoryView } from '../memory.js'
 import { conversationUsage, type PriceOverride } from '../usage.js'
-import { entryId, entryTitle, workAgentLabel, workCard } from '../work-card.js'
+import { entryId, entryTitle, visibleSlots, workCard, workRoster } from '../work-card.js'
 import { tokenFields } from '../prices.js'
 import { decisionHandler, pendingFor } from '../decide.js'
 import type { PendingDecision } from '../work.js'
@@ -211,12 +211,10 @@ export function mobileData(ctx: Context, previews: () => Promise<Preview[]>, dec
       directChildren(ctx, root, signal).catch(() => []),
     ])
     const saved = snapshot.agents
-    const children = catalog.filter(child => child.mode === 'continuable' && workAgentLabel(child.label))
-      .sort((left, right) => left.createdAt - right.createdAt)
-    const members = new Set<string>([...children.map(child => child.id),
-      ...saved.filter(agent => agent.id !== root).map(agent => agent.id)])
+    const roster = workRoster(root, saved, catalog)
+    const limits = board.roles.settings()
     const offered = new Set(decisions.list().map(item => item.session))
-    const live = new Map(await Promise.all([root, ...members].map(async id => {
+    const live = new Map(await Promise.all([root, ...roster.map(agent => agent.id)].map(async id => {
       const sessionId = conversation(id)
       const active = ctx.agents.get(sessionId)
       const status = active && await ctx.sessionController.state({ sessionId }, signal).catch(() => undefined)
@@ -224,18 +222,18 @@ export function mobileData(ctx: Context, previews: () => Promise<Preview[]>, dec
         waiting: Boolean(status?.pendingInput.length || offered.has(id) || (id === root && pendingFor(sessionId).length)) }] as const
     })))
     const leader = live.get(root)!
-    const agents = [...members].map((id, index) => {
-      const agent = saved.find(member => member.id === id)
-      const child = children.find(child => child.id === id)
-      const entry = agent?.entries.at(-1)
-      const { running, waiting } = live.get(id)!
-      const { state, label, work } = workCard(entry, running, waiting)
-      return { id, title: agent ? agentName(agent, index) : child?.label?.split(/\s+\u00b7\s+/u)[0] ?? `Agent ${index + 1}`,
-        role: agent?.role, model: agent?.model?.name, state, label, spec: work?.title, workId: work?.id,
-        specId: work && entry?.spec_id, running }
+    const agents = roster.map(agent => {
+      const { running, waiting } = live.get(agent.id)!
+      const working = running || waiting
+      const { state, label, work } = workCard(agent.entry, running, waiting)
+      return { ...agent, title: agentName(agent), state: working ? state : 'idle', label: working ? label : undefined,
+        spec: working ? work?.title : undefined, workId: working ? work?.id : undefined,
+        since: working ? agent.entry?.created_at ?? agent.createdAt : undefined, running, working }
     })
+    const slots = visibleSlots(agents, { implementer: limits.implementer.limit, reviewer: limits.reviewer.limit })
+      .map(({ id, title, state, label, spec, workId, since, running }) => ({ id, title, state, label, spec, workId, since, running }))
     return { stopped: snapshot.stop?.active, agents: [{ id: root, title: 'Leader', ...workCard(undefined, leader.running, leader.waiting),
-      running: leader.running }, ...agents], phaseRuns: await Promise.all((snapshot.phaseRuns ?? []).map(async phaseRun => {
+      running: leader.running }, ...slots], phaseRuns: await Promise.all((snapshot.phaseRuns ?? []).map(async phaseRun => {
       const plan = snapshot.agents.flatMap(agent => agent.entries).find(entry => entry.plan_id === phaseRun.plan_id)
       const name = await phaseName(phaseRun.phase, phaseRun.branch)
       const title = name === phaseRun.branch ? plan?.plan?.summary ?? name : [name, phaseRun.phase?.title].filter(Boolean).join(' ')
@@ -328,8 +326,14 @@ export function mobileData(ctx: Context, previews: () => Promise<Preview[]>, dec
         const snapshot = await board.store.read(target)
         const saved = snapshot.agents.flatMap(agent => agent.entries)
         const entries = [...saved, ...(snapshot.queue ?? []).map(item => item.entry).filter(entry => !saved.some(item => item.id === entry.id))]
-        const entry = entries.find(item => item.spec && item.spec_id === path[2])
-        if (!entry) throw new MobileError(404, 'Spec unavailable.')
+        const entry = entries.find(item => item.spec_id === path[2] || item.review_id === path[2])
+        if (entry?.review) {
+          const sections = [{ title: 'Specs', body: entry.review.spec_ids.map(id =>
+            [id, entries.find(item => item.spec_id === id)?.spec?.description].filter(Boolean).join(' ')) }]
+          return { id: path[2], name: entryTitle(entry), sections: entry.review.context
+            ? [...sections, { title: 'Context', body: entry.review.context }] : sections } satisfies SpecDetail
+        }
+        if (!entry?.spec) throw new MobileError(404, 'Spec unavailable.')
         const report = entry.report
         return { ...specMessage(entry, entries), summary: report?.summary, criteria: report?.criteria } satisfies SpecDetail
       }

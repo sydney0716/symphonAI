@@ -20,6 +20,7 @@ import { registerReviews } from './reviewer.js'
 import { registerWaitWork } from './wait-work.js'
 import { batchFor } from './reviews.js'
 import { completedCompaction } from './compaction.js'
+import { slotNumber } from './roles.js'
 import { reviewCapGuidance, reviewRequestSchema, nextReviewId, reviewPrompt, parseSpec, completeReport, createCheckRunner, unfinishedChecks, withChecks, nextSpecId, firstLine, isPhaseSpec, phaseRunFor, workAgents, type Entry } from './work.js'
 
 declare module '@deepseek-ai/dsh-llm/message' {
@@ -591,8 +592,9 @@ export function apply(ctx: Context, config: Config): void {
         const prior = agents.find(agent => agent.id === childId)
         const sameRole = agents.filter(agent => (agent.role ?? 'implementer') === role)
         const predecessor = prior ?? sameRole.find(agent => agent.id === replaces)
-        const used = new Set(sameRole.filter(agent => !agent.replaced_by && agent.entries.some(entry => entry.error === undefined)).map(agent => agent.number ?? sameRole.indexOf(agent) + 1))
-        const number = predecessor?.number ?? (predecessor === undefined ? [1, 2, 3].find(number => !used.has(number)) : sameRole.indexOf(predecessor) + 1)
+        const used = new Set(sameRole.flatMap((agent, index) =>
+          !agent.replaced_by && agent.entries.some(entry => entry.error === undefined) ? [slotNumber(agent, index)] : []))
+        const number = predecessor ? slotNumber(predecessor, sameRole.indexOf(predecessor)) : [1, 2, 3].find(number => !used.has(number))
         if (number === undefined) throw new Error(`No ${role} number is available.`)
         const label = `${role === 'reviewer' ? 'Reviewer' : 'Implementer'} ${number}`
         const entries = ids.flatMap(agent => agent.entries)

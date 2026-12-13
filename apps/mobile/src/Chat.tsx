@@ -1,6 +1,6 @@
-import { useRef, useState, type ComponentRef } from 'react'
+import { useEffect, useRef, useState, type ComponentRef } from 'react'
 import { ActivityIndicator, Pressable, ScrollView, TextInput, View } from 'react-native'
-import { hiddenTurns, type Agent, type Answer, type TranscriptItem } from '../../../plugins/board/src/mobile/protocol'
+import { elapsedTime, hiddenTurns, type Agent, type Answer, type TranscriptItem } from '../../../plugins/board/src/mobile/protocol'
 import type { Mobile, Pending, Route } from './model'
 import Markdown from './Markdown'
 import { Action, Body, useTheme } from './ui'
@@ -72,10 +72,34 @@ function TranscriptRow({ item }: { item: TranscriptItem }) {
   </View>
 }
 
-const shortRole: Record<string, string> = { Implementer: 'Imp.', Reviewer: 'Rev.', Explorer: 'Exp.' }
+export function AgentRow({ member, leader, open, compact }: {
+  member: Agent; leader: boolean; open(): void; compact?: boolean
+}) {
+  const theme = useTheme()
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    if (member.since === undefined) return
+    setNow(Date.now())
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [member.since])
+  const style = { flexDirection: 'row' as const, alignItems: 'center' as const,
+    minHeight: compact ? 44 : 28, gap: theme.spacing.xs }
+  const contents = <>
+    <Body weight={compact ? undefined : 'bold'}>{member.title}</Body>
+    {member.workId && <><Body weight="bold">{member.workId}</Body>
+      <Body lines={1} style={compact ? { maxWidth: 160 } : { flex: 1 }}>{member.spec}</Body></>}
+    {member.running && <ActivityIndicator size="small" color={theme.text} />}
+    {member.since !== undefined && <Body small>{elapsedTime(member.since, now)}</Body>}
+  </>
+  return leader || member.workId
+    ? <Pressable accessibilityRole="button" accessibilityLabel={[member.title, member.workId, member.spec, member.label].filter(Boolean).join(', ')}
+      onPress={open} style={style}>{contents}</Pressable>
+    : <View style={style}>{contents}</View>
+}
 
-export default function Chat({ model, route, running, openAgent }: {
-  model: Mobile; route: Route; running: boolean; openAgent(agent: Agent): void
+export default function Chat({ model, route, running, openLeader, openWork }: {
+  model: Mobile; route: Route; running: boolean; openLeader(): void; openWork(id: string): void
 }) {
   const theme = useTheme()
   const bottom = useRef(true)
@@ -114,13 +138,8 @@ export default function Chat({ model, route, running, openAgent }: {
     {!route.workspace && <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: theme.spacing.md }}>
       <ScrollView horizontal style={{ flex: 1 }} showsHorizontalScrollIndicator={false}
         contentContainerStyle={{ alignItems: 'center', gap: theme.spacing.md }}>
-        {members.map(member => <Pressable key={member.id} accessibilityRole="button"
-          accessibilityLabel={member.title} onPress={() => openAgent(member)}
-          style={{ flexDirection: 'row', alignItems: 'center', minHeight: 44, gap: theme.spacing.xs }}>
-          <Body lines={1}>{member.title.replace(/^(Implementer|Reviewer|Explorer)(?= )/, role => shortRole[role])}</Body>
-          {member.id !== leader && member.state !== 'idle' && member.specId ? <Body small>{member.specId}</Body> : null}
-          {member.running && <ActivityIndicator size="small" color={theme.text} />}
-        </Pressable>)}
+        {members.map(member => <AgentRow key={member.id} member={member} leader={member.id === leader} compact
+          open={() => member.workId ? openWork(member.workId) : openLeader()} />)}
       </ScrollView>
       {model.team?.stopped && <View accessible accessibilityLabel="Work stopped" style={{ marginHorizontal: theme.spacing.xs }}><Body>■</Body></View>}
     </View>}

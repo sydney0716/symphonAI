@@ -40,7 +40,10 @@ export function apply(ctx: Context): void {
     stop_reason?: string
   }
   interface RoutingBoard {
-    roles: { settings(): Record<Role, { limit: number }> }
+    roles: {
+      settings(): Record<Role, { limit: number }>
+      slotNumber(agent: { number?: number; label?: string }, index: number): number
+    }
     queue: {
       forced(callId: string): { continuing?: boolean; immediate?: boolean } | undefined
       current(callId: string): { work_id: string; entry: Continuation } | undefined
@@ -49,7 +52,7 @@ export function apply(ctx: Context): void {
     plans: { resolve(root: string, id: string, reserved?: string): Promise<void> }
     store: {
       read(root: string): Promise<{
-        agents: { id: string; role?: string; replaced_by?: string; entries: SavedEntry[] }[]
+        agents: { id: string; role?: string; label: string; number?: number; replaced_by?: string; entries: SavedEntry[] }[]
         phaseRuns?: { batch_id: string; state: string; cancel_requested?: boolean }[]
         queue?: { work_id: string; role: string; state: string; target_agent?: string; entry: Continuation }[]
       }>
@@ -283,8 +286,6 @@ export function apply(ctx: Context): void {
       if (choice !== undefined && (args.follows === 'new' || choice !== 'continue' && choice !== 'fresh')) {
         return { kind: 'deny', reason: 'Use follow_up with a parent work ID and choose continue or fresh.' }
       }
-      const limits = service.roles.settings()
-      const limit = limits[role].limit
       using observation = await sessions().observeSession(agent.id, { signal: exec.signal })
       const catalog = observation.projections?.values.subagentCatalog
       if (catalog === undefined) throw new Error('The direct-child catalog is unavailable.')
@@ -295,7 +296,15 @@ export function apply(ctx: Context): void {
         const live = ctx.agents.get(child.id)
         return live ? ctx.agentPresets.composedPreset(live.ctx) === role : child.label?.toLowerCase().startsWith(role)
       })
+      const limit = service.roles.settings()[role].limit
+      const sameRole = saved.agents.filter(owner => (owner.role ?? 'implementer') === role)
+      const slots = new Map(sameRole.map((owner, index) => [owner.id, service.roles.slotNumber(owner, index)]))
+      const eligible = roster.filter((child, index) =>
+        (slots.get(child.id) ?? service.roles.slotNumber(child, index)) <= limit)
+      const eligibleIds = new Set(eligible.map(child => child.id))
       const known = new Set(roster.map(child => child.id))
+      const aboveLimit = (id: unknown) => typeof id === 'string' &&
+        ((slots.get(id) ?? 0) > limit || known.has(id as Child['id']) && !eligibleIds.has(id as Child['id']))
       for (const [token, claim] of team.pending) {
         if (known.has(claim.id) && (claim.seenRunning || ctx.agents.get(claim.id)?.status === 'running')) forget(team, token, claim)
       }
@@ -307,10 +316,12 @@ export function apply(ctx: Context): void {
         ...[...team.pending.values()].filter(claim => claim.role === role).map(claim => claim.id),
       ])
       const occupied = new Set([
-        ...known,
+        ...eligibleIds,
+        ...sameRole.filter(owner => !owner.replaced_by && slots.get(owner.id)! <= limit &&
+          owner.entries.some(entry => entry.error === undefined)).map(owner => owner.id),
         ...[...team.pending.values()].filter(claim => claim.isNew && claim.role === role).map(claim => claim.id),
       ])
-      const members = roster.map(child => `${child.id} (${JSON.stringify(child.label)}) [${busy(child.id) ? 'busy' : 'idle'}]`).join(', ') || 'none'
+      const members = eligible.map(child => `${child.id} (${JSON.stringify(child.label)}) [${busy(child.id) ? 'busy' : 'idle'}]`).join(', ') || 'none'
       let requested = args.agent_id
       if (args.follows !== 'new') {
         const owner = followUpOwner(saved, args.follows, role, requested)
@@ -318,15 +329,20 @@ export function apply(ctx: Context): void {
         if (owner.wait !== undefined) return wait(role, owner.wait, owner.target)
         requested = owner.target
       }
+      const moveToAllowedSlot = aboveLimit(requested)
+      if (args.agent_id !== undefined && (moveToAllowedSlot || aboveLimit(args.agent_id))) {
+        return { kind: 'deny', reason: 'The requested agent is above the current role limit.' }
+      }
+      if (moveToAllowedSlot) requested = undefined
 
       let id: Child['id'] | undefined
       let replaces: Child['id'] | undefined
       let resumeNew = false
       if (requested === undefined) {
-        if (role !== 'implementer' || occupied.size >= limit) id = await chooseIdle(roster, busy)
+        if (occupied.size >= limit || (role !== 'implementer' && !moveToAllowedSlot)) id = await chooseIdle(eligible, busy)
         if (occupied.size >= limit) replaces = id
       } else {
-        const target = roster.find(child => child.id === requested)
+        const target = eligible.find(child => child.id === requested)
         if (target === undefined) {
           const savedOwner = saved.agents.find(owner => owner.id === requested)
           const interrupted = savedOwner?.entries.at(-1)

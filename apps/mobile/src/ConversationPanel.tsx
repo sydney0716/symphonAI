@@ -1,21 +1,22 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ActivityIndicator, Animated, Platform, Pressable, ScrollView, View, useWindowDimensions } from 'react-native'
-import type { Agent, ConversationPanel as PanelData, MemoryRows, PhaseDetail, Roadmap, RoadmapPhase, RoadmapSpec, SpecDetail, WorkState } from '../../../plugins/board/src/mobile/protocol'
+import type { ConversationPanel as PanelData, MemoryRows, PhaseDetail, Roadmap, RoadmapPhase, RoadmapSpec, SpecDetail, WorkState } from '../../../plugins/board/src/mobile/protocol'
 import { memoryScopes } from '../../../plugins/board/src/mobile/protocol'
 import { get, ownerPath, post } from './api'
 import type { Mobile, Route } from './model'
 import { Action, Bar, Body, useTheme } from './ui'
 import Markdown from './Markdown'
+import { AgentRow } from './Chat'
 
-export default function ConversationPanel({ route, model, close, open, toggle, preview }: {
-  route: Route; model: Mobile; close(): void; open(member: Agent): void; toggle: ReactNode; preview?(): void
+export default function ConversationPanel({ route, model, close, openLeader, toggle, preview, initialWork }: {
+  route: Route; model: Mobile; close(): void; openLeader(): void; toggle: ReactNode; preview?(): void; initialWork?: string
 }) {
   const theme = useTheme()
   const { width } = useWindowDimensions()
   const panelWidth = Math.min(width * 0.91, 480)
   const offset = useRef(new Animated.Value(panelWidth)).current
-  const [tab, setTab] = useState<'Agents' | 'Roadmap'>('Agents')
-  const [teamSpec, setTeamSpec] = useState<string>()
+  const [tab, setTab] = useState<'Agents' | 'Roadmap'>(initialWork ? 'Roadmap' : 'Agents')
+  const [teamSpec, setTeamSpec] = useState<string | undefined>(initialWork)
   const [data, setData] = useState<PanelData>()
   const [memoryItem, setMemoryItem] = useState<string>()
   const root = route.parent ?? route.id
@@ -44,8 +45,6 @@ export default function ConversationPanel({ route, model, close, open, toggle, p
     setTeamSpec(undefined)
     setTab(next)
   }
-  const workColor = (member: Agent) => (member.state === 'completed' || member.state === 'finished') ? theme.success
-    : member.state === 'failed' ? theme.problem : member.state === 'waiting' ? theme.warning : theme.text
   return <View style={{ position: 'absolute', inset: 0, zIndex: 12, alignItems: 'flex-end' }}>
     <Pressable accessibilityRole="button" accessibilityLabel="Close panel" onPress={close}
       style={{ position: 'absolute', inset: 0, backgroundColor: theme.backdrop }} />
@@ -62,27 +61,16 @@ export default function ConversationPanel({ route, model, close, open, toggle, p
       </View>
       {tab === 'Agents' && online ? <ScrollView contentContainerStyle={{ padding: theme.spacing.lg, gap: theme.spacing.md }}>
         <Body weight="bold">Team</Body>
-        {model.team?.agents.map(member => {
-          const workId = member.workId ?? member.specId
-          const color = workColor(member)
-          const work = member.spec !== undefined && member.state !== 'idle' ? <Body color={color} lines={1}>
-            {workId ? <><Body weight="bold" color={color}>{workId}</Body> </> : null}{member.spec}
-          </Body> : null
-          return <View key={member.id} style={{ backgroundColor: theme.surface, borderWidth: 1,
-            borderColor: theme.border, borderRadius: theme.radius.md, padding: theme.spacing.md, gap: theme.spacing.xs }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.spacing.sm }}>
-              <Pressable accessibilityRole="button" accessibilityLabel={[member.title, member.label].filter(Boolean).join(', ')}
-                onPress={() => open(member)} style={{ minHeight: 28, justifyContent: 'center' }}>
-                <Body weight="bold" lines={1}>{member.title}</Body>
-              </Pressable>
-              {member.state === 'running' ? <ActivityIndicator size="small" color={theme.text} /> : null}
-            </View>
-            {work && member.specId ? <Pressable accessibilityRole="button"
-              accessibilityLabel={[workId, member.spec, member.label].filter(Boolean).join(', ')}
-              onPress={() => { setTeamSpec(member.specId); setTab('Roadmap') }}
-              style={{ minHeight: 28, justifyContent: 'center' }}>{work}</Pressable> : work}
-          </View>
-        })}
+        {model.team?.agents.map(member => <View key={member.id} style={{ backgroundColor: theme.surface, borderWidth: 1,
+          borderColor: theme.border, borderRadius: theme.radius.md, padding: theme.spacing.md }}>
+          <AgentRow member={member} leader={member.id === root} open={() => {
+            if (member.id === root) openLeader()
+            else if (member.workId) {
+              setTeamSpec(member.workId)
+              setTab('Roadmap')
+            }
+          }} />
+        </View>)}
         <Body weight="bold">Memory</Body>
         {data?.memory && <View>
           {memoryScopes.flatMap(([scope, label]) => (data.memory?.[scope] ?? []).map(item => {

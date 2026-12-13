@@ -38,14 +38,13 @@ function useRoadmap(sessionId: string) {
   return { view, error }
 }
 
-export function RoadmapTab({ sessionId, open, snapshot, running, usage, conversation, backToAgents }: {
-  sessionId: SessionId; open(id: SessionId): void; snapshot?: WorkResponse; running: Set<string>; usage?: UsageResponse
-  conversation(id: string): void; backToAgents(): void
+export function RoadmapTab({ sessionId, snapshot, running, usage, backToAgents }: {
+  sessionId: SessionId; snapshot?: WorkResponse; running: Set<string>; usage?: UsageResponse
+  backToAgents(): void
 }) {
   const { view, error } = useRoadmap(sessionId)
   const panel = useRef<HTMLElement>(null)
-  const details = useWorkDetails({ session: sessionId, snapshot, running, usage, view, panel, conversation, backToAgents,
-    openConversation: id => open(id as SessionId) })
+  const details = useWorkDetails({ session: sessionId, snapshot, running, usage, view, panel, backToAgents })
   const work = (row: RoadmapWork) => {
     const state = roadmapWorkState[row.state]
     const label = `${row.kind === 'phase' ? '' : row.id + ' '}${row.title} (${state})`

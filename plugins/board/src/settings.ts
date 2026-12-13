@@ -4,7 +4,7 @@ import type {} from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-settings'
 import { parentAgentOptionsForDelegation } from '@deepseek-ai/dsh-subagent'
 import z from '@deepseek-ai/schemastery'
-import { roleDefaults, type RoleSettings, type Role, type ModelChoice } from './roles.js'
+import { roleDefaults, slotNumber, type RoleSettings, type Role, type ModelChoice } from './roles.js'
 
 import { catalogPrices, type PriceOverride, type Prices } from './usage.js'
 
@@ -33,6 +33,7 @@ export function roleService(ctx: Context, config: Config) {
   }
   return {
     settings,
+    slotNumber,
     catalog,
     async select(role: Role, parent: Agent, signal: AbortSignal): Promise<{ agentOptions?: AgentOptions; model?: ModelChoice }> {
       const choice = settings()[role].model

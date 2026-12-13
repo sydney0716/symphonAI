@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { AppState, BackHandler, KeyboardAvoidingView, Linking, Modal, PanResponder, Platform, Pressable, ScrollView, StatusBar, Switch, useColorScheme, useWindowDimensions, View } from 'react-native'
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context'
 import { version } from '../package.json'
-import type { Agent, Computer, Preview } from '../../../plugins/board/src/mobile/protocol'
+import type { Computer, Preview } from '../../../plugins/board/src/mobile/protocol'
 import { get, post } from './api'
 import Chat from './Chat'
 import ConversationPanel from './ConversationPanel'
@@ -136,6 +136,7 @@ function PairedApp({ address, onAddress, background }: { address?: string; onAdd
   const [screen, navigate] = useState<Screen>({ kind: 'chat' })
   const [drawer, setDrawer] = useState(() => Boolean(address && !transport.settings().lastConversation))
   const [panel, setPanel] = useState(false)
+  const [panelWork, setPanelWork] = useState<string>()
   const [panelReturn, setPanelReturn] = useState<Route>()
   const { width } = useWindowDimensions()
   const [confirmation, setConfirmation] = useState<{ link: string; host: string }>()
@@ -200,17 +201,23 @@ function PairedApp({ address, onAddress, background }: { address?: string; onAdd
     try { await transport.removePairing(); onAddress(undefined) }
     catch { setPairing(false) }
   }
-  const go = (next: Screen) => { setDrawer(false); setPanel(false); setPanelReturn(undefined); navigate(next) }
+  const go = (next: Screen) => { setDrawer(false); setPanel(false); setPanelWork(undefined); setPanelReturn(undefined); navigate(next) }
   const open = (route: Route) => { model.select(route); go({ kind: 'chat' }) }
-  const openAgent = (member: Agent, fromPanel = false) => {
+  const openLeader = (fromPanel = false) => {
     const current = model.route
     if (!current) return
     const parent = current.parent ?? current.id
-    const title = member.id === parent
-      ? model.trees[current.computer]?.flatMap(tree => tree.conversations).find(row => row.id === parent)?.title ?? member.title
-      : member.title
-    open({ computer: current.computer, id: member.id, title, parent: member.id === parent ? undefined : parent })
+    const title = model.trees[current.computer]?.flatMap(tree => tree.conversations).find(row => row.id === parent)?.title ?? 'Leader'
+    open({ computer: current.computer, id: parent, title })
     if (fromPanel) setPanelReturn(current)
+  }
+  const openWork = (id: string) => {
+    setPanelWork(id)
+    setPanel(true)
+  }
+  const closePanel = () => {
+    setPanel(false)
+    setPanelWork(undefined)
   }
   const back = () => {
     if (removing) setRemoving(false)
@@ -218,7 +225,7 @@ function PairedApp({ address, onAddress, background }: { address?: string; onAdd
     else if (drawer) setDrawer(false)
     else if (screen.kind === 'workspace') go({ kind: 'device' })
     else if (screen.kind === 'preview') go({ kind: 'previews', computer: screen.computer })
-    else if (panel) setPanel(false)
+    else if (panel) closePanel()
     else if (panelReturn) {
       model.select(panelReturn)
       setPanelReturn(undefined)
@@ -283,7 +290,7 @@ function PairedApp({ address, onAddress, background }: { address?: string; onAdd
   const selected = route && model.trees[route.computer]?.flatMap(tree => tree.conversations).find(row => row.id === route.id)
   const running = model.transcript?.running ?? selected?.running ?? false
   const port = screen.kind === 'preview' ? model.previews[screen.computer]?.find(row => row.id === screen.target.id) : undefined
-  const panelToggle = <PanelToggle expanded={panel} onPress={() => setPanel(!panel)} />
+  const panelToggle = <PanelToggle expanded={panel} onPress={() => panel ? closePanel() : setPanel(true)} />
   const settings = !address || screen.kind === 'settings'
   return <SafeAreaView style={{ flex: 1, backgroundColor: background }}>
     <StatusBar barStyle={background === themes.dark.background ? 'light-content' : 'dark-content'} />
@@ -312,7 +319,7 @@ function PairedApp({ address, onAddress, background }: { address?: string; onAdd
             <Bar leading={panelReturn ? <Action label="Back" onPress={back} /> :
               <Action label="☰" name="Open drawer" onPress={() => setDrawer(true)} />} title={selected?.title ?? route?.title ?? 'SymphonAI'}
               trailing={route && !route.workspace ? (panel ? <View style={{ width: 44 }} /> : panelToggle) : undefined} />
-            {route ? <Chat key={routeKey(route)} model={model} route={route} running={running} openAgent={openAgent} /> :
+            {route ? <Chat key={routeKey(route)} model={model} route={route} running={running} openLeader={() => openLeader()} openWork={openWork} /> :
               <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: theme.spacing.sm }}>
                 <Body>Choose a conversation</Body>
                 <Action label="New Session" primary disabled={!model.devices.some(device => model.isOnline(device.id))} onPress={() => go({ kind: 'device' })} />
@@ -348,9 +355,9 @@ function PairedApp({ address, onAddress, background }: { address?: string; onAdd
           {!settings && screen.kind === 'preview' ? <PreviewPage target={port ?? screen.target} offline={!model.isOnline(screen.computer)}
             back={back} close={() => go({ kind: 'chat' })} /> : null}
         </View>
-        {panel && route ? <ConversationPanel route={route} model={model} close={() => setPanel(false)} toggle={panelToggle}
+        {panel && route ? <ConversationPanel route={route} model={model} close={closePanel} toggle={panelToggle} initialWork={panelWork}
           preview={model.previews[route.computer]?.length ? () => go({ kind: 'previews', computer: route.computer }) : undefined}
-          open={member => openAgent(member, true)} /> : null}
+          openLeader={() => openLeader(true)} /> : null}
         {drawer ? <Drawer model={model} chosen={route} close={() => setDrawer(false)} open={open} navigate={go} /> : null}
         {confirmation || removing ? <Modal visible transparent animationType="fade" onRequestClose={() => { back() }}>
           <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: theme.backdrop, padding: theme.spacing.lg }}>

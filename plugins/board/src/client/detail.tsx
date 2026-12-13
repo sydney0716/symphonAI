@@ -24,12 +24,11 @@ function SpecFields({ spec }: { spec: Spec }) {
   </>
 }
 
-export function CardDetail({ card, cards, open, back, conversation, actions, phaseRunUsage, overviewFor }: {
-  card: Card; phaseRunUsage?: PhaseRunUsage; cards: Card[]; session: string; open(id: string): void; back(): void; conversation?(id: string): void; actions?: ReactNode
+export function CardDetail({ card, cards, open, back, actions, phaseRunUsage, overviewFor }: {
+  card: Card; phaseRunUsage?: PhaseRunUsage; cards: Card[]; session: string; open(id: string): void; back(): void; actions?: ReactNode
   overviewFor(id: string): Card['overview']
 }) {
   const { entry, phaseRun, queue } = card
-  if (entry?.review) return null
   if (entry?.spec) {
     const report = queue ? undefined : entry.report
     const results = report ? new Map(report.criteria.map(item => [item.number, item.met])) : undefined
@@ -81,7 +80,6 @@ export function CardDetail({ card, cards, open, back, conversation, actions, pha
     <h3 className="symphonai-split-line"><span><strong>{card.id}</strong> {card.title}<InlineWarning message={cardWarning(card)}/></span>
       <span style={{ color: workStateColor(card.state) }} title={[card.status, queue && queue.state !== 'blocked' && queue.reason].filter(Boolean).join('\n')}>{card.state}</span>
     </h3>
-    {card.owner && conversation && <button onClick={() => conversation(card.owner!)}>Open conversation</button>}
     {actions}
     {entry?.follows && <p>Parent {link(entry.follows)}</p>}
     {plan && <>
@@ -103,6 +101,11 @@ export function CardDetail({ card, cards, open, back, conversation, actions, pha
         {draft.cwd && <><h4>Directory</h4><p>{draft.cwd}</p></>}
       </section>)}
     </>}
-    {entry && !entry.plan && <WorkEntry entry={entry} waiting={card.lane === 'Running'}/>}
+    {entry?.review && <>
+      <h4>Specs</h4>
+      <ul>{entry.review.spec_ids.map(id => <li key={id}>{link(id, `${id} ${cards.find(card => card.id === id)?.title ?? ''}`)}</li>)}</ul>
+      {entry.review.context && <><h4>Context</h4><p>{entry.review.context}</p></>}
+    </>}
+    {entry && !entry.plan && !entry.review && <WorkEntry entry={entry} waiting={card.lane === 'Running'}/>}
   </article>
 }

@@ -101,7 +101,7 @@ const styles = `
   min-height: 32px;
 }
 
-.symphonai-team-card:hover {
+.symphonai-team-card:has(button):hover {
   background: var(--dsw-alias-card-fill-hover);
 }
 
@@ -122,7 +122,7 @@ const styles = `
 }
 
 button.symphonai-team-member,
-.symphonai-team-work {
+button.symphonai-team-work {
   cursor: pointer;
 }
 
@@ -130,10 +130,6 @@ button.symphonai-team-member,
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.symphonai-team-work {
-  min-height: 28px;
 }
 
 .symphonai-team-label {
@@ -312,7 +308,8 @@ button.symphonai-team-member,
   scrollbar-width: none;
 }
 
-.symphonai-status-strip button {
+.symphonai-status-strip button,
+.symphonai-status-member {
   min-height: 28px;
   flex-shrink: 0;
   display: inline-flex;
@@ -323,6 +320,9 @@ button.symphonai-team-member,
   color: inherit;
   font: var(--dsw-font-xxs-12);
   padding: 4px;
+}
+
+.symphonai-status-strip button {
   cursor: pointer;
 }
 

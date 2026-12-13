@@ -25,7 +25,7 @@ import { registerProviderBilling } from './provider-billing.js'
 import { conversationUsage } from './usage.js'
 export { Config } from './settings.js'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
-import { WORK_ROUTE } from './work.js'
+import { WORK_ROUTE, type WorkResponse } from './work.js'
 
 export const name = 'symphonai-board'
 export const inject = ['agents', 'agentPresets', 'subagents', 'llm', 'tools', 'sessionQuery']
@@ -184,7 +184,9 @@ export function apply(ctx: Context, config: Config): void {
         try {
           const leader = ctx.agents.get(id)
           if (leader && ctx.agentPresets.composedPreset(leader.ctx) === 'leader') phaseRuns?.recovery.schedule(leader)
-          return json({ ...await store.read(id), pending: pendingFor(id) })
+          const roles = roleSettings.settings()
+          return json({ ...await store.read(id), pending: pendingFor(id),
+            limits: { implementer: roles.implementer.limit, reviewer: roles.reviewer.limit } } satisfies WorkResponse)
         } catch {
           return json({ version: 1, agents: [], error: 'Specs and reports could not be loaded.' }, 503)
         }

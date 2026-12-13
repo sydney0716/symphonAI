@@ -16,7 +16,6 @@ export type Card = {
   state: string
   status: string
   lane: 'Question' | 'Problem' | 'Running' | 'Queued' | 'Done'
-  owner?: string
   entry?: Entry
   phaseRun?: PhaseRun
   queue?: QueueItem
@@ -34,7 +33,7 @@ function cardsFor(snapshot: WorkResponse | undefined, session: SessionId, runnin
   const cards: Card[] = []
   const questions = new Set(snapshot.pending?.map(item => item.item))
   const entries = snapshot.agents.flatMap(agent => agent.entries)
-  for (const [index, agent] of snapshot.agents.entries()) {
+  for (const agent of snapshot.agents) {
     for (const entry of agent.entries) {
       const live = running.has(agent.id) && agent.entries.at(-1) === entry && !entry.error && !entry.stopped && !entry.stop_reason
       const checking = reportChecksRunning(entry, live)
@@ -64,11 +63,11 @@ function cardsFor(snapshot: WorkResponse | undefined, session: SessionId, runnin
       else if (entry.findings) status = entry.findings.length ? `${entry.findings.length} ${entry.findings.length === 1 ? 'finding' : 'findings'}, ${entry.findings.filter(item => item.severity === 'must_fix').length} must-fix` : 'No findings'
       else if (!active) status = 'No result'
       cards.push({
-        id: entryId(entry), title: entryTitle(entry), entry, owner: agent.id,
+        id: entryId(entry), title: entryTitle(entry), entry,
         lane: pending ? 'Question' : active ? 'Running' : 'Done',
         overview: pending || active || entry.stopped || entry.error || entry.report?.outcome !== 'completed' ? 'Running' : 'Done',
         state: status,
-        status: [status, agent.role === 'leader' ? 'Leader' : agentName(agent, index), agent.model?.name, phaseLabel(roadmap, entry.phase), usage?.items[entryId(entry)] && costLabel(usage.items[entryId(entry)])].filter(Boolean).join('\n'),
+        status: [status, agentName(agent), agent.model?.name, phaseLabel(roadmap, entry.phase), usage?.items[entryId(entry)] && costLabel(usage.items[entryId(entry)])].filter(Boolean).join('\n'),
       })
     }
   }
@@ -87,18 +86,18 @@ function cardsFor(snapshot: WorkResponse | undefined, session: SessionId, runnin
     if (queue.state === 'delivered' || queue.state === 'removed') continue
     const owner = snapshot.agents.find(agent => agent.id === queue.target_agent)
     const state = queue.state === 'blocked' ? 'Blocked: ' + queue.reason : queue.state === 'held' ? 'Held' : `${waiting.indexOf(queue)+1} in queue`
-    cards.push({ id: queue.work_id, title: entryTitle(queue.entry), queue, entry: queue.entry, owner: queue.target_agent, lane: 'Queued',
+    cards.push({ id: queue.work_id, title: entryTitle(queue.entry), queue, entry: queue.entry, lane: 'Queued',
       state: queue.state === 'blocked' ? 'Blocked' : state,
-      status: [state, owner && agentName(owner, snapshot.agents.indexOf(owner)), owner?.model?.name, phaseLabel(roadmap, queue.entry.phase)].filter(Boolean).join('\n') })
+      status: [state, agentName(owner ?? queue), owner?.model?.name, phaseLabel(roadmap, queue.entry.phase)].filter(Boolean).join('\n') })
   }
   return cards
 }
 
 export const teamWorkHash = '#symphonai-agents/'
 
-export function useWorkDetails({ snapshot, running, session, conversation, openConversation, usage, view, panel, backToAgents }: {
-  snapshot?: WorkResponse; usage?: UsageResponse; running: Set<string>; session: SessionId; conversation(id: string): void
-  openConversation(id: string): void; view?: RoadmapWorkView; panel: RefObject<HTMLElement | null>; backToAgents(): void
+export function useWorkDetails({ snapshot, running, session, usage, view, panel, backToAgents }: {
+  snapshot?: WorkResponse; usage?: UsageResponse; running: Set<string>; session: SessionId
+  view?: RoadmapWorkView; panel: RefObject<HTMLElement | null>; backToAgents(): void
 }) {
   const [stack, setStack] = useState<{ id: string; session: SessionId; scroll: number; fromTeam: boolean }[]>([])
   const restore = useRef(0)
@@ -149,7 +148,7 @@ export function useWorkDetails({ snapshot, running, session, conversation, openC
       const row = phaseRunRows?.find(row => row.id === id && row.session === owner)
       return row ? roadmapWorkState[row.state] : cards.find(card => card.id === id)?.overview
     }} cards={cards} session={owner} open={id => open(id, owner)} back={back}
-    conversation={remote ? openConversation : conversation} actions={<>
+    actions={<>
       {phase && <p>From {phaseLabel(view, phase)}{view?.phases.some(item => item.key === phase.key) && phase.title && ': ' + phase.title}</p>}
       <DecisionButtons key={selected.id} card={selected} session={owner}
         pending={selected.phaseRun ? undefined : activeSnapshot?.pending?.find(item => item.item === selected.id)} stopped={activeSnapshot?.stop?.active}/>

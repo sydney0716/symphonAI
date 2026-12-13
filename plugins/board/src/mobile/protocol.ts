@@ -15,9 +15,13 @@ export type PhoneDecision = {
   conversation?: string; specs?: string[]; detail?: string; tool?: string; reason?: string; summary?: string
 }
 export type Answer = { selected: string[]; custom?: string }
-export type Agent = { id: string; title: string; role?: string; model?: string; state: string; label?: string; spec?: string; workId?: string; specId?: string; running?: boolean; parent?: string }
-export const agentName = (agent: { role?: string; number?: number; replaced_by?: string }, index: number) =>
-  `${agent.role === 'reviewer' ? 'Reviewer' : 'Implementer'} ${agent.number ?? index + 1}${agent.replaced_by ? ' (replaced)' : ''}`
+export type Agent = { id: string; title: string; state: string; label?: string; spec?: string; workId?: string; running?: boolean; since?: number }
+export const agentName = (agent: { role?: string; label?: string }) =>
+  agent.role === 'leader' ? 'Leader' : agent.role === 'reviewer' || (agent.role === undefined && /^Reviewer\b/u.test(agent.label ?? '')) ? 'Reviewer' : 'Implementer'
+export function elapsedTime(since: number, now: number) {
+  const seconds = Math.max(0, Math.floor((now - since) / 1000))
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
+}
 export type Agents = { agents: Agent[]; stopped?: boolean; phaseRuns: { id: string; title: string; state: string; specs: { id: string; title: string; state: string }[] }[] }
 export type MemoryRows = Record<'person' | 'project', { id: string; title: string; type: string; text: string; age: string }[]>
 export const memoryScopes = [['person', 'User'], ['project', 'Project']] as const

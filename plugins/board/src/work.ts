@@ -405,4 +405,4 @@ export interface PendingDecision {
   options: { label: string; description?: string }[]
   custom: boolean
 }
-export type WorkResponse = BoardSnapshot & { pending?: PendingDecision[] }
+export type WorkResponse = BoardSnapshot & { pending?: PendingDecision[]; limits?: Record<import('./roles.js').Role, number> }

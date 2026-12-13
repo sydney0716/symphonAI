@@ -1,3 +1,4 @@
+import { elapsedTime } from '../mobile/protocol.js'
 import { agentStateLabel } from './presentation.js'
 import { useLayoutEffect } from 'react'
 import { hideChatActivity } from './styles.js'
@@ -6,7 +7,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-chat/client'
 import type { ScopeStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
 import { IconStopFillRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
-import { TeamIcon, useTeam } from './team.js'
+import { TeamIcon, useTeam, useTeamClock } from './team.js'
 import { useActivity, resetActivity, readActivity, hiddenTurns, toolName } from './activity.js'
 import type { Actions } from './index.js'
 import { useWork } from './use-work.js'
@@ -28,6 +29,7 @@ function StatusStrip(props: ScopeStandardProps<'session'> & Actions) {
   const root = role.onTeam ? role.parent! : props.sessionId
   const { snapshot } = useWork(root, role.leader || role.onTeam)
   const { members, running, childRunning: anyRunning } = useTeam(props, root, snapshot)
+  const now = useTeamClock(members)
   const chat = props.useChat(value => value)
   const [show, toggle] = useActivity(props.sessionId)
   useLayoutEffect(() => {
@@ -43,14 +45,17 @@ function StatusStrip(props: ScopeStandardProps<'session'> & Actions) {
   return <div className="symphonai-status-strip" aria-label="Agents">
     {members.map(member => {
       const state = agentStateLabel[member.state]
-      const work = member.id !== root && member.state !== 'idle' ? member.entry?.spec_id : undefined
-      const details = [member.name, work, state].filter(Boolean)
-      const label = details.join('\n')
-      return <Tooltip key={member.id} label={label} side="top" portal>
-        <button type="button" aria-label={details.join(', ')} onClick={() => props.openAgent(root, member.id)}>
+      const work = member.work
+      const leader = member.id === root
+      if (!leader && !work) return <span key={member.id} className="symphonai-status-member">{member.name}</span>
+      const details = [member.name, work && `${work.id} ${work.title}`, state].filter(Boolean)
+      return <Tooltip key={member.id} label={details.join('\n')} side="top" portal>
+        <button type="button" className="symphonai-status-member" aria-label={details.join(', ')}
+          onClick={() => work ? props.openWork(work.id) : props.openLeader(root)}>
           <span>{member.name}</span>
-          {work && <span>{work}</span>}
+          {work && <><strong>{work.id}</strong><span className="symphonai-team-label">{work.title}</span></>}
           {running.has(member.id) && <TeamIcon state="running"/>}
+          {member.since !== undefined && <span>{elapsedTime(member.since, now)}</span>}
         </button>
       </Tooltip>
     })}

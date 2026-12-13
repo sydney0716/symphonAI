@@ -40,7 +40,7 @@ type SessionProps = ScopeStandardProps<'session'>
 export interface Actions {
   openAgents(): void
   openWork(id: string): void
-  openAgent(root: SessionId, id: SessionId): void
+  openLeader(id: SessionId): void
   restoreAgentSidebar(id: SessionId): void
   retainLeader(id: SessionId): () => void
 }
@@ -70,7 +70,7 @@ function AgentsPanel(props: ScopeStandardProps<'session'> & Actions) {
   return <section className="symphonai-agents-panel" aria-label="Agents">
     <h2>Agents<InlineWarning message={snapshot?.error ?? (unavailable ? 'Work history is unavailable.' : undefined)}/></h2>
     <Team key={root} members={members} decision={decision} root={root}
-      openAgent={props.openAgent} openWork={props.openWork}/>
+      openLeader={props.openLeader} openWork={props.openWork}/>
     <MemoryPanel key={root} session={root}/>
     {usage && <UsageHeader total={usage.total}/>}
   </section>
@@ -96,11 +96,11 @@ export function apply(ctx: Context): void {
       ctx.sidebarRight.openTab(roadmapId)
       window.dispatchEvent(new HashChangeEvent('hashchange'))
     },
-    openAgent: (root, id) => {
+    openLeader: id => {
       if (sidebar.mounted.getSnapshot() === id) return
       const tab = sidebar.isExpanded() ? sidebar.active() : undefined
       agentSidebar = tab && { id, kind: tab.kind, contentId: tab.contentId }
-      ctx.uiWorkspace.openSession(id === root ? root : { parentSessionId: root, childSessionId: id, mode: 'continuable' })
+      ctx.uiWorkspace.openSession(id)
     },
     restoreAgentSidebar: id => {
       if (sidebar.mounted.getSnapshot() !== id) return
@@ -125,22 +125,19 @@ export function apply(ctx: Context): void {
   ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
     name: 'sidebar.right.pane.tab', key: ID, inject: () => actions,
   }, AgentsPanel))
-  const roadmapActions = {
-    open: (id: SessionId) => ctx.uiWorkspace.openSession(id),
-  }
   ctx.effect(() => ctx.sidebarRightTabs.register({
     id: roadmapId, kind: roadmapId, title: () => 'Roadmap',
     guide: [{ id: 'roadmap', order: 11, title: () => 'Roadmap', description: () => 'Project phases' }],
   }))
   ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
-    name: 'sidebar.right.pane.tab', key: roadmapId, inject: () => roadmapActions,
-  }, (props: SessionProps & typeof roadmapActions) => {
+    name: 'sidebar.right.pane.tab', key: roadmapId,
+  }, (props: SessionProps) => {
     const { root } = useAgents(props)
     const { snapshot } = useWork(root)
     const usage = useUsage(root, snapshot)
     const { running } = useTeam(props, root, snapshot)
-    return <RoadmapTab key={root} sessionId={root} open={props.open} snapshot={snapshot} running={running} usage={usage}
-      backToAgents={actions.openAgents} conversation={id => id !== root && ctx.uiWorkspace.openSession({ parentSessionId: root, childSessionId: id as SessionId, mode: 'continuable' })}/>
+    return <RoadmapTab key={root} sessionId={root} snapshot={snapshot} running={running} usage={usage}
+      backToAgents={actions.openAgents}/>
   }))
   ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
     name: 'conversation.session.header.actions', id: 'subagent-catalog', priority: -10, order: 10,

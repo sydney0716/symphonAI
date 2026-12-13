@@ -10,7 +10,7 @@ It is built on [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harnes
 
 - **Leader, Implementer, and Reviewer roles,** each with its own model, provider, and team limit
 - **Plans and phases:** `/plan` turns a request into a reviewed plan; each phase runs on its own Git branch in isolated worktrees
-- **Agents panel and Roadmap** showing each agent's state, its spec, report, checks, and Git changes
+- **Agents panel and Roadmap** showing role slots and their current work, with specs, reports, checks, and Git changes
 - **Cost tracking** per conversation, phase, role, and model
 - **Memory** for preferences and project facts, shared across devices
 - **Preview** of web apps and HTML files, with element notes sent back to the Leader
@@ -23,7 +23,7 @@ It is built on [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harnes
     <td width="50%"><img src="docs/images/roadmap.png" alt="Roadmap panel"></td>
   </tr>
   <tr>
-    <td><b>Agents</b>: each agent's current or last spec, review results, and the conversation's token use and cost.</td>
+    <td><b>Agents</b>: the Leader, used Implementer and Reviewer slots, current work, and the conversation's token use and cost.</td>
     <td><b>Roadmap</b>: the project's phases and specs, with finished work in green.</td>
   </tr>
 </table>

@@ -26,8 +26,9 @@ const question: PhoneDecision = {
   title: 'Which audience is this brief for?', options: [{ label: 'Engineering' }, { label: 'Design' }], custom: true, multi: false,
 }
 const agents: Agents = { agents: [
-  { id: 'editor', parent: 'release', title: 'Release editor', role: 'Writer', state: 'running', spec: 'Write the overview' },
-  { id: 'reviewer', parent: 'release', title: 'Upgrade reviewer', role: 'Reviewer', state: 'finished', spec: 'Check the upgrade instructions' },
+  { id: 'release', title: 'Leader', state: 'waiting' },
+  { id: 'editor', title: 'Implementer', state: 'running', spec: 'Write the overview', workId: 'S1', running: true, since: now - 60_000 },
+  { id: 'reviewer', title: 'Reviewer', state: 'idle' },
 ], phaseRuns: [] }
 const ports: Preview[] = [
   { id: 'site', name: 'Documentation', port: 4173, state: 'running', address: 'https://4173.home.example.net:8443/' },
@@ -45,8 +46,6 @@ const base: Record<string, Transcript> = {
     ].join('\n\n') },
   ] },
   brief: { running: false, items: [{ id: 'brief-ask', time: now - 180_000, kind: 'user', text: 'Put together a research brief.' }] },
-  editor: { running: false, items: [{ id: 'editor-reply', time: now - 180_000, kind: 'assistant', text: 'I am drafting the upgrade overview.' }] },
-  reviewer: { running: false, items: [{ id: 'reviewer-reply', time: now - 160_000, kind: 'assistant', text: 'The upgrade instructions are ready.' }] },
 }
 let currentAddress: string | undefined = address
 let lastConversation: string | null = JSON.stringify({ computer: 'ubuntu', id: 'release', title: 'Release notes' })
@@ -117,8 +116,12 @@ export const transport: Transport = {
       if (area === 'decisions') return { decisions: pending }
       if (area === 'conversations') return base[id] ?? { items: [], running: false }
       if (area === 'agents') return {
-        agents: agents.agents.filter(agent => url.searchParams.has('running') ? agent.state === 'running' : agent.parent === url.searchParams.get('conversation')),
+        agents: url.searchParams.has('running') ? agents.agents.filter(agent => agent.running) :
+          url.searchParams.get('conversation') === 'release' ? agents.agents : [],
         phaseRuns: [],
+      }
+      if (area === 'specs' && id === 'release' && action === 'S1') return {
+        id: 'S1', name: 'Write the overview', sections: [{ title: 'Goal', body: 'Summarize the verified changes for the release notes.' }],
       }
       if (area === 'previews') return { previews: ports }
     } else {
