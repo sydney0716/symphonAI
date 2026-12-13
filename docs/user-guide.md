@@ -8,7 +8,7 @@ The Mac app stores its data in `~/.symphonai-app` and checks for its `.symphonai
 
 ## Agents
 
-Open **Agents** from the conversation header. The Team list shows each agent’s state and opens agent conversations. Open a work row to see its spec, saved report, check output, and available Git changes. Use **Settings → SymphonAI** to set each role's model and limit. A follow-up to an existing spec goes to its original agent.
+Open **Agents** from the conversation header. The Team list shows each agent’s state and opens agent conversations. Open a work row to see its spec, saved report, check output, and available Git changes. Use **Settings → SymphonAI** to set each role's model and limit. The Leader can continue an agent on a follow-up or start a fresh one with the parent spec and report. When new work is assigned automatically at the role limit, a fresh agent takes the longest-idle agent’s place. Earlier work remains available under the replaced agent.
 
 ## Plans and phases
 

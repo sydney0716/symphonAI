@@ -19,11 +19,18 @@ export function specMessage(entry: Entry, entries: readonly Entry[]) {
   const { sections } = specSections(spec, { contractNote: rebase })
   return { id, name, followUp, sections }
 }
-export function specMessageText(entry: Entry, entries: readonly Entry[]) {
+export function specMessageText(entry: Entry, entries: readonly Entry[], freshParent?: Entry): string {
   const { id, name, followUp, sections } = specMessage(entry, entries)
   const header = [`${id} ${name}`, followUp ?? 'This is independent work. Your earlier work is not part of this spec.'].join('\n')
   const request = entry.request === undefined ? [] : [quoteRequest(entry.request)]
-  return [...request, header, specMarkdown(sections)].join('\n\n')
+  const parent = freshParent?.spec ? [
+    '# Parent spec',
+    specMessageText(freshParent, entries),
+    ...(freshParent.spec.cwd ? [`Directory: ${freshParent.spec.cwd}`] : []),
+    '# Latest parent report',
+    fullReport(freshParent),
+  ] : []
+  return [...request, header, specMarkdown(sections), ...parent].join('\n\n')
 }
 export function leanReport(id: string, report: NonNullable<Entry['report']>): string {
   let text = `${id} · ${report.outcome}\n${firstLine(report.summary, 600)}\nFiles: ${report.changed_files.join(', ') || 'none'}`

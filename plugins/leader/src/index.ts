@@ -6,7 +6,7 @@ import type { ToolExecution } from '@deepseek-ai/dsh-tools'
 declare module '@deepseek-ai/cordis' {
   interface Context {
     symphonaiRouting: {
-      get(exec: Pick<ToolExecution, 'agent' | 'token'>): { id: NonNullable<ToolExecution['agent']>['id']; isNew: boolean; queued?: boolean; reason?: string; target_agent?: string }
+      get(exec: Pick<ToolExecution, 'agent' | 'token'>): { id: NonNullable<ToolExecution['agent']>['id']; isNew: boolean; replaces?: string; queued?: boolean; reason?: string; target_agent?: string }
     }
   }
 }
@@ -49,22 +49,27 @@ export function apply(ctx: Context): void {
     plans: { resolve(root: string, id: string, reserved?: string): Promise<void> }
     store: {
       read(root: string): Promise<{
-        agents: { id: string; role?: string; entries: SavedEntry[] }[]
+        agents: { id: string; role?: string; replaced_by?: string; entries: SavedEntry[] }[]
         phaseRuns?: { batch_id: string; state: string; cancel_requested?: boolean }[]
         queue?: { work_id: string; role: string; state: string; target_agent?: string; entry: Continuation }[]
       }>
     }
     phaseRuns: { decisions: { isCheckingAgent(id: string): boolean } }
   }
+  type History = { session: { createdAt: number }; events: readonly {
+    type: string
+    time: number
+    data?: { usage?: { inputTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number } }
+  }[] }
   interface RoutingSessions {
     observeSession(id: Child['id'], options: { signal: AbortSignal }): Promise<Disposable & {
       projections?: { values: { subagentCatalog?: readonly Child[] } }
     }>
-    readSession(id: Child['id']): Promise<{ session: { createdAt: number }; events: readonly { type: string; time: number }[] }>
+    readSession(id: Child['id']): Promise<History>
   }
   const board = () => ctx.get('symphonaiBoard') as RoutingBoard | undefined
   const sessions = () => ctx.get('sessionQuery') as RoutingSessions
-  type Reservation = { queued?: boolean; reason?: string; target_agent?: string; role: Role; id: Child['id']; isNew: boolean; seenRunning: boolean; delivered: boolean; release?: () => void }
+  type Reservation = ReturnType<Context['symphonaiRouting']['get']> & { role: Role; seenRunning: boolean; delivered: boolean; release?: () => void }
   type TeamState = { pending: Map<ToolExecution['token'], Reservation>; tail: Promise<void> }
   const teams = new WeakMap<Session, TeamState>()
   const malformedRetries = new WeakMap<Session, { turn: number; step: number; count: number }>()
@@ -91,7 +96,7 @@ export function apply(ctx: Context): void {
     get(exec) {
       const chosen = exec.agent === undefined ? undefined : teams.get(exec.agent.session)?.pending.get(exec.token)
       if (chosen === undefined) throw new Error('No Leader routing reservation exists for this spec.')
-      return { id: chosen.id, isNew: chosen.isNew, queued: chosen.queued, reason: chosen.reason, target_agent: chosen.target_agent }
+      return { id: chosen.id, isNew: chosen.isNew, replaces: chosen.replaces, queued: chosen.queued, reason: chosen.reason, target_agent: chosen.target_agent }
     },
   })
   ctx.on('agent/status', ({ agent, status }) => {
@@ -178,10 +183,7 @@ export function apply(ctx: Context): void {
   }
 
   const workId = (entry: SavedEntry) => entry.spec_id ?? entry.review_id ?? entry.plan_id
-  async function followUpOwner(root: string, follows: unknown, role: Role, requested: unknown) {
-    const service = board()
-    if (!service) return { deny: 'The spec store is unavailable; the follow-up cannot be routed.' }
-    const saved = await service.store.read(root)
+  function followUpOwner(saved: Awaited<ReturnType<RoutingBoard['store']['read']>>, follows: unknown, role: Role, requested: unknown) {
     const owner = typeof follows === 'string'
       ? saved.agents.find(owner => owner.entries.some(entry => workId(entry) === follows))
       : undefined
@@ -199,11 +201,22 @@ export function apply(ctx: Context): void {
     if ((owner.role ?? 'implementer') !== role) {
       return { deny: `Work ${String(follows)} belongs to role ${owner.role ?? 'implementer'}; use that role for its follow-up.` }
     }
-    if (requested !== undefined && requested !== owner.id) {
+    const lineage = new Set([owner.id])
+    let target = owner
+    while (target.replaced_by && !lineage.has(target.replaced_by)) {
+      const replacement = saved.agents.find(agent => agent.id === target.replaced_by)
+      if (!replacement) break
+      target = replacement
+      lineage.add(target.id)
+    }
+    if (requested !== undefined && (typeof requested !== 'string' || !lineage.has(requested))) {
       return { deny: `Spec ${String(follows)} belongs to agent ${owner.id}; agent_id must name the same agent.` }
     }
-    return { target: owner.id }
+    return { target: target.id }
   }
+
+  const lastIdle = (id: Child['id'], history: History) =>
+    idleSince.get(id) ?? history.events.findLast(event => event.type === 'turn/end')?.time ?? history.session.createdAt
 
   async function chooseIdle(roster: readonly Child[], busy: (id: Child['id']) => boolean) {
     const idle = roster.filter(child => !busy(child.id))
@@ -212,7 +225,7 @@ export function apply(ctx: Context): void {
     await Promise.all(idle.map(async child => {
       if (!idleSince.has(child.id)) {
         const history = await query.readSession(child.id)
-        idleSince.set(child.id, history.events.findLast(event => event.type === 'turn/end')?.time ?? history.session.createdAt)
+        idleSince.set(child.id, lastIdle(child.id, history))
       }
     }))
     idle.sort((a, b) => idleSince.get(a.id)! - idleSince.get(b.id)! || a.id.localeCompare(b.id))
@@ -266,13 +279,19 @@ export function apply(ctx: Context): void {
         return { kind: 'deny', reason: 'Send a draft as new Implementer work, with follows set to new.' }
       }
       if (args.draft !== undefined) await service.plans.resolve(agent.id, args.draft as string, pendingItem?.work_id)
+      const choice = args.follow_up
+      if (choice !== undefined && (args.follows === 'new' || choice !== 'continue' && choice !== 'fresh')) {
+        return { kind: 'deny', reason: 'Use follow_up with a parent work ID and choose continue or fresh.' }
+      }
       const limits = service.roles.settings()
       const limit = limits[role].limit
       using observation = await sessions().observeSession(agent.id, { signal: exec.signal })
       const catalog = observation.projections?.values.subagentCatalog
       if (catalog === undefined) throw new Error('The direct-child catalog is unavailable.')
+      const saved = await service.store.read(agent.id)
+      const replaced = new Set(saved.agents.filter(agent => agent.replaced_by).map(agent => agent.id))
       const roster = catalog.filter(child => {
-        if (child.mode !== 'continuable') return false
+        if (child.mode !== 'continuable' || replaced.has(child.id)) return false
         const live = ctx.agents.get(child.id)
         return live ? ctx.agentPresets.composedPreset(live.ctx) === role : child.label?.toLowerCase().startsWith(role)
       })
@@ -280,7 +299,6 @@ export function apply(ctx: Context): void {
       for (const [token, claim] of team.pending) {
         if (known.has(claim.id) && (claim.seenRunning || ctx.agents.get(claim.id)?.status === 'running')) forget(team, token, claim)
       }
-      const saved = await service.store.read(agent.id)
       const unfinished = unfinishedAgents(saved, pendingItem?.entry)
       const busy = (id: Child['id']) => ctx.agents.get(id)?.status === 'running' || claims.has(id) ||
         unfinished.has(id) || service.phaseRuns.decisions.isCheckingAgent(id)
@@ -295,27 +313,38 @@ export function apply(ctx: Context): void {
       const members = roster.map(child => `${child.id} (${JSON.stringify(child.label)}) [${busy(child.id) ? 'busy' : 'idle'}]`).join(', ') || 'none'
       let requested = args.agent_id
       if (args.follows !== 'new') {
-        const owner = await followUpOwner(agent.id, args.follows, role, requested)
+        const owner = followUpOwner(saved, args.follows, role, requested)
         if (owner.deny !== undefined) return { kind: 'deny', reason: owner.deny }
         if (owner.wait !== undefined) return wait(role, owner.wait, owner.target)
         requested = owner.target
       }
 
       let id: Child['id'] | undefined
+      let replaces: Child['id'] | undefined
       let resumeNew = false
       if (requested === undefined) {
         if (role !== 'implementer' || occupied.size >= limit) id = await chooseIdle(roster, busy)
+        if (occupied.size >= limit) replaces = id
       } else {
         const target = roster.find(child => child.id === requested)
         if (target === undefined) {
           const savedOwner = saved.agents.find(owner => owner.id === requested)
           const interrupted = savedOwner?.entries.at(-1)
-          if ((savedOwner?.role ?? 'implementer') !== role || !interrupted?.stopped || !interrupted.spec || interrupted.report) {
+          if (savedOwner?.replaced_by || (savedOwner?.role ?? 'implementer') !== role || !interrupted?.stopped || !interrupted.spec || interrupted.report) {
             return { kind: 'deny', reason: `Unknown or unavailable agent. Your agents: ${members}.` }
           }
           id = requested as Child['id']
           try { await sessions().readSession(id) } catch { resumeNew = true }
         } else {
+          if (args.follows !== 'new' && choice === undefined && !forced && !pendingItem) {
+            const history = await sessions().readSession(target.id)
+            const idleMs = ctx.agents.get(target.id)?.status === 'running' ? 0 : Math.max(0, Date.now() - lastIdle(target.id, history))
+            const usage = history.events.findLast(event => event.type === 'assistant/message')?.data?.usage
+            const tokens = usage && ((usage.inputTokens ?? 0) + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0))
+            if (idleMs > 60 * 60 * 1000 || (tokens ?? 0) > 200_000) {
+              return { kind: 'deny', reason: `${target.label ?? target.id} has been idle for ${Math.floor(idleMs / 60_000)} min and used ${tokens?.toLocaleString('en-US') ?? 'unknown'} prompt tokens on its last call. Resend with follow_up set to continue or fresh.` }
+            }
+          }
           if (busy(target.id)) {
             if (stopped) return wait(role, 'for resume', target.id)
             if (args.follows !== 'new') return wait(role, `for agent ${target.label ?? target.id}, the owner of ${String(args.follows)}`, target.id)
@@ -324,17 +353,19 @@ export function apply(ctx: Context): void {
           }
           id = target.id
         }
+        if (choice === 'fresh') replaces = id
       }
       const target = typeof requested === 'string' ? requested : undefined
       if (active.size >= limit) return wait(role, `for a free ${role}`, target)
       if (stopped) return wait(role, 'for resume', target)
       if (forced && !forced.immediate) return wait(role, 'for phase delivery', target)
-      const isNew = id === undefined || resumeNew
+      const isNew = id === undefined || resumeNew || replaces !== undefined
       if (isNew) {
-        if (occupied.size >= limit) return wait(role, `for a free ${role}`)
+        if (replaces === undefined && occupied.size >= limit) return wait(role, `for a free ${role}`)
+        if (replaces !== undefined) id = undefined
         id ??= `agent-${(globalThis as typeof globalThis & { crypto: { randomUUID(): string } }).crypto.randomUUID()}` as Child['id']
       }
-      return await reserve({ role, id: id!, isNew, seenRunning: false, delivered: false, release })
+      return await reserve({ role, id: id!, isNew, replaces, seenRunning: false, delivered: false, release })
     } catch (error) {
       const reservation = team.pending.get(exec.token)
       if (reservation !== undefined) { reservation.release?.(); forget(team, exec.token, reservation) }

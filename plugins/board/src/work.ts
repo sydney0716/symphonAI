@@ -220,6 +220,7 @@ export const fileSchema = z.preprocess(
             role: z.enum(['leader', 'implementer', 'reviewer']).optional(),
             model: z.object({ provider: z.string(), model: z.string(), name: z.string(), providerName: z.string() }).optional(),
             number: z.number().int().min(1).max(256).optional(),
+            replaced_by: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/).optional(),
             entries: z.array(entrySchema).max(256),
           }),
         )

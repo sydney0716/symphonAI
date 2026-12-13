@@ -10,7 +10,7 @@ import type {} from './index.js'
 import { phaseName } from './roadmap.js'
 import { registerReads } from './read-work.js'
 import { readableToolInput, validateSizes } from './limits.js'
-import { requestFor, specMessageText, leanReport, recordDelivery, effectiveSpec, sendWorkNotice } from './messages.js'
+import { requestFor, specMessageText, leanReport, recordDelivery, effectiveSpec, sendWorkNotice, fullSpec, fullReport } from './messages.js'
 import { registerStops } from './stops.js'
 import { registerCancellation } from './recovery.js'
 import { checkTree, registerPhaseRunDecisions } from './decisions.js'
@@ -397,6 +397,11 @@ export function apply(ctx: Context, config: Config): void {
         required: true,
         description: 'Parent work ID or new.',
       },
+      follow_up: {
+        type: 'string',
+        enum: ['continue', 'fresh'],
+        description: 'With a parent work ID, continue its agent (the default) or replace it with a fresh agent.',
+      },
     },
     output: {
       ...output,
@@ -445,8 +450,8 @@ export function apply(ctx: Context, config: Config): void {
       const requestSource = forced?.original_batch ?? batchFor(root.agent)
       const spec = role === 'implementer' ? parseSpec(approvedDraft ?? args, parent?.spec ? effectiveSpec(parent, savedEntries) : undefined) : undefined
       exec.signal.throwIfAborted()
-      const routing = ctx.get('symphonaiRouting') as { get(exec: Pick<ToolRunContext, 'agent' | 'token'>): { id: Agent['id']; isNew: boolean; queued?: boolean; reason?: string; target_agent?: string } }
-      const { id: childId, isNew, queued: routedQueued, reason, target_agent } = routing.get(exec)
+      const routing = ctx.get('symphonaiRouting') as { get(exec: Pick<ToolRunContext, 'agent' | 'token'>): { id: Agent['id']; isNew: boolean; replaces?: string; queued?: boolean; reason?: string; target_agent?: string } }
+      const { id: childId, isNew, replaces, queued: routedQueued, reason, target_agent } = routing.get(exec)
       let queued = routedQueued || ctx.symphonaiBoard.stops.isHeld(root.id)
       if (!queued && !isNew && ctx.agents.get(childId)?.status === 'running')
         throw new Error(`Agent ${childId} is busy. Wait for it to finish.`)
@@ -585,13 +590,18 @@ export function apply(ctx: Context, config: Config): void {
         }
         const prior = agents.find(agent => agent.id === childId)
         const sameRole = agents.filter(agent => (agent.role ?? 'implementer') === role)
-        const used = new Set(sameRole.filter(agent => agent.entries.some(entry => entry.error === undefined)).map(agent => agent.number ?? sameRole.indexOf(agent) + 1))
-        const number = prior?.number ?? (prior === undefined ? [1, 2, 3].find(number => !used.has(number)) : sameRole.indexOf(prior) + 1)
+        const predecessor = prior ?? sameRole.find(agent => agent.id === replaces)
+        const used = new Set(sameRole.filter(agent => !agent.replaced_by && agent.entries.some(entry => entry.error === undefined)).map(agent => agent.number ?? sameRole.indexOf(agent) + 1))
+        const number = predecessor?.number ?? (predecessor === undefined ? [1, 2, 3].find(number => !used.has(number)) : sameRole.indexOf(predecessor) + 1)
         if (number === undefined) throw new Error(`No ${role} number is available.`)
         const label = `${role === 'reviewer' ? 'Reviewer' : 'Implementer'} ${number}`
+        const entries = ids.flatMap(agent => agent.entries)
+        const freshParent = isNew && savedEntry.follows
+          ? entries.find(entry => (entry.spec_id ?? entry.review_id) === savedEntry.follows)
+          : undefined
         const message = review
-          ? reviewPrompt(savedEntry, agents)
-          : specMessageText(savedEntry, ids.flatMap(agent => agent.entries))
+          ? reviewPrompt(savedEntry, agents) + (freshParent ? `\n\n# Parent review\n\n${fullSpec(freshParent, ids)}\n\n# Latest parent report\n\n${fullReport(freshParent)}` : '')
+          : specMessageText(savedEntry, entries, freshParent)
         const deliveredAgents =
           prior === undefined
             ? [
@@ -684,6 +694,12 @@ export function apply(ctx: Context, config: Config): void {
           signal: deliverySignal,
           delivery: 'parent',
         })
+        if (replaces !== undefined) {
+          await ctx.symphonaiBoard.store.mutate(root.id, agents => ({
+            agents: agents.map(agent => agent.id === replaces ? { ...agent, replaced_by: childId } : agent),
+            result: undefined,
+          }))
+        }
         if(await stopLateDelivery())return{kind:'stopped',workId:specId,text:`${specId} stopped; waiting for resume.`}
         await recordDelivery(ctx.symphonaiBoard.store, root.id, childId, entry.id, review ? 'review request' : 'spec', message)
         void started.result.then(async result => {
