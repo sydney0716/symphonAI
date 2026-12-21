@@ -1,12 +1,12 @@
 import { execFile } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { app, BrowserWindow, ipcMain, Menu, nativeImage, powerMonitor, shell, WebContentsView, type IpcMainInvokeEvent, type WebContents } from 'electron'
 import { isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import type { ComputerAction, ComputerCatalog, ComputerRow, ComputerSnapshot, NotchActivity, NotchPreferences } from './computer-contract.js'
+import type { ComputerAction, ComputerCatalog, ComputerRow, ComputerSnapshot, NotchActivity, NotchPreferences, UsageOverview } from './computer-contract.js'
 import { installPreview, registerPreviewIpc } from './preview.js'
 import { Harness } from './harness.js'
 import { NotchHelper, islandSessions, parseNotchActivity } from './notch.js'
@@ -91,6 +91,7 @@ type Machine = {
   remote?: RemoteConnection
   catalog?: ComputerCatalog
   notchActivity?: NotchActivity[]
+  usageUnavailable?: boolean
   notchReachable?: boolean
   notchFailures?: Map<string, number>
   conversationIds?: ReadonlySet<string>
@@ -186,8 +187,9 @@ async function run() {
     window.focus()
     app.focus({ steal: true })
   })
+  const logs = join(app.getPath('home'), 'Library', 'Logs', 'SymphonAI')
   const planUsage = new PlanUsage(app.isPackaged ? join(process.resourcesPath, 'runtime', 'bin', 'node') : 'node',
-    app.getVersion(), join(app.getPath('home'), 'Library', 'Logs', 'SymphonAI'), rows => notch.setPlanUsage(rows))
+    app.getVersion(), logs, rows => notch.setPlanUsage(rows))
   const symphonaiFocused = () => BrowserWindow.getFocusedWindow() !== null
   const updateNotchFocus = () => notch.setFocused(symphonaiFocused())
   app.on('browser-window-focus', updateNotchFocus)
@@ -755,6 +757,31 @@ async function run() {
   ipcMain.handle('symphonai:computers', async (event, action: unknown, id: unknown, value: unknown) => {
     const source = checkSender(event)
     if (action === 'snapshot') return snapshot()
+    if (action === 'usage-overview') {
+      if ((id !== '7' && id !== '30' && id !== '90') || typeof value !== 'string' || value.length > 100) {
+        throw new Error('Invalid usage range.')
+      }
+      const path = '/symphonai/usage-overview?' + new URLSearchParams({ days: id, zone: value })
+      const results = await Promise.all([...machines.values()].map(async machine => {
+        const generation = machine.generation
+        try {
+          const report: UsageOverview = await request(machine, path)
+          if (machine.generation === generation && machine.state === 'connected') {
+            machine.usageUnavailable = false
+            return report
+          }
+        } catch { /* Record the outage once below. */ }
+        if (!machine.usageUnavailable) {
+          machine.usageUnavailable = true
+          const message = 'Could not collect usage for this computer.'
+          const write = machine.remote ? machine.remote.log(message)
+            : mkdir(logs, { recursive: true, mode: 0o700 }).then(() =>
+              appendFile(join(logs, 'host.log'), new Date().toISOString() + ' ' + message + '\n', { mode: 0o600 }))
+          await write.catch(() => {})
+        }
+      }))
+      return { reports: results.filter(report => report !== undefined) }
+    }
     if (action === 'notch-failure') {
       if (source.state === 'connected' && typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/.test(id)) {
         source.notchFailures ??= new Map()

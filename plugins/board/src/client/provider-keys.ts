@@ -63,12 +63,12 @@ const displayNames: Record<string, string> = {
 export const providerGroup = (id: string) => providerFor(id)
   ?? (Object.hasOwn(providerAliases, id) ? providerAliases[id] : id)
 
-export function providerName(id: string, name?: string): string {
+export function providerName(id: string, name?: string, fallback?: string): string {
   const billing = providerFor(id)
   if (id === billing) return providers[billing].name
   if (name && name !== id) return name
   if (Object.hasOwn(displayNames, id)) return displayNames[id]
-  return id.split(/[-_]+/u).map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(' ')
+  return fallback ?? id.split(/[-_]+/u).map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(' ')
 }
 
 function readPath(value: unknown, path: readonly string[]): unknown {

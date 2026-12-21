@@ -30,6 +30,7 @@ if (computer) {
   }
   const computerTree: ComputersBridge = {
     snapshot: () => read('snapshot'),
+    ...(readOnlyPreview ? {} : { usageOverview: (days, zone) => command('usage-overview', days, zone) }),
     publishConversationIds: ids => command('conversation-ids', ids),
     subscribe(listener) {
       const relay = () => listener()

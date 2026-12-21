@@ -30,6 +30,8 @@ Ask the Leader to remember or forget a preference or project fact. Open **Agents
 
 The Agents panel shows the conversation’s token and estimated cost totals on one line. Expand a phase’s cost to see usage by role and model. Open **Statistics** for per-turn usage and timing. Use **Settings → Providers** to manage inference and billing keys, see available provider balances and spending, and open the **Prices** catalog.
 
+Open **Settings → Usage** for 7, 30 or 90 days of tokens and estimated cost. Plan and API usage appear together under Claude, Codex and Gemini, with separate totals for other providers. Select a provider to see its models. Plan use is shown at API prices for comparison. In the Mac app, the page combines the Mac and connected computers. In a browser, it shows the computer serving the page.
+
 To override a rate, edit the `symphonai-board` row in the active profile's `cordis.patch.yml`. **Open configuration file** on the Mac opens its local profile. When Ubuntu is Home, set shared overrides in the profile on Ubuntu. Rates are in USD per million tokens. You can supply any of `inputTokens`, `outputTokens`, `cacheReadTokens`, and `cacheWriteTokens`.
 
 ```yaml

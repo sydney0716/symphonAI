@@ -23,12 +23,13 @@ import { createReviewCoordinator } from './reviews.js'
 import { roleService, type Config } from './settings.js'
 import { registerProviderBilling } from './provider-billing.js'
 import { conversationUsage } from './usage.js'
+import { registerUsageOverview } from './usage-overview.js'
 export { Config } from './settings.js'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import { WORK_ROUTE, type WorkResponse } from './work.js'
 
 export const name = 'symphonai-board'
-export const inject = ['agents', 'agentPresets', 'subagents', 'llm', 'tools', 'sessionQuery']
+export const inject = ['agents', 'agentPresets', 'subagents', 'llm', 'tools', 'sessionQuery', 'sessionPersistence']
 export interface BoardService {
   busy: ReturnType<typeof createBusy>
   stops: ReturnType<typeof createStops>
@@ -170,6 +171,7 @@ export function apply(ctx: Context, config: Config): void {
         }
       }, { invalidSession: unavailableDiff }),
     }))
+    registerUsageOverview(scope, () => config.prices.get().overrides)
     scope.effect(() => scope.webServer.register({
       kind: 'exact', path: '/symphonai/usage',
       resource: boardResource(reject, 'Access refused.', async (_request, id) => {

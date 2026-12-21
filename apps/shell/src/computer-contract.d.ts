@@ -40,7 +40,29 @@ export type ComputerAction =
   | { type: 'open'; sessionId: string; reveal?: string }
   | { type: 'new'; draft: string }
 
+export interface UsageRow {
+  day: string
+  source: string
+  model: string
+  inputTokens: number
+  outputTokens: number
+  cacheReadTokens: number
+  cacheWriteTokens: number
+  cost: number | null
+  unknown: boolean
+}
+
+export interface UsageOverview {
+  days: string[]
+  rows: UsageRow[]
+}
+
+export interface ComputerUsageOverview {
+  reports: UsageOverview[]
+}
+
 export interface ComputersBridge {
+  usageOverview?(days: '7' | '30' | '90', zone: string): Promise<ComputerUsageOverview>
   snapshot(): Promise<ComputerSnapshot>
   publishConversationIds(ids: string[]): Promise<void>
   subscribe(listener: () => void): () => void

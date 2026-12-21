@@ -475,6 +475,216 @@ button.symphonai-team-work {
   color: var(--dsw-alias-label-secondary);
 }
 
+[data-shortcut-modal="settings"] > :has(.symphonai-usage-overview) {
+  scrollbar-gutter: stable;
+}
+
+.symphonai-usage-overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+
+.symphonai-usage-figures {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 24px;
+  margin: 0;
+  padding: 16px;
+  border: 0.5px solid var(--dsw-alias-settings-card-stroke);
+  border-radius: var(--dsw-radius-xl);
+  background: var(--dsw-alias-settings-card-fill);
+}
+
+.symphonai-usage-figures dd {
+  margin: 4px 0 0;
+  font: var(--dsw-font-l-20);
+}
+
+.symphonai-usage-chart {
+  display: flex;
+  gap: 1px;
+  block-size: 144px;
+  border-block-end: 1px solid var(--dsw-alias-border-l2);
+}
+
+.symphonai-usage-chart > span {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
+
+.symphonai-usage-bar {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column-reverse;
+}
+
+.symphonai-usage-bar:is(:hover,:focus-visible) {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+div:has(> .symphonai-usage-popup) {
+  z-index: 1100;
+}
+
+.symphonai-usage-popup {
+  border-collapse: collapse;
+  font: var(--dsw-font-xs-13);
+}
+
+.symphonai-usage-popup caption {
+  padding: 4px 8px;
+  text-align: start;
+  font: var(--dsw-font-xs-strong-13);
+}
+
+.symphonai-usage-popup :is(th,td) {
+  padding: 4px 8px;
+}
+
+.symphonai-usage-popup th {
+  text-align: start;
+  overflow-wrap: anywhere;
+  font: inherit;
+}
+
+.symphonai-usage-popup td {
+  text-align: end;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.symphonai-usage-dates,.symphonai-usage-legend {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font: var(--dsw-font-xs-13);
+  min-block-size: 1lh;
+}
+
+.symphonai-usage-legend {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.symphonai-usage-legend li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.symphonai-usage-legend li > span {
+  inline-size: 12px;
+  block-size: 12px;
+  border-radius: var(--dsw-radius-sm);
+}
+
+.symphonai-usage-color-0 { --usage-color: var(--dsw-alias-chart-messages); }
+.symphonai-usage-color-1 { --usage-color: var(--dsw-alias-chart-system); }
+.symphonai-usage-color-2 { --usage-color: var(--dsw-alias-chart-tools); }
+
+.symphonai-usage-bar > span,.symphonai-usage-legend li > span {
+  background: var(--usage-color);
+}
+
+:is(.symphonai-usage-bar,.symphonai-usage-legend) .symphonai-usage-pattern {
+  background: repeating-linear-gradient(135deg, var(--usage-color) 0 4px, var(--dsw-alias-bg-layer-1) 4px 8px);
+}
+
+.symphonai-usage-table {
+  table-layout: fixed;
+}
+
+.symphonai-usage-table thead th:nth-child(2) {
+  box-sizing: border-box;
+  inline-size: 96px;
+}
+
+.symphonai-usage-table thead th:nth-child(3) {
+  box-sizing: border-box;
+  inline-size: 128px;
+}
+
+.symphonai-usage-table tr {
+  block-size: 34px;
+}
+
+.symphonai-settings .symphonai-usage-table :is(th,td) {
+  padding: 0 8px;
+}
+
+.symphonai-settings .symphonai-usage-table :is(th,td):first-child {
+  padding-inline-start: 16px;
+}
+
+.symphonai-settings .symphonai-usage-table :is(th,td):last-child {
+  padding-inline-end: 16px;
+}
+
+.symphonai-settings .symphonai-usage-table :is(th,td):nth-child(n+2) {
+  text-align: end;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.symphonai-settings .symphonai-usage-table .symphonai-usage-provider-cell:first-child {
+  padding: 0;
+}
+
+.symphonai-usage-table .symphonai-usage-provider {
+  display: flex;
+  justify-content: flex-start;
+  inline-size: 100%;
+  block-size: 34px;
+  padding-block: 0;
+  padding-inline: 16px 8px;
+  text-align: start;
+  font: var(--dsw-font-xs-strong-13);
+}
+
+.symphonai-usage-provider:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
+}
+
+.symphonai-usage-provider > svg {
+  flex: none;
+}
+
+.symphonai-usage-provider span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.symphonai-usage-model-row {
+  background: color-mix(in srgb, var(--dsw-alias-bg-document-preview) 40%, var(--dsw-alias-settings-card-fill));
+}
+
+.symphonai-settings .symphonai-usage-table .symphonai-usage-model:first-child {
+  /* Add 16px after the provider inset, chevron and gap. */
+  padding-inline-start: 48px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: var(--dsw-font-xs-13);
+}
+
+.symphonai-settings .symphonai-usage-table tbody:not(:last-child) tr:last-child :is(th,td) {
+  border-block-end: 0.5px solid var(--dsw-alias-border-l3);
+}
+
+.symphonai-settings .symphonai-usage-table .symphonai-usage-model-row:has(+ .symphonai-usage-model-row) :is(th,td) {
+  border-block-end: 0;
+}
+
 .symphonai-settings .symphonai-settings-table-frame {
   border: 0.5px solid var(--dsw-alias-settings-card-stroke);
   border-radius: var(--dsw-radius-xl);

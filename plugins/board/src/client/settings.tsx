@@ -8,6 +8,7 @@ import { computerBridge, useComputerSnapshot } from './computers.js'
 import { AwakeSetting } from './awake.js'
 import { providerKeys, type ProviderKeys } from './provider-keys.js'
 import { ProvidersSettings } from './providers.js'
+import { UsageOverviewSettings } from './usage-overview.js'
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
@@ -327,6 +328,9 @@ export function registerSettings(ctx: Context): void {
       }),
     }, ({ keys }: { keys: ProviderKeys }) => <div className="symphonai-settings" aria-label="Providers settings"><ProvidersSettings keys={keys}/></div>))
   })
+  ctx.slots.inject('settings.section', () => ctx.slots.register({
+    name: 'settings.section', id: 'symphonai-usage-overview', label: 'Usage', order: 32,
+  }, UsageOverviewSettings))
   ctx.slots.inject('settings.section.icon', () => ctx.slots.register({
     name: 'settings.section.icon', id,
   }, SymphonAIMark))
