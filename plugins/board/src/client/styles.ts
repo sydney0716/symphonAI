@@ -1,4 +1,77 @@
 const styles = `
+.symphonai-skeleton {
+  display: inline-block;
+  max-inline-size: 100%;
+  block-size: 12px;
+  vertical-align: middle;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-bg-skeleton);
+  visibility: hidden;
+  animation: symphonai-skeleton-pulse 2s cubic-bezier(0.36, 0, 0.64, 1) var(--symphonai-skeleton-delay, 200ms) infinite;
+}
+
+@keyframes symphonai-skeleton-pulse {
+  0%, 80%, 100% { visibility: visible; opacity: 1; }
+  40% { visibility: visible; opacity: 0.6; }
+}
+
+@keyframes symphonai-skeleton-reveal {
+  to { visibility: visible; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .symphonai-skeleton {
+    animation: symphonai-skeleton-reveal 0s var(--symphonai-skeleton-delay, 200ms) forwards;
+  }
+}
+
+.symphonai-loading-status {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.symphonai-skeleton-control {
+  display: flex;
+  align-items: center;
+  min-block-size: 28px;
+}
+
+.symphonai-memory .symphonai-settings-table tbody[aria-hidden] tr,
+.symphonai-settings [aria-labelledby="symphonai-providers"] tbody[aria-hidden] tr {
+  block-size: 44px;
+}
+
+.symphonai-directory-list {
+  block-size: min(140px, 40vh);
+  overflow: auto;
+}
+
+.symphonai-directory-list ul {
+  margin-block: 0;
+}
+
+.symphonai-directory-list button {
+  min-block-size: 28px;
+}
+
+[data-symphonai-directory-delayed] {
+  --symphonai-skeleton-delay: 0ms;
+}
+
+.symphonai-pending-messages {
+  display: grid;
+  gap: 12px;
+  inline-size: min(100%, 480px);
+}
+
+.symphonai-pending-messages > :first-child {
+  justify-self: end;
+}
+
 .symphonai-computer-tree,
 .symphonai-agents-panel,
 .symphonai-status-strip,
@@ -990,6 +1063,7 @@ div:has(> .symphonai-usage-popup) {
 .symphonai-pending-conversation {
   flex: 1;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 12px;

@@ -3,6 +3,7 @@ import { Button, Input, Modal, Tooltip } from '@deepseek-ai/dsh-client-ui-primit
 import { useEffect, useRef, useState } from 'react'
 import { billingRef, providerIds, providers, type Money, type Provider, type ProviderRow } from '../providers.js'
 import { computerBridge } from './computers.js'
+import { LoadingStatus, SkeletonRows } from './skeleton.js'
 import { PricePopup } from './price-popup.js'
 import { providerGroup, providerName, type KeyProvider, type ProviderKeys } from './provider-keys.js'
 import { SettingsActions, SettingsMenuItem, SettingsSelect, SettingsWarning as InlineWarning } from './settings-controls.js'
@@ -145,6 +146,7 @@ export function ProvidersSettings({ keys }: { keys: ProviderKeys }) {
   const keyed = (row: TableRow) => row.billingKey || apiKeys(row).length > 0 || !!(row.balance || row.spent)
   const query = search.trim().toLocaleLowerCase()
   const choices = table.filter(row => !keyed(row) && row.name.toLocaleLowerCase().includes(query))
+  const loading = (!rows || !directory) && !error && !keyError && !(hub.id && hub.unavailable)
   const warning = [keyError && 'Provider directory unavailable.', error].filter(Boolean).join('\n')
 
   return <section aria-labelledby="symphonai-providers">
@@ -155,14 +157,14 @@ export function ProvidersSettings({ keys }: { keys: ProviderKeys }) {
           onClick={() => { setSearch(''); setShowPicker(true) }}>+</Button>
       </div>
     </header>
-    {showPrices && <PricePopup providerIds={(directory ?? []).filter(row => row.priceConfigured).map(row => row.id)} close={() => setShowPrices(false)}/>}
-    {!rows && !error && <p role="status">Loading providers…</p>}
-    <div className="symphonai-settings-table-frame">
+    {showPrices && <PricePopup offline={!!hub.id && hub.unavailable} providerIds={(directory ?? []).filter(row => row.priceConfigured).map(row => row.id)} close={() => setShowPrices(false)}/>}
+    <LoadingStatus active={loading}>Loading providers</LoadingStatus>
+    <div className="symphonai-settings-table-frame" aria-busy={loading}>
       <table className="symphonai-settings-table">
         <thead><tr>
         {['Provider', 'Balance', 'Spent this month'].map(label => <th scope="col" key={label}>{label}</th>)}
         <th aria-label="Actions"/>
-      </tr></thead><tbody>
+      </tr></thead>{loading ? <SkeletonRows count={3} widths={['70%', '60%', '60%', '16px']}/> : <tbody>
         {table.filter(keyed).map(row => {
           const { name } = row
           const key = row.billingId && billingRef(row.billingId)
@@ -200,7 +202,7 @@ export function ProvidersSettings({ keys }: { keys: ProviderKeys }) {
             </SettingsActions>}</td>
           </tr>
         })}
-      </tbody></table>
+      </tbody>}</table>
     </div>
     {showPicker && <Modal open title="Add provider" closeLabel="Close provider picker" onClose={() => setShowPicker(false)} className="symphonai-settings-modal">
       <div className="symphonai-settings-provider-picker">

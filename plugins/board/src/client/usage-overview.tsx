@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Button, HoverCard, HoverCardGroup, IconChevronDownOutlineRegular, IconChevronRightOutlineRegular, SegmentedControl, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ComputerUsageOverview, UsageOverview, UsageRow } from '../../../../apps/shell/src/computer-contract.js'
+import { LoadingStatus, Skeleton, SkeletonRows } from './skeleton.js'
 import { computerBridge } from './computers.js'
 import { providerGroup, providerName } from './provider-keys.js'
 
@@ -156,6 +157,7 @@ export function UsageOverviewSettings() {
   }, [range])
   const pending = loading && !data
   return <div className="symphonai-settings">
+    <LoadingStatus active={pending}>Loading usage</LoadingStatus>
     <section className="symphonai-usage-overview" aria-label="Usage and spend" aria-busy={loading}>
       <header className="symphonai-settings-heading">
         <h3>Usage and spend</h3>
@@ -163,7 +165,22 @@ export function UsageOverviewSettings() {
       </header>
       <div className="symphonai-usage-overview" role="tabpanel" id={'symphonai-usage-range-' + range + '-panel'}
         aria-labelledby={'symphonai-usage-range-' + range}>
-        {data ? <UsageFigures reports={data.reports}/> : pending ? <p role="status">Loading…</p> : <p role="status">Usage unavailable</p>}
+        {data ? <UsageFigures reports={data.reports}/> : pending ? <>
+          <dl className="symphonai-usage-figures">
+            {['Cost', 'Tokens', 'Today'].map(label => <div key={label}>
+              <dt>{label}</dt><dd><Skeleton width="64px"/></dd>
+            </div>)}
+          </dl>
+          <div className="symphonai-usage-chart"><Skeleton height={144}/></div>
+          <div className="symphonai-usage-dates"><Skeleton width="48px"/><Skeleton width="48px"/></div>
+          <div className="symphonai-usage-legend"><Skeleton width="96px"/></div>
+          <div className="symphonai-settings-table-frame">
+            <table className="symphonai-settings-table symphonai-usage-table" aria-label="Usage by provider">
+              <thead><tr>{usageColumns.map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
+              <SkeletonRows count={3} widths={['48%', '48px', '64px']}/>
+            </table>
+          </div>
+        </> : <p role="status">Usage unavailable</p>}
       </div>
     </section>
   </div>

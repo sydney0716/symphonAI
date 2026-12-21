@@ -8,6 +8,7 @@ import { computerBridge, useComputerSnapshot } from './computers.js'
 import { AwakeSetting } from './awake.js'
 import { providerKeys, type ProviderKeys } from './provider-keys.js'
 import { ProvidersSettings } from './providers.js'
+import { LoadingStatus, Skeleton } from './skeleton.js'
 import { UsageOverviewSettings } from './usage-overview.js'
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
@@ -273,15 +274,23 @@ function RolesSettings({ form }: { form: RolesForm }) {
   const result = (control: string): ReactNode => feedback?.control === control
     ? feedback.failed ? <InlineWarning message={feedback.text}/> : <span role="status">Saved</span> : null
   const disabled = hub.unavailable || !!saving || (bridged ? !hubRoles : state.status !== 'ready' || !state.writable)
+  const loading = !(hub.id && hub.unavailable) && !catalogFailed &&
+    (state.status === 'loading' || (state.status === 'ready' && (!directory || (bridged && !hubRoles))))
   const reason = hub.unavailable ? (hub.remote && !remoteSettings() ? 'Managed by Home. Home is offline.' : 'Home is offline') : hub.remote && !remoteSettings() ? 'Managed by Home' : undefined
       return <section aria-labelledby="symphonai-settings-roles">
         <header className="symphonai-settings-heading"><h3 id="symphonai-settings-roles">Roles
           <InlineWarning message={state.status !== 'ready' && state.status !== 'loading' ? 'Settings are unavailable.'
             : catalogFailed || directory?.partial ? 'Some models could not be loaded. Unavailable choices fall back to Leader.' : undefined}/>
-        </h3>{state.status === 'loading' && <span role="status">Loading…</span>}</header>
-        <div className="symphonai-settings-table-frame"><table className="symphonai-settings-table"><thead><tr><th className="symphonai-settings-role-column" scope="col">Role</th><th scope="col">Model</th><th className="symphonai-settings-limit-column" scope="col">Limit</th></tr></thead>
+        </h3></header>
+        <LoadingStatus active={loading}>Loading roles</LoadingStatus>
+        <div className="symphonai-settings-table-frame" aria-busy={loading}><table className="symphonai-settings-table"><thead><tr><th className="symphonai-settings-role-column" scope="col">Role</th><th scope="col">Model</th><th className="symphonai-settings-limit-column" scope="col">Limit</th></tr></thead>
           <tbody>{roles.map(role => {
             const label = role[0].toUpperCase() + role.slice(1)
+            if (loading) return <tr key={role}>
+              <th scope="row">{label}</th>
+              <td><div className="symphonai-skeleton-control"><Skeleton width="128px"/></div></td>
+              <td><div className="symphonai-skeleton-control"><Skeleton width="24px"/></div></td>
+            </tr>
             const current = values[role].model
             const key = current === '' ? '' : modelKey(current)
             const selectedModel = catalog.get(key)

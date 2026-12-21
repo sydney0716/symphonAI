@@ -24,7 +24,7 @@ const colorKeys = {
   text: 'alias-label-primary', offline: 'alias-label-secondary', border: 'alias-border-l3',
   sidebar: 'alias-bg-layer-1', selected: 'alias-interactive-bg-active', disabled: 'alias-label-tertiary',
   link: 'alias-link', warning: 'alias-state-warn-label', success: 'alias-state-success-primary', problem: 'alias-state-error-primary', button: 'alias-button-primary-fill',
-  buttonText: 'alias-label-primary-foreground', backdrop: 'alias-bg-mask-drop',
+  buttonText: 'alias-label-primary-foreground', backdrop: 'alias-bg-mask-drop', skeleton: 'alias-bg-skeleton',
 }
 const colors = (source, keys) => Object.fromEntries(Object.entries(keys).map(([key, token]) => [key, resolve(source, '--dsw-' + token)]))
 const px = token => {

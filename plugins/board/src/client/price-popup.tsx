@@ -1,5 +1,6 @@
 import { hubSettings } from './hub-settings.js'
 import { Button, Input, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
+import { LoadingStatus, SkeletonRows } from './skeleton.js'
 import { SettingsWarning } from './settings-controls.js'
 import { useEffect, useState } from 'react'
 import { tokenFields } from '../prices.js'
@@ -12,7 +13,7 @@ const columns = [
 type Column = typeof columns[number][0]
 const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 8 })
 
-export function PricePopup({ providerIds, close }: { providerIds: string[]; close(): void }) {
+export function PricePopup({ providerIds, offline, close }: { providerIds: string[]; offline: boolean; close(): void }) {
   const [rows, setRows] = useState<PriceTableRow[]>()
   const [error, setError] = useState(false)
   const [search, setSearch] = useState('')
@@ -29,6 +30,7 @@ export function PricePopup({ providerIds, close }: { providerIds: string[]; clos
     }).catch(() => { if (!controller.signal.aborted) setError(true) })
     return () => controller.abort()
   }, [selection])
+  const loading = !rows && !error && !offline
   const name = (row: PriceTableRow) => row.tier ? `${row.name} (${row.tier})` : row.name
   const cell = (row: PriceTableRow, key: Column) => key === 'name' ? name(row)
     : key === 'providerName' ? row.providerName : row.prices[key]
@@ -45,19 +47,21 @@ export function PricePopup({ providerIds, close }: { providerIds: string[]; clos
     <Input data-modal-autofocus="" aria-label="Search prices" type="search" placeholder="Search models or providers" value={search}
       onChange={event => setSearch(event.currentTarget.value)}/>
     {error && <SettingsWarning message="Prices are unavailable."/>}
-    <div className="symphonai-settings-table-frame">
-      {error ? null : !rows ? <p role="status">Loading prices…</p>
-        : !visible?.length ? <p role="status">{rows.length ? 'No matching models.' : 'No models for configured API keys.'}</p>
+    <LoadingStatus active={loading}>Loading model prices</LoadingStatus>
+    <div className="symphonai-settings-table-frame" aria-busy={loading}>
+      {error || (!rows && offline) ? null
+        : rows && !visible?.length ? <p role="status">{rows.length ? 'No matching models.' : 'No models for configured API keys.'}</p>
         : <table className="symphonai-settings-table"><thead><tr>{columns.map(([key, label]) =>
           <th scope="col" key={key} aria-sort={sort.key === key ? sort.descending ? 'descending' : 'ascending' : undefined}>
-            <Button size="sm" onClick={() => setSort({ key, descending: sort.key === key && !sort.descending })}>{label}
+            <Button size="sm" disabled={loading} onClick={() => setSort({ key, descending: sort.key === key && !sort.descending })}>{label}
               {sort.key === key && <span aria-hidden="true">{sort.descending ? ' ↓' : ' ↑'}</span>}</Button></th>)}</tr></thead>
-          <tbody>{visible.map(row => <tr key={JSON.stringify([row.provider, row.model, row.tier])}>
+          {loading ? <SkeletonRows count={8} widths={['80%', '72%', '64%', '64%', '64%', '64%']}/> :
+          <tbody>{visible?.map(row => <tr key={JSON.stringify([row.provider, row.model, row.tier])}>
             {columns.map(([key]) => {
               const value = cell(row, key)
               return <td key={key}>{typeof value === 'number' ? '$' + number.format(value) : value ?? '—'}</td>
             })}
-          </tr>)}</tbody></table>}
+          </tr>)}</tbody>}</table>}
     </div>
   </Modal>
 }

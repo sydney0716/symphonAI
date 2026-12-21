@@ -3,6 +3,7 @@ import { Button, IconChevronDownOutlineRegular } from '@deepseek-ai/dsh-client-u
 import type { MemoryView } from '../memory.js'
 import { memoryScopes } from '../mobile/protocol.js'
 import { useHubSettings } from './hub-settings.js'
+import { LoadingStatus, SkeletonRows } from './skeleton.js'
 import { SettingsActions, SettingsMenuItem } from './settings-controls.js'
 
 type Scope = keyof MemoryView
@@ -26,15 +27,16 @@ async function memory(session: string, signal?: AbortSignal, removal?: { scope: 
 }
 
 function MemoryTable({ view, readOnly, remove }: {
-  view: MemoryView; readOnly: boolean; remove(scope: Scope, row: Row): void
+  view?: MemoryView; readOnly: boolean; remove(scope: Scope, row: Row): void
 }) {
   const [expanded, setExpanded] = useState<string>()
   const details = useId()
-  return <div className="symphonai-settings-table-frame">
+  return <div className="symphonai-settings-table-frame" aria-busy={!view}>
     <table className="symphonai-settings-table" aria-label="Saved memories">
       <thead><tr><th scope="col">Scope</th><th scope="col">Title</th><th scope="col">Updated</th>
         {!readOnly && <th scope="col" aria-label="Actions"/>}
       </tr></thead>
+      {!view ? <SkeletonRows count={3} widths={['64%', '72%', '48px', '16px']}/> :
       <tbody>{memoryScopes.flatMap(([scope, label]) => view[scope].map(row => {
         const key = scope + ':' + row.id
         const open = expanded === key
@@ -54,7 +56,7 @@ function MemoryTable({ view, readOnly, remove }: {
           </tr>
           {open && <tr><td id={id} colSpan={readOnly ? 3 : 4} className="symphonai-memory-text">{row.text}</td></tr>}
         </Fragment>
-      }))}</tbody>
+      }))}</tbody>}
     </table>
   </div>
 }
@@ -73,6 +75,7 @@ function MemorySection({ session, homeUnavailable }: { session: string; homeUnav
   const [refresh, setRefresh] = useState(0)
   const content = useId()
   const offline = snapshot?.offline === true || homeUnavailable
+  const loading = open && !snapshot && !error && !offline
   const count = snapshot ? snapshot.view.person.length + snapshot.view.project.length : undefined
 
   useEffect(() => {
@@ -115,9 +118,9 @@ function MemorySection({ session, homeUnavailable }: { session: string; homeUnav
     </Button></h2>
     <div className="symphonai-memory-content" id={content} hidden={!open}>
       {error && !(offline && error === 'Home is offline') && <p role="alert">{error}</p>}
-      {!snapshot && !error && <p role="status">Loading…</p>}
+      <LoadingStatus active={loading}>Loading memory</LoadingStatus>
       {count === 0 && <p>Nothing remembered yet. Tell the Leader what to remember.</p>}
-      {snapshot && count !== 0 && <MemoryTable view={snapshot.view} readOnly={offline}
+      {(loading || (snapshot && count !== 0)) && <MemoryTable view={snapshot?.view} readOnly={offline}
         remove={(scope, row) => { setError(''); setConfirm({ scope, row }) }}/>}
       {confirm && !offline && <div className="symphonai-memory-confirm" role="group" aria-label="Confirm removal">
         <p>Remove “{confirm.row.title}” from memory?</p>

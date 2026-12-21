@@ -1,11 +1,12 @@
 import { InlineWarning } from './inline-warning.js'
-import { IconFolderCloseRegular, IconFolderOpenRegular, StateDot } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconFolderCloseRegular, IconFolderOpenRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import { useEffect, useState, useRef, type ReactNode, type RefCallback } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type { PropsRuntime, SlotHookFactory } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { ComputerCatalog, ComputerSnapshot, ComputersBridge, ConversationRow } from '../../../../apps/shell/src/computer-contract.js'
+import { LoadingStatus, Skeleton } from './skeleton.js'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 
 type UseSectionScroller = () => { bindScrollerRef: RefCallback<HTMLElement> }
@@ -61,34 +62,50 @@ export function DirectoryPicker({ list, create, close }: {
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [listing, setListing] = useState<DirectoryListing>()
-  const [busy, setBusy] = useState(false)
+  const [browsing, setBrowsing] = useState(true)
+  const [delayed, setDelayed] = useState(false)
+  const [creating, setCreating] = useState(false)
+  const busy = browsing || creating
+  const placeholder = browsing && (!listing || delayed)
   const [error, setError] = useState('')
   const browse = async (path?: string) => {
-    setBusy(true)
+    setBrowsing(true)
+    setDelayed(false)
     setError('')
     try { setListing(await list(path)) }
     catch { setError('Could not read that directory.') }
-    finally { setBusy(false) }
+    finally { setBrowsing(false) }
   }
   useEffect(() => {
     dialog.current?.showModal()
     void browse()
   }, [])
+  useEffect(() => {
+    if (!browsing || !listing) return
+    const timer = setTimeout(() => setDelayed(true), 200)
+    return () => clearTimeout(timer)
+  }, [browsing, listing])
   return <dialog ref={dialog} aria-label="Select Workspace Directory" style={{ width: 'min(480px, 80vw)' }} onCancel={close}>
     <h3>Select Workspace Directory<InlineWarning message={error}/></h3>
-    <p>{listing?.path ?? 'Loading…'}</p>
-    <div style={{ maxHeight: '40vh', overflow: 'auto' }}>
-      {listing?.crumbs.slice(0, -1).at(-1) && <button type="button" disabled={busy}
-        onClick={() => { void browse(listing.crumbs.slice(0, -1).at(-1)?.path) }}>Parent directory</button>}
-      <ul>{listing?.entries.map(entry => <li key={entry.path}>
-        <button type="button" disabled={busy} onClick={() => { void browse(entry.path) }}>{entry.name}</button>
-      </li>)}</ul>
+    <LoadingStatus active={browsing}>Loading directory</LoadingStatus>
+    <div aria-busy={browsing} data-symphonai-directory-delayed={placeholder && delayed ? '' : undefined}>
+      <p>{placeholder ? <Skeleton width="64%"/> : listing?.path}</p>
+      <div className="symphonai-directory-list">
+        {placeholder ? <ul aria-hidden="true">{['64%', '48%', '56%', '36%', '52%'].map(width =>
+          <li key={width} className="symphonai-skeleton-control"><Skeleton width={width}/></li>)}</ul> : <>
+          {listing?.crumbs.slice(0, -1).at(-1) && <button type="button" disabled={busy}
+            onClick={() => { void browse(listing.crumbs.slice(0, -1).at(-1)?.path) }}>Parent directory</button>}
+          <ul>{listing?.entries.map(entry => <li key={entry.path}>
+            <button type="button" disabled={busy} onClick={() => { void browse(entry.path) }}>{entry.name}</button>
+          </li>)}</ul>
+        </>}
+      </div>
     </div>
     <button type="button" onClick={close}>Cancel</button>{' '}
     <button type="button" disabled={busy || !listing} onClick={() => {
       if (!listing) return
-      setBusy(true)
-      void create(listing.path).then(close, () => { setError('Could not add the workspace.'); setBusy(false) })
+      setCreating(true)
+      void create(listing.path).then(close, () => { setError('Could not add the workspace.'); setCreating(false) })
     }}>Open</button>
   </dialog>
 }
@@ -187,7 +204,8 @@ export function registerComputerTree(ctx: Context) {
     ctx.slots.inject('conversation.hero.frame', () => ctx.slots.register({
       name: 'conversation.hero.frame', id: 'symphonai-pending',
     }, function PendingConversation({ children }: { children: ReactNode }) {
-      const pending = useComputerSnapshot(bridge)?.pending
+      const snapshot = useComputerSnapshot(bridge)
+      const pending = snapshot?.pending
       useEffect(() => {
         if (!pending) return
         const signal = ctx.layout.beginNavigation()
@@ -198,9 +216,15 @@ export function registerComputerTree(ctx: Context) {
         return () => signal.removeEventListener('abort', cancel)
       }, [pending?.id])
       if (!pending) return children
-      return <div className="symphonai-pending-conversation" role="status" aria-busy="true">
-        <StateDot state="ongoing" size={20}/>
+      const loading = snapshot.computers.find(computer => computer.id === pending.owner)?.state !== 'offline'
+      return <div className="symphonai-pending-conversation">
         <span>{pending.title}</span>
+        <LoadingStatus active={loading}>Loading conversation</LoadingStatus>
+        {loading && <div className="symphonai-pending-messages" aria-busy="true">
+          <Skeleton width="40%" height={28}/>
+          <Skeleton width="76%"/>
+          <Skeleton width="58%"/>
+        </div>}
       </div>
     }))
   }

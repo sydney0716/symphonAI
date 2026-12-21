@@ -1,6 +1,7 @@
 import { CodeBlock } from '@deepseek-ai/dsh-client-ui-primitives'
 import { InlineWarning } from './inline-warning.js'
 import { useState } from 'react'
+import { LoadingStatus, Skeleton } from './skeleton.js'
 import type { DiffResult } from '../diff.js'
 
 export function Changes({ session, item }: { session: string; item: string }) {
@@ -30,10 +31,12 @@ export function Changes({ session, item }: { session: string; item: string }) {
   return <details onToggle={event => {
     if (event.currentTarget.open && !result && !loading) void load()
   }}>
-    <summary><span className="symphonai-split-line">
-      <span>Changes<InlineWarning message={error ? `Changes could not be loaded. ${error}` : undefined}/></span>
-      {loading && <span role="status">Loading…</span>}
-    </span></summary>
+    <summary>Changes<InlineWarning message={error ? `Changes could not be loaded. ${error}` : undefined}/></summary>
+    <LoadingStatus active={loading}>Loading changes</LoadingStatus>
+    {loading && <div aria-busy="true">
+      <div className="symphonai-skeleton-control"><Skeleton width="60%"/></div>
+      <div className="symphonai-skeleton-control"><Skeleton width="45%"/></div>
+    </div>}
     {result?.note && <p>{result.note}</p>}
     {result?.files.map((file, index) => {
       const counts = [file.added ? '+' + file.added : '', file.removed ? '−' + file.removed : ''].filter(Boolean).join(' ')

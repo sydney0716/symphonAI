@@ -16,7 +16,8 @@ export const themeTokens = {
     "problem": "rgb(236, 19, 19)",
     "button": "rgb(15, 17, 21)",
     "buttonText": "rgb(255, 255, 255)",
-    "backdrop": "rgba(255, 255, 255, 0.7)"
+    "backdrop": "rgba(255, 255, 255, 0.7)",
+    "skeleton": "rgba(0, 0, 0, 0.04)"
   },
   "dark": {
     "background": "rgb(21, 21, 23)",
@@ -34,7 +35,8 @@ export const themeTokens = {
     "problem": "rgb(242, 90, 90)",
     "button": "rgb(249, 250, 251)",
     "buttonText": "rgb(15, 17, 21)",
-    "backdrop": "rgba(39, 39, 48, 0.7)"
+    "backdrop": "rgba(39, 39, 48, 0.7)",
+    "skeleton": "rgba(255, 255, 255, 0.08)"
   },
   "spacing": {
     "xs": 4,

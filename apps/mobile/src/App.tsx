@@ -7,6 +7,7 @@ import { get, post } from './api'
 import Chat from './Chat'
 import ConversationPanel from './ConversationPanel'
 import { offlineText, routeKey, useMobile, type Mobile, type Route } from './model'
+import { ListSkeleton } from './Skeleton'
 import { transport } from './platform'
 import PreviewPage from './PreviewPage'
 import { Action, Bar, Body, Row, Theme, themes, useTheme } from './ui'
@@ -330,7 +331,8 @@ function PairedApp({ address, onAddress, background }: { address?: string; onAdd
             <ScrollView contentContainerStyle={{ padding: theme.spacing.md }}>
               {model.devices.map(device => <Row key={device.id} title={device.title} offline={!model.isOnline(device.id)} disabled={!model.isOnline(device.id)}
                 value={!model.isOnline(device.id) ? 'Offline' : '›'} onPress={() => go({ kind: 'workspace', computer: device.id })} />)}
-              {!model.devices.length ? <Body padded>Loading devices…</Body> : null}
+              {model.loadingDevices ? <ListSkeleton label="Loading devices" valueColumn/> :
+                !model.devices.length && !model.connected ? <Body padded>Offline</Body> : null}
             </ScrollView>
           </> : null}
           {!settings && screen.kind === 'workspace' ? <>
@@ -339,7 +341,9 @@ function PairedApp({ address, onAddress, background }: { address?: string; onAdd
               {model.trees[screen.computer]?.map(({ workspace }) => <Row key={workspace.id} title={workspace.title}
                 disabled={!model.isOnline(screen.computer)} onPress={() => open({ computer: screen.computer,
                   id: `new-${workspace.id}`, workspace: workspace.id, title: 'New conversation' })} />)}
-              {!model.trees[screen.computer] ? <Body padded>{model.catalogErrors[screen.computer] ?? 'Loading workspaces…'}</Body> : null}
+              {!model.trees[screen.computer] ? model.catalogErrors[screen.computer] ?
+                <Body padded>{model.catalogErrors[screen.computer]}</Body> : !model.isOnline(screen.computer) ?
+                  <Body padded>{offlineText(screen.computer)}</Body> : <ListSkeleton key={screen.computer} label="Loading workspaces"/> : null}
             </ScrollView>
           </> : null}
           {!settings && screen.kind === 'previews' ? <>

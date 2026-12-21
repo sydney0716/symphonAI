@@ -6,6 +6,7 @@ import type { RoadmapWork } from '../read-work.js'
 import type { UsageResponse } from '../usage.js'
 import type { WorkResponse } from '../work.js'
 import { useWorkDetails } from './lanes.js'
+import { LoadingStatus, Skeleton } from './skeleton.js'
 import { TeamIcon } from './team.js'
 import { roadmapWorkState, workStateColor } from './presentation.js'
 
@@ -43,6 +44,7 @@ export function RoadmapTab({ sessionId, snapshot, running, usage, backToAgents }
   backToAgents(): void
 }) {
   const { view, error } = useRoadmap(sessionId)
+  const loading = !view && !error
   const panel = useRef<HTMLElement>(null)
   const details = useWorkDetails({ session: sessionId, snapshot, running, usage, view, panel, backToAgents })
   const work = (row: RoadmapWork) => {
@@ -57,7 +59,14 @@ export function RoadmapTab({ sessionId, snapshot, running, usage, backToAgents }
   return <section className="symphonai-agents-panel symphonai-roadmap" aria-label="Roadmap" ref={panel}>
     <h2>{view?.project.split(/[\\/]/u).filter(Boolean).at(-1) ?? 'Roadmap'}<InlineWarning message={error}/></h2>
     {!!view?.skipped && <p role="status">Work could not be loaded from {view.skipped} {view.skipped === 1 ? 'conversation' : 'conversations'}.</p>}
+    <LoadingStatus active={loading && !details.detail}>Loading roadmap</LoadingStatus>
     {details.detail ?? <>
+    {loading && <div aria-busy="true">
+      {['40%', '52%', '36%'].map(width => <article key={width} className="symphonai-work-entry" aria-hidden="true">
+        <h3><Skeleton width={width}/></h3>
+        <p><Skeleton width="80%"/></p>
+      </article>)}
+    </div>}
     {view?.phases.length === 0 && <p>No roadmap yet. Ask Leader to plan the phases with you.</p>}
     {view?.phases.map(phase => {
       const run = phase.runs?.at(-1)

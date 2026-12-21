@@ -32,6 +32,7 @@ export const offlineText = (id: Computer) => id === 'mac' ? 'This Mac is offline
 export function useMobile(address: string | undefined) {
   const [route, setRoute] = useState<Route | undefined>(previousRoute)
   const [devices, setDevices] = useState<Device[]>([])
+  const [devicesLoaded, setDevicesLoaded] = useState(false)
   const [trees, setTrees] = useState<Partial<Record<Computer, Tree[]>>>({})
   const [catalogErrors, setCatalogErrors] = useState<Partial<Record<Computer, string>>>({})
   const [decisions, setDecisions] = useState<Record<string, Pending>>({})
@@ -39,7 +40,7 @@ export function useMobile(address: string | undefined) {
   const [teams, setTeams] = useState<Record<string, Agents>>({})
   const [transcripts, setTranscripts] = useState<Record<string, Transcript>>({})
   const [failed, setFailed] = useState<Record<string, string>>({})
-  const [connected, setConnected] = useState(false)
+  const [connected, setConnected] = useState<boolean>()
   const [error, setError] = useState('')
   const [revision, setRevision] = useState(0)
   const [draft, setDraft] = useState(() => route ? transport.loadDraft(routeKey(route)) : '')
@@ -80,6 +81,7 @@ export function useMobile(address: string | undefined) {
         if (done || !online) return
         currentDevices.current = devices
         setDevices(devices)
+        setDevicesLoaded(true)
         setError(value => value === 'Reconnecting…' ? '' : value)
         const catalog = async (owner: Device) => {
           const { workspaces } = await get(ownerPath(owner.id, 'workspaces'))
@@ -195,7 +197,7 @@ export function useMobile(address: string | undefined) {
     }
   }, [address])
 
-  const isOnline = (owner: Computer) => connected && devices.some(device => device.id === owner && device.state === 'connected')
+  const isOnline = (owner: Computer) => !!connected && devices.some(device => device.id === owner && device.state === 'connected')
   const transcript = route && !route.workspace ? transcripts[routeKey(route)] : undefined
   const edit = (text: string) => {
     setDraft(text)
@@ -270,6 +272,6 @@ export function useMobile(address: string | undefined) {
   }
   const team = route ? teams[`${route.computer}:${route.parent ?? route.id}`] : undefined
   return { route, select, devices, trees, catalogErrors, decisions: Object.values(decisions), previews, transcript, team, failed: route ? failed[routeKey(route)] : '', revision,
-    connected, isOnline, error, draft, edit, submitting, send, stop, older, loadingOlder, answer }
+    connected: !!connected, loadingDevices: !devicesLoaded && connected !== false && !error, isOnline, error, draft, edit, submitting, send, stop, older, loadingOlder, answer }
 }
 export type Mobile = ReturnType<typeof useMobile>
