@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import type { NotchActivity, NotchPreferences } from './computer-contract.js'
+import type { PlanUsageRow } from './plan-usage.js'
 
 export const notchBundle = 'SymphonAI Notch.app'
 const executable = 'Contents/MacOS/SymphonAI Notch'
@@ -83,6 +84,7 @@ export class NotchHelper {
   private sounds = false
   private focused = false
   private state = JSON.stringify({ type: 'state', sessions: [] })
+  private usage = JSON.stringify({ type: 'plan-usage', plans: [] })
 
   constructor(private readonly packagedResources: string | undefined, private readonly open: (device: string, conversation: string, reveal?: string) => void) {}
 
@@ -101,6 +103,13 @@ export class NotchHelper {
     if (this.focused === focused) return
     this.focused = focused
     this.write(JSON.stringify({ type: 'focus', focused }))
+  }
+
+  setPlanUsage(plans: PlanUsageRow[]) {
+    const usage = JSON.stringify({ type: 'plan-usage', plans })
+    if (usage === this.usage) return
+    this.usage = usage
+    this.write(usage)
   }
 
   update(sessions: IslandSession[], recent: IslandRecent[] = []) {
@@ -205,6 +214,7 @@ export class NotchHelper {
       this.write(JSON.stringify({ type: 'focus', focused: this.focused }))
       this.write(JSON.stringify({ type: 'preferences', sounds: this.sounds }))
       this.write(this.state)
+      this.write(this.usage)
       for (const [id, alert] of this.alerts) {
         this.write(JSON.stringify(this.emitted.has(id) ? { ...alert, quiet: true } : alert))
         this.emitted.add(id)

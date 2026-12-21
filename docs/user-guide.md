@@ -69,3 +69,5 @@ Use **Pick** to select an element and write a note. Select **Include screenshot*
 The notch island shows while SymphonAI is in the background and hides when a SymphonAI window is focused. On the left, ♫ is followed by Q for questions, P for problems, and D for finished phases when those states are present. On the right, a spinner appears while conversations run, with a count when two or more are running.
 
 Hover to see questions, problems, finished phases, running conversations, and up to five conversations touched in the last two hours. Click a row to open its conversation. Native full screen hides the island. The island moves to an external display when one is connected. On a display without a notch, it appears at the top center. In **Settings → SymphonAI**, use **Notch island** to turn it on or off and **Sounds** to enable alerts.
+
+Below the conversations, the notch shows how much is left and when each 5-hour and weekly window resets for your signed-in Claude, Codex, and Gemini plans.

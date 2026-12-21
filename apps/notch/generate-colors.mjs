@@ -4,6 +4,7 @@ import { darkColors } from '../mobile/scripts/generate-theme.mjs'
 const palette = darkColors({
   badge: 'alias-interactive-bg-active',
   text: 'alias-label-primary',
+  usageTrack: 'alias-border-l3',
   warning: 'alias-state-warn-label',
   error: 'alias-state-error-primary',
   success: 'alias-state-success-primary',

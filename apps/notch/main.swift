@@ -70,10 +70,32 @@ struct Notice: Equatable, Identifiable {
     var id: String { [device, conversation, key].joined(separator: ":") }
 }
 
+struct PlanUsage: Decodable, Identifiable {
+    struct Window: Decodable {
+        let usedPercent: Double
+        let resetsAt: Double?
+        var reset: Date? { resetsAt.map { Date(timeIntervalSince1970: $0 / 1000) } }
+        var valid: Bool {
+            (0...100).contains(usedPercent) && resetsAt.map { $0.isFinite && $0 > 0 } != false
+        }
+    }
+
+    static let order = ["Claude", "Codex", "Gemini"]
+    let plan: String
+    let fiveHour: Window?
+    let weekly: Window?
+    var id: String { plan }
+    var valid: Bool {
+        Self.order.contains(plan) && (fiveHour != nil || weekly != nil)
+            && fiveHour?.valid != false && weekly?.valid != false
+    }
+}
+
 struct Envelope: Decodable {
     let type: String
     let sessions: [Conversation]?
     let recent: [RecentConversation]?
+    let plans: [PlanUsage]?
     let sounds: Bool?
     let focused: Bool?
     let kind: AlertKind?
@@ -105,6 +127,7 @@ struct OpenMessage: Encodable {
     @Published var sessions: [Conversation] = []
     @Published var recent: [RecentConversation] = []
     @Published var notices: [Notice] = []
+    @Published var plans: [PlanUsage] = []
     @Published var popout: Notice?
     @Published var hovered = false
     @Published var gap: CGFloat = 0
@@ -118,6 +141,8 @@ struct OpenMessage: Encodable {
         return Array(recent.lazy.filter { !occupied.contains($0.id) }.prefix(5))
     }
     var visibleRows: Int { min(max(1, notices.count + sessions.count + recentRows.count), 8) }
+    var conversationHeight: CGFloat { CGFloat(visibleRows * 27 + 8) }
+    var planHeight: CGFloat { plans.isEmpty ? 0 : CGFloat(plans.count * 28 + 8) }
 
     func open(_ session: Conversation) {
         open(device: session.device, conversation: session.conversation, key: nil)
@@ -187,8 +212,24 @@ struct IslandView: View {
                                 .frame(maxWidth: .infinity, minHeight: 27, alignment: .leading)
                         }
                     }.padding(.vertical, 4)
-                }.frame(width: model.expandedWidth, height: CGFloat(model.visibleRows * 27 + 8))
+                }.frame(width: model.expandedWidth, height: model.conversationHeight)
                 .transition(.opacity)
+                if !model.plans.isEmpty {
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        VStack(spacing: 0) {
+                            ForEach(model.plans) { plan in
+                                HStack(spacing: 8) {
+                                    Text(plan.plan).frame(width: 56, alignment: .leading)
+                                    usage("5h", spokenLabel: "5 hours", plan.fiveHour, now: context.date)
+                                    usage("Week", spokenLabel: "Week", plan.weekly, now: context.date)
+                                }.frame(height: 28)
+                            }
+                        }
+                    }.font(.callout)
+                        .padding(.horizontal, 16)
+                        .frame(width: model.expandedWidth, height: model.planHeight, alignment: .top)
+                        .transition(.opacity)
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -196,6 +237,47 @@ struct IslandView: View {
         .animation(reduceMotion ? nil : .easeOut(duration: model.hovered ? 0.34 : 0.16), value: model.hovered)
         .animation(reduceMotion ? nil : .easeOut(duration: model.popout == nil ? 0.16 : 0.34), value: model.popout)
         .preferredColorScheme(.dark)
+    }
+
+    @ViewBuilder
+    private func usage(_ label: String, spokenLabel: String, _ window: PlanUsage.Window?, now: Date) -> some View {
+        if let window {
+            let left = 100 - Int(window.usedPercent.rounded())
+            let fractionLeft = Double(left) / 100
+            let percent = fractionLeft.formatted(.percent.precision(.fractionLength(0)))
+            let time = resetTime(window.reset, now: now)
+            let spokenReset = time.map { ", resets in \($0.spoken)" } ?? ""
+            VStack(spacing: 4) {
+                HStack(spacing: 4) {
+                    Text("\(label) \(percent)")
+                    Spacer(minLength: 0)
+                    if let time { Text(time.short) }
+                }.lineLimit(1)
+                GeometryReader { geometry in
+                    Rectangle().fill(NotchColors.usageTrack)
+                        .overlay(alignment: .leading) {
+                            Rectangle().fill(NotchColors.text)
+                                .frame(width: geometry.size.width * fractionLeft)
+                        }
+                }.frame(height: 3)
+            }.frame(maxWidth: .infinity)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(spokenLabel), \(left) percent left\(spokenReset)")
+        } else {
+            Spacer(minLength: 0).accessibilityHidden(true)
+        }
+    }
+
+    private func resetTime(_ date: Date?, now: Date) -> (short: String, spoken: String)? {
+        guard let date, let minutes = Int(exactly: max(0, date.timeIntervalSince(now) / 60).rounded(.down)) else { return nil }
+        let hours = minutes / 60
+        if hours >= 24 {
+            let days = hours / 24
+            let remainder = hours % 24
+            return ("\(days)d \(remainder)h", "\(days) day\(days == 1 ? "" : "s") \(remainder) hour\(remainder == 1 ? "" : "s")")
+        }
+        let remainder = minutes % 60
+        return ("\(hours)h \(remainder)m", "\(hours) hour\(hours == 1 ? "" : "s") \(remainder) minute\(remainder == 1 ? "" : "s")")
     }
 
     private var header: some View {
@@ -269,7 +351,7 @@ private extension NSScreen {
 
 @MainActor final class Island: NSObject, NSApplicationDelegate {
     private let model = IslandModel()
-    private let panel = NotchPanel(contentRect: CGRect(x: 0, y: 0, width: 480, height: 360),
+    private let panel = NotchPanel(contentRect: CGRect(x: 0, y: 0, width: 480, height: 416),
                                    styleMask: [.borderless, .nonactivatingPanel],
                                    backing: .buffered, defer: true)
     private let mask = CAShapeLayer()
@@ -330,6 +412,10 @@ private extension NSScreen {
                   recent.count <= 256, recent.allSatisfy(\.valid), Set(recent.map(\.id)).count == recent.count else { return }
             model.sessions = sessions.sorted { $0.activeAt > $1.activeAt }
             model.recent = recent.sorted { $0.updatedAt > $1.updatedAt }
+        case "plan-usage":
+            guard let plans = envelope.plans, plans.count <= PlanUsage.order.count,
+                  plans.allSatisfy(\.valid), Set(plans.map(\.id)).count == plans.count else { return }
+            model.plans = PlanUsage.order.compactMap { name in plans.first { $0.plan == name } }
         case "preferences":
             if let value = envelope.sounds { sounds = value }
         case "focus":
@@ -515,7 +601,7 @@ private extension NSScreen {
         }
 
         let expanded = model.hovered || model.popout != nil
-        let bodyHeight = (model.hovered ? CGFloat(model.visibleRows * 27 + 8) : 0)
+        let bodyHeight = (model.hovered ? model.conversationHeight + model.planHeight : 0)
             + (model.popout == nil ? 0 : 27)
         resizeIsland(to: CGSize(width: expanded ? expandedWidth : width, height: cap + bodyHeight), radius: expanded ? 22 : 12)
         let hitPath = mask.presentation()?.path ?? mask.path

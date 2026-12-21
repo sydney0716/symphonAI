@@ -11,6 +11,7 @@ import { installPreview, registerPreviewIpc } from './preview.js'
 import { Harness } from './harness.js'
 import { NotchHelper, islandSessions, parseNotchActivity } from './notch.js'
 import { atSymphonAI, NotchAlerts } from './notch-alerts.js'
+import { PlanUsage } from './plan-usage.js'
 import { memoryChannel } from './memory-channel.js'
 import { HomeOwnershipError } from './home-data.js'
 import { localComputer, readComputers, saveComputers, sshAliases, type Computers } from './computers.js'
@@ -185,6 +186,8 @@ async function run() {
     window.focus()
     app.focus({ steal: true })
   })
+  const planUsage = new PlanUsage(app.isPackaged ? join(process.resourcesPath, 'runtime', 'bin', 'node') : 'node',
+    app.getVersion(), join(app.getPath('home'), 'Library', 'Logs', 'SymphonAI'), rows => notch.setPlanUsage(rows))
   const symphonaiFocused = () => BrowserWindow.getFocusedWindow() !== null
   const updateNotchFocus = () => notch.setFocused(symphonaiFocused())
   app.on('browser-window-focus', updateNotchFocus)
@@ -213,6 +216,7 @@ async function run() {
     }))))
   }
   notch.preferences(notchPreferences)
+  if (notchPreferences.enabled) planUsage.start()
 
   Menu.setApplicationMenu(Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }]))
   registerPreviewIpc(contents => senderMachine.get(contents)?.preview)
@@ -827,8 +831,11 @@ async function run() {
         await writeFile(staged, JSON.stringify(next), { mode: 0o600 })
         try { await rename(staged, notchFile) } finally { await rm(staged, { force: true }) }
         notchPreferences = next
+        if (quitting) return
         if (!next.enabled) for (const machine of machines.values()) disconnectNotch(machine)
         notch.preferences(next)
+        if (next.enabled) planUsage.start()
+        else void planUsage.stop()
         publishNotch()
       })
       notchWrites = job
@@ -979,6 +986,7 @@ async function run() {
     clearInterval(notchTimer)
     clearInterval(presenceTimer)
     const stopNotch = notch.stop()
+    const stopPlanUsage = planUsage.stop()
     memory.close()
     clearTimeout(pollTimer)
     for (const machine of machines.values()) {
@@ -986,7 +994,7 @@ async function run() {
       machine.remote?.dispose()
       detach(machine)
     }
-    void Promise.allSettled([local.dispose(), stopNotch]).finally(() => rm(mobileDirectory, { recursive: true, force: true }))
+    void Promise.allSettled([local.dispose(), stopNotch, stopPlanUsage]).finally(() => rm(mobileDirectory, { recursive: true, force: true }))
       .finally(() => { quitAllowed = true; app.quit() })
   })
   process.on('SIGTERM', () => app.quit())

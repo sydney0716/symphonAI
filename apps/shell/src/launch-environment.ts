@@ -10,8 +10,9 @@ export function launchEnvironment(source: NodeJS.ProcessEnv = process.env): Node
     .map(name => [name, source[name]]))
 }
 
-export function loginEnvironment(node: string, warn: () => void): Promise<NodeJS.ProcessEnv> {
+export function loginEnvironment(node: string, warn: () => void, signal?: AbortSignal): Promise<NodeJS.ProcessEnv> {
   const current = launchEnvironment()
+  if (signal?.aborted) return Promise.resolve(current)
   const marker = `symphonai-${randomUUID()}`
   const probe = `const env = Object.fromEntries(Object.keys(process.env).filter(key => ${allowed}.test(key)).map(key => [key, process.env[key]])); process.stdout.write('\\n${marker}\\n' + JSON.stringify(env) + '\\n${marker}\\n')`
   const frame = `\n${marker}\n`
@@ -35,13 +36,16 @@ export function loginEnvironment(node: string, warn: () => void): Promise<NodeJS
       if (finished) return
       finished = true
       clearTimeout(timeout)
-      if (!environment) {
+      signal?.removeEventListener('abort', abort)
+      if (!environment || signal) {
         if (shell.pid) { try { process.kill(-shell.pid, 'SIGKILL') } catch { /* Already exited. */ } }
         shell.stdout.destroy()
       }
-      resolve(environment ?? fallback())
+      resolve(environment ?? (signal?.aborted ? current : fallback()))
     }
+    const abort = () => finish()
     const timeout = setTimeout(finish, 10_000)
+    signal?.addEventListener('abort', abort, { once: true })
     shell.stdout.setEncoding('utf8').on('data', chunk => {
       output += chunk
       if (output.length > 131_072) finish()
