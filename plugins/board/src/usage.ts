@@ -5,13 +5,21 @@ import { modelKey, type ModelRoute } from './roles.js'
 import { builtInPrice, officialPrice, tokenFields } from './prices.js'
 import { currentLivePrices, startLivePrices } from './live-prices.js'
 import { phaseRunFor, type BoardSnapshot, type Entry } from './work.js'
+import { isCliProvider, readCliUsage, type CliUsageRecord } from './cli-usage.js'
 
 export { tokenFields } from './prices.js'
 export type Prices = Partial<Record<typeof tokenFields[number], number>>
 export type PriceOverride = ModelRoute & { prices: Prices }
 export type PriceSource = { kind: 'override' | 'catalog' } | { kind: 'built-in'; source: string; as_of: string }
 type ModelPrices = { prices: Prices; sources: Partial<Record<typeof tokenFields[number], PriceSource>> }
-export type UsageTotal = Required<Prices> & { steps: number; unknownSteps: number; estimated: number | null; priceSources: PriceSource[] }
+export type UsageTotal = Required<Prices> & {
+  steps: number
+  unknownSteps: number
+  estimated: number | null
+  priceSources: PriceSource[]
+  planSteps?: number
+  planTokens?: number
+}
 export type ModelUsage = ModelRoute & UsageTotal
 export type RoleModelUsage = ModelUsage & { role: string }
 export type PhaseRunUsage = UsageTotal & { byRoleModel: RoleModelUsage[] }
@@ -31,6 +39,8 @@ export function addUsage(total: UsageTotal, value: UsageTotal): void {
   total.steps += value.steps
   total.unknownSteps += value.unknownSteps
   total.estimated = total.estimated === null || value.estimated === null ? null : total.estimated + value.estimated
+  if (value.planSteps) total.planSteps = (total.planSteps ?? 0) + value.planSteps
+  if (value.planTokens) total.planTokens = (total.planTokens ?? 0) + value.planTokens
   for (const source of value.priceSources) addPriceSource(total.priceSources, source)
 }
 
@@ -167,6 +177,19 @@ export function stepUsage(event: Assistant, rates: ModelPrices): UsageTotal {
   return value
 }
 
+function cliStepUsage(record: CliUsageRecord): UsageTotal {
+  const value = emptyUsage()
+  value.steps = 1
+  value.planSteps = 1
+  let sum = 0
+  for (const field of tokenFields) {
+    value[field] = record[field]
+    sum += record[field]
+  }
+  value.planTokens = sum
+  return value
+}
+
 export const routeFor = (event: Assistant): ModelRoute => {
   const { provider, model } = event.data.message.source
   return { provider, model }
@@ -253,7 +276,9 @@ export async function conversationUsage(ctx: Context, root: SessionId, snapshot:
     }
   }))
   const logs = [leader, ...children.filter(log => log !== undefined)]
-  const price = await loadPrices(ctx, logs.flatMap(log => modelSteps(log).map(routeFor)), overrides)
+  const cliLogs = new Map(await Promise.all(logs.map(async log =>
+    [log.session.id, log.session.id === root ? [] : await readCliUsage(log.session.id)] as const)))
+  const price = await loadPrices(ctx, logs.flatMap(log => modelSteps(log).map(routeFor).filter(route => !isCliProvider(route.provider))), overrides)
   const items = new Map(snapshot.agents.flatMap(agent => agent.entries.map(entry => [itemId(entry), emptyUsage()] as const)))
   const roles = new Map<string, UsageTotal>()
   const models = new Map<string, ModelUsage>()
@@ -262,6 +287,20 @@ export async function conversationUsage(ctx: Context, root: SessionId, snapshot:
   const phaseRuns = new Map<string, { total: UsageTotal; rows: Map<string, RoleModelUsage> }>()
   for (const phaseRun of snapshot.phaseRuns ?? []) phaseRuns.set(phaseRun.id, { total: emptyUsage(), rows: new Map() })
   const total = emptyUsage()
+  const recordUsage = (role: string, item: string, phaseRunId: string | undefined, route: ModelRoute, usage: UsageTotal) => {
+    const key = modelKey(route)
+    if (!items.has(item)) items.set(item, emptyUsage())
+    if (!roles.has(role)) roles.set(role, emptyUsage())
+    if (!models.has(key)) models.set(key, { ...route, ...emptyUsage() })
+    for (const group of [total, items.get(item)!, roles.get(role)!, models.get(key)!]) addUsage(group, usage)
+    const phaseRun = phaseRunId ? phaseRuns.get(phaseRunId) : undefined
+    if (phaseRun) {
+      const row = JSON.stringify([role, key])
+      if (!phaseRun.rows.has(row)) phaseRun.rows.set(row, { role, ...route, ...emptyUsage() })
+      addUsage(phaseRun.total, usage)
+      addUsage(phaseRun.rows.get(row)!, usage)
+    }
+  }
   for (const log of logs) {
     const owner = owners.get(log.session.id)
     const isLeader = log.session.id === root
@@ -269,6 +308,8 @@ export async function conversationUsage(ctx: Context, root: SessionId, snapshot:
     const starts = isLeader ? [] : childAssignments(log, owner?.entries ?? [], root)
     let delivery = 0
     for (const event of modelSteps(log)) {
+      const route = routeFor(event)
+      if (isCliProvider(route.provider)) continue
       const time = event.time
       while (starts[delivery] && (starts[delivery].seq !== undefined
         ? starts[delivery].seq! < event.seq : starts[delivery].time <= time)) delivery++
@@ -278,20 +319,17 @@ export async function conversationUsage(ctx: Context, root: SessionId, snapshot:
         ? plan ? planPhaseRuns.get(plan.id) : windows.phaseRuns.filter(window => window.start <= time && time < window.end).sort((a, b) => b.start - a.start)[0]?.id
         : phaseRunFor(snapshot, entry)?.id
       const item = plan?.id ?? (entry ? itemId(entry) : isLeader ? phaseRunId ? `${phaseRunId}:leader` : 'leader' : `${log.session.id}:unassigned`)
-      const route = routeFor(event)
-      const key = modelKey(route)
       const usage = stepUsage(event, price(route, promptTokens(event)))
-      if (!items.has(item)) items.set(item, emptyUsage())
-      if (!roles.has(role)) roles.set(role, emptyUsage())
-      if (!models.has(key)) models.set(key, { ...route, ...emptyUsage() })
-      for (const group of [total, items.get(item)!, roles.get(role)!, models.get(key)!]) addUsage(group, usage)
-      const phaseRun = phaseRunId ? phaseRuns.get(phaseRunId) : undefined
-      if (phaseRun) {
-        const row = JSON.stringify([role, key])
-        if (!phaseRun.rows.has(row)) phaseRun.rows.set(row, { role, ...route, ...emptyUsage() })
-        addUsage(phaseRun.total, usage)
-        addUsage(phaseRun.rows.get(row)!, usage)
-      }
+      recordUsage(role, item, phaseRunId, route, usage)
+    }
+    let cliDelivery = 0
+    for (const record of cliLogs.get(log.session.id) ?? []) {
+      while (starts[cliDelivery] && starts[cliDelivery].time <= record.time) cliDelivery++
+      const entry = starts[cliDelivery - 1]?.entry
+      const phaseRunId = phaseRunFor(snapshot, entry)?.id
+      const item = entry ? itemId(entry) : `${log.session.id}:unassigned`
+      const route = { provider: record.provider, model: record.model }
+      recordUsage(role, item, phaseRunId, route, cliStepUsage(record))
     }
   }
   return { total, items: Object.fromEntries(items), roles: Object.fromEntries(roles), models: [...models.values()], phaseRuns: Object.fromEntries([...phaseRuns].map(([id, phaseRun]) => [id, { ...phaseRun.total, byRoleModel: [...phaseRun.rows.values()] }])) }

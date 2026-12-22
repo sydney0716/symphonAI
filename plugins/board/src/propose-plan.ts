@@ -7,7 +7,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { readableToolInput, validateSizes } from './limits.js'
 import { nextPlanId, numbered, specSections, type Entry } from './work.js'
 import { proposedPlanSchema } from './plans.js'
-import { batchFor } from './reviews.js'
+import { batchFor } from './messages.js'
 import type {} from './index.js'
 const field = (required = false) => ({ type: 'string' as const, ...(required ? { required: true as const } : {}) })
 const strings = (required = false) => ({ type: 'array' as const, ...(required ? { required: true as const } : {}), items: { type: 'string' as const } })
@@ -62,6 +62,11 @@ export function registerProposals(ctx: Context): void {
         if (!questions) throw new Error('The question service is unavailable, so the plan cannot be shown. Try again later.')
         validateSizes(args)
         const input = proposedPlanSchema.parse(args), store = ctx.symphonaiBoard.store
+        const limit = ctx.symphonaiBoard.roles.settings().implementer.limit
+        const slotModels = await ctx.symphonaiBoard.roles.slotModels(leader.id, await store.read(leader.id))
+        if (!Array.from({ length: limit }, (_, index) => index + 1).some(slot => slotModels[String(slot)] !== '')) {
+          throw new Error('Every Implementer slot is set to None. Ask the person to choose a model in the Agents panel.')
+        }
         const plan = { ...input, setup: input.setup ?? await projectSetup(ctx, leader.id) }
         const phase = await planningPhase(ctx, leader.id)
         let approvedPhase = phase

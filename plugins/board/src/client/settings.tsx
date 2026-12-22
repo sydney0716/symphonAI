@@ -16,10 +16,9 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { NotchActivity, NotchPreferences } from '../../../../apps/shell/src/computer-contract.js'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
-import { roles, roleDefaults, modelKey, type ModelChoice, type RoleSettings } from '../roles.js'
+import { roles, roleDefaults, type RoleSettings } from '../roles.js'
 
 type Settings = { roles: RoleSettings }
-type CatalogModel = ModelChoice
 type RolesForm = ConfigForm<Settings>
 function ComputerSettings() {
   const bridge = computerBridge()
@@ -108,7 +107,7 @@ function registerNotchActivity(ctx: Context) {
     const publish = () => {
       const { byId, ids, projectionsBySession } = sessions.getSnapshot()
       const preset = (id: SessionId) => projectionsBySession[id]?.values.agentPreset ?? byId[id]?.projectionValues?.agentPreset
-      const labels = new Map<string, NotchActivity['label']>([['leader', 'Leader'], ['implementer', 'Imp'], ['reviewer', 'Rev']])
+      const labels = new Map<string, NotchActivity['label']>([['leader', 'Leader'], ['implementer', 'Imp']])
       const children = new Map<SessionId, { root: SessionId; label?: string }>()
       for (const id of ids) {
         for (const child of projectionsBySession[id]?.values.subagentCatalog ?? []) {
@@ -124,7 +123,7 @@ function registerNotchActivity(ctx: Context) {
         const root = parent ?? row.id
         const owner = byId[root]
         const kind = preset(row.id)
-        const namedRole = related?.label?.match(/^(implementer|reviewer)\b/i)?.[1].toLowerCase()
+        const namedRole = related?.label?.match(/^(implementer)\b/i)?.[1].toLowerCase()
         const label = labels.get(kind ?? namedRole ?? '')
         if (!label || !owner || (!parent && kind !== 'leader') || (parent && preset(root) !== 'leader')) continue
         const since = started.get(row.id) ?? Date.now()
@@ -200,38 +199,24 @@ function RolesSettings({ form }: { form: RolesForm }) {
   const writing = useRef(false)
   const [saving, setSaving] = useState<string>()
   const [feedback, setFeedback] = useState<{ control: string; text: string; failed?: boolean }>()
-  const [directory, setDirectory] = useState<{ models: CatalogModel[]; partial: boolean }>()
-  const [catalogFailed, setCatalogFailed] = useState(false)
   useEffect(() => {
+    if (!bridged) return
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout>
     const load = async () => {
       try {
-        const [value, settings] = await Promise.all([
-          hubSettings<{ models: CatalogModel[]; partial: boolean }>('/symphonai/models', undefined, controller.signal),
-          bridged ? hubSettings<{ 'symphonai-board'?: Settings }>('/symphonai/shared-settings', undefined, controller.signal) : undefined,
-        ])
-        if (!controller.signal.aborted && settings) setHubRoles(settings['symphonai-board']?.roles ?? roleDefaults())
-        if (!Array.isArray(value.models)) throw new Error('Invalid models')
-        if (!controller.signal.aborted) { setDirectory(value); setCatalogFailed(false) }
-      } catch { if (!controller.signal.aborted) setCatalogFailed(true) }
+        const settings = await hubSettings<{ 'symphonai-board'?: Settings }>('/symphonai/shared-settings', undefined, controller.signal)
+        if (!controller.signal.aborted) {
+          const saved = settings['symphonai-board']?.roles
+          setHubRoles(saved?.implementer ? { implementer: saved.implementer } : roleDefaults())
+        }
+      } catch { /* Keep the latest loaded hub role limit. */ }
       finally { if (!controller.signal.aborted) timer = setTimeout(() => { void load() }, 3000) }
     }
     void load()
     return () => { controller.abort(); clearTimeout(timer) }
   }, [hub.id, hub.unavailable, bridged])
-  const values = hubRoles ?? state.value?.roles ?? roleDefaults()
-  const catalog = new Map(directory?.models.map(model => [modelKey(model), model]))
-  const providers = new Map<string, CatalogModel[]>()
-  for (const model of catalogFailed ? [] : catalog.values()) {
-    const models = providers.get(model.provider)
-    if (models) models.push(model)
-    else providers.set(model.provider, [model])
-  }
-  const modelItems = [...providers].flatMap(([provider, models]) => [
-    { id: 'provider:' + provider, type: 'label' as const, text: models[0].providerName },
-    ...models.map(model => ({ id: modelKey(model), label: model.name })),
-  ])
+  const values = hubRoles ?? (state.value?.roles?.implementer ? { implementer: state.value.roles.implementer } : roleDefaults())
   useEffect(() => {
     if (!feedback || feedback.failed) return
     const timer = setTimeout(() => setFeedback(undefined), 2200)
@@ -250,8 +235,8 @@ function RolesSettings({ form }: { form: RolesForm }) {
     try {
       if (bridged) {
         const [, role, field] = op.path
-        if (!roles.some(item => item === role) || (field !== 'model' && field !== 'limit') || op.op !== 'set') return false
-        const updated = { ...values, [role]: { ...values[role as keyof RoleSettings], [field]: op.value } }
+        if (!roles.some(item => item === role) || field !== 'limit' || op.op !== 'set') return false
+        const updated = { implementer: { ...values.implementer, limit: Number(op.value) } }
         await hubSettings('/symphonai/shared-settings?mode=roles', { 'symphonai-board': { roles: updated } })
         setHubRoles(updated)
         setFeedback({ control, text: 'Saved' })
@@ -274,45 +259,25 @@ function RolesSettings({ form }: { form: RolesForm }) {
   const result = (control: string): ReactNode => feedback?.control === control
     ? feedback.failed ? <InlineWarning message={feedback.text}/> : <span role="status">Saved</span> : null
   const disabled = hub.unavailable || !!saving || (bridged ? !hubRoles : state.status !== 'ready' || !state.writable)
-  const loading = !(hub.id && hub.unavailable) && !catalogFailed &&
-    (state.status === 'loading' || (state.status === 'ready' && (!directory || (bridged && !hubRoles))))
+  const loading = !(hub.id && hub.unavailable) &&
+    (state.status === 'loading' || (state.status === 'ready' && bridged && !hubRoles))
   const reason = hub.unavailable ? (hub.remote && !remoteSettings() ? 'Managed by Home. Home is offline.' : 'Home is offline') : hub.remote && !remoteSettings() ? 'Managed by Home' : undefined
       return <section aria-labelledby="symphonai-settings-roles">
         <header className="symphonai-settings-heading"><h3 id="symphonai-settings-roles">Roles
-          <InlineWarning message={state.status !== 'ready' && state.status !== 'loading' ? 'Settings are unavailable.'
-            : catalogFailed || directory?.partial ? 'Some models could not be loaded. Unavailable choices fall back to Leader.' : undefined}/>
+          <InlineWarning message={state.status !== 'ready' && state.status !== 'loading' ? 'Settings are unavailable.' : undefined}/>
         </h3></header>
         <LoadingStatus active={loading}>Loading roles</LoadingStatus>
-        <div className="symphonai-settings-table-frame" aria-busy={loading}><table className="symphonai-settings-table"><thead><tr><th className="symphonai-settings-role-column" scope="col">Role</th><th scope="col">Model</th><th className="symphonai-settings-limit-column" scope="col">Limit</th></tr></thead>
+        <div className="symphonai-settings-table-frame" aria-busy={loading}><table className="symphonai-settings-table"><thead><tr><th className="symphonai-settings-role-column" scope="col">Role</th><th className="symphonai-settings-limit-column" scope="col">Limit</th></tr></thead>
           <tbody>{roles.map(role => {
             const label = role[0].toUpperCase() + role.slice(1)
             if (loading) return <tr key={role}>
               <th scope="row">{label}</th>
-              <td><div className="symphonai-skeleton-control"><Skeleton width="128px"/></div></td>
               <td><div className="symphonai-skeleton-control"><Skeleton width="24px"/></div></td>
             </tr>
-            const current = values[role].model
-            const key = current === '' ? '' : modelKey(current)
-            const selectedModel = catalog.get(key)
-            const missing = current !== '' && !selectedModel
-            const modelLabel = current === '' ? 'Same as Leader' :
-              selectedModel ? selectedModel.name : `${current.model} (unavailable)`
-            const modelControl = role + '-model'
             const limitControl = role + '-limit'
             return <tr key={role}><th scope="row">{label}</th>
-              <td><div className="symphonai-settings-cell"><SettingsSelect label={label + ' model'} disabled={disabled} value={key}
-                reason={reason}
-                items={[
-                  { id: '', label: 'Same as Leader' },
-                  ...(missing ? [{ id: key, label: modelLabel, disabled: true }] : []),
-                  ...modelItems,
-                ]} onSelect={id => {
-                  const selected = catalog.get(id)
-                  void save(modelControl, { op: 'set', path: ['roles', role, 'model'],
-                    value: selected ? { provider: selected.provider, model: selected.model } : '' })
-                }}/>{result(modelControl)}</div></td>
               <td><div className="symphonai-settings-cell"><SettingsSelect label={label + ' limit'} disabled={disabled} value={String(values[role].limit)}
-                reason={reason} items={(role === 'reviewer' ? ['0', '1', '2', '3'] : ['1', '2', '3']).map(id => ({ id, label: id }))}
+                reason={reason} items={['1', '2', '3'].map(id => ({ id, label: id }))}
                 onSelect={id => { void save(limitControl, { op: 'set', path: ['roles', role, 'limit'], value: Number(id) }) }}/>
                 {result(limitControl)}</div></td>
             </tr>

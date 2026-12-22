@@ -8,6 +8,7 @@ import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import { z } from 'zod'
 import { matchesKeyHint, ProviderHttpError, readBalance, readCosts, readKeyHints, readKeySpend } from './provider-api.js'
 import { billingRef, providerFor, providerIds, providers, type Provider, type ProviderRow } from './providers.js'
+import { isCliProvider } from './cli-agent.js'
 import { registerPriceFeed, type PriceOverride } from './usage.js'
 
 const minute = 60000
@@ -377,7 +378,7 @@ export function registerProviderBilling(ctx: Context, overrides: () => readonly 
   const credentialEpoch = randomUUID()
   let credentialRevision = 0
   ctx.on('credentials/reference-updated', () => { credentialRevision++ })
-  registerPriceFeed(ctx, () => Object.values(ctx.symphonaiBoard.roles.settings()).flatMap(role => role.model || []), overrides)
+  registerPriceFeed(ctx, () => [], overrides)
   ctx.effect(() => {
     const update = () => { void billing.background() }
     const timer = setInterval(update, hour).unref()
@@ -412,7 +413,7 @@ export function registerProviderBilling(ctx: Context, overrides: () => readonly 
             needsProfile: !!section && profile.settingsNs === 'llm-pi-ai' && !(profileValue as { apiKeyEnv?: string } | undefined)?.apiKeyEnv }
         }))
         if (request.method === 'GET') {
-          const rows = ctx.llm.listProviders().filter(row => !available.some(item => item.id === row.id))
+          const rows = ctx.llm.listProviders().filter(row => !isCliProvider(row.id) && !available.some(item => item.id === row.id))
             .map(row => ({ id: row.id, name: row.name, needsProfile: false, priceConfigured: false }))
           return send([...available, ...rows])
         }

@@ -35,10 +35,11 @@ function cardsFor(snapshot: WorkResponse | undefined, session: SessionId, runnin
   const entries = snapshot.agents.flatMap(agent => agent.entries)
   for (const agent of snapshot.agents) {
     for (const entry of agent.entries) {
+      if (entry.review) continue
       const live = running.has(agent.id) && agent.entries.at(-1) === entry && !entry.error && !entry.stopped && !entry.stop_reason
       const checking = reportChecksRunning(entry, live)
       const pending = !checking && (questions.has(entryId(entry)) || (entry.plan && !entry.plan.decision))
-      const active = checking || (live && !entry.plan && !entry.report && !entry.findings && !entry.unformatted)
+      const active = checking || (live && !entry.plan && !entry.report && !entry.unformatted)
       const phaseRun = snapshot.phaseRuns?.find(phaseRun => phaseRun.plan_id === entry.plan_id)
       const checks = entry.report?.checks ?? entry.check_results ?? []
       const passed = checks.filter(check => 'passed' in check && check.passed).length
@@ -60,7 +61,6 @@ function cardsFor(snapshot: WorkResponse | undefined, session: SessionId, runnin
                   : 'No plan submitted'
       else if (entry.report && !checking)
         status = checks.length ? `${passed === checks.length ? '✓' : '✗'} ${passed}/${checks.length} checks` : 'No checks'
-      else if (entry.findings) status = entry.findings.length ? `${entry.findings.length} ${entry.findings.length === 1 ? 'finding' : 'findings'}, ${entry.findings.filter(item => item.severity === 'must_fix').length} must-fix` : 'No findings'
       else if (!active) status = 'No result'
       cards.push({
         id: entryId(entry), title: entryTitle(entry), entry,
@@ -83,7 +83,7 @@ function cardsFor(snapshot: WorkResponse | undefined, session: SessionId, runnin
   }
   const waiting = (snapshot.queue ?? []).filter(item => item.state === 'queued').sort((a,b) => a.queued_at - b.queued_at)
   for (const queue of snapshot.queue ?? []) {
-    if (queue.state === 'delivered' || queue.state === 'removed') continue
+    if (queue.state === 'delivered' || queue.state === 'removed' || queue.entry.review) continue
     const owner = snapshot.agents.find(agent => agent.id === queue.target_agent)
     const state = queue.state === 'blocked' ? 'Blocked: ' + queue.reason : queue.state === 'held' ? 'Held' : `${waiting.indexOf(queue)+1} in queue`
     cards.push({ id: queue.work_id, title: entryTitle(queue.entry), queue, entry: queue.entry, lane: 'Queued',

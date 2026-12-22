@@ -793,7 +793,15 @@ async function run() {
     if (action === 'notch-activity') {
       if (source.state !== 'connected') return
       const next = parseNotchActivity(id)
-      if (next) { source.notchActivity = next; publishNotch() }
+      if (next) {
+        const nextAgents = new Set(next.map(row => row.agent))
+        const stoppedWorker = (source.notchActivity ?? []).some(
+          row => row.label === 'Imp' && !nextAgents.has(row.agent),
+        )
+        source.notchActivity = next
+        publishNotch()
+        if (stoppedWorker) planUsage.refreshSoon()
+      }
       return
     }
     if (action === 'notch-preferences' && id === undefined) return notchPreferences

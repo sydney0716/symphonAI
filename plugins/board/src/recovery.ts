@@ -179,31 +179,6 @@ export function createRecovery(ctx: Context, store: WorkStore) {
             { batch_id: batch, original_batch: entry.request_source ?? batch, continuing: true, immediate: true },
           )
         }
-        if (entry.review && isPhaseSpec(entry) && entry.findings === undefined) {
-          const phaseRun = phaseRunFor(await store.read(leader.id), entry)
-          if (phaseRun?.state !== 'running') continue
-          await store.mutate(leader.id, agents => ({
-            agents: agents.map(agent =>
-              agent.id === owner.id
-                ? { ...agent, entries: agent.entries.map(value => (value.id === entry.id ? { ...value, continuing: true } : value)) }
-                : agent,
-            ),
-            result: undefined,
-          }))
-          const child = ctx.agents.get(owner.id as Agent['id'])
-          if (child) await ctx.symphonaiBoard.phaseRuns.directory().set(child, phaseRun.integration_path)
-          await ctx.subagents.sendMessage(
-            leader,
-            owner.id as Agent['id'],
-            [
-              {
-                type: 'text',
-                text: `Continue ${entry.review_id}. The app restarted during your review; inspect the saved request and phase diff, finish the review and submit findings.`,
-              },
-            ],
-            { signal: lifetime.signal },
-          )
-        }
       }
     } catch {
       seen.delete(leader.id)
@@ -213,7 +188,6 @@ export function createRecovery(ctx: Context, store: WorkStore) {
       recovering.delete(leader.id)
     }
     ctx.symphonaiBoard.queue.release(leader.id)
-    ctx.symphonaiBoard.reviews.schedule(leader.id)
     ctx.symphonaiBoard.phaseRuns.schedule(leader.id)
   }
   const schedule = (leader: Agent) => {

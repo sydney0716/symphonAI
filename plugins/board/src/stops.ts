@@ -5,6 +5,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { WorkStore } from './store.js'
 import { phaseName } from './roadmap.js'
+import { workNotice } from './messages.js'
 import type {} from './index.js'
 
 /** Public maintenance + inbox operations suppress waking delivery, not merely model requests. */
@@ -15,7 +16,22 @@ export function createStops(ctx: Context, store: WorkStore) {
     stopping = new Map<string, Promise<string>>(),
     resuming = new Map<string, Promise<string>>()
   const writes = new Map<string, Promise<unknown>>(),
-    lifetime = new AbortController()
+    lifetime = new AbortController(),
+    pendingNotice = new Map<string, Set<string>>(),
+    pendingHeld = new Map<string, Set<string>>(),
+    acknowledged = new Map<string, string[]>()
+  const rememberEntry = (map: Map<string, Set<string>>, root: string, entryId?: string) => {
+    if (!entryId) return
+    let set = map.get(root)
+    if (!set) { set = new Set(); map.set(root, set) }
+    set.add(entryId)
+  }
+  const attachEntries = (map: Map<string, Set<string>>, root: string, messageId: string) => {
+    const entries = map.get(root)
+    if (!entries?.size) return
+    map.delete(root)
+    acknowledged.set(messageId, [...entries])
+  }
   const host = new Map<string, Set<Promise<unknown>>>()
   const track = <T>(root: string, run: () => Promise<T>): Promise<T> => {
     const active = host.get(root) ?? new Set<Promise<unknown>>()
@@ -40,7 +56,8 @@ export function createStops(ctx: Context, store: WorkStore) {
     }
     return AbortSignal.any([control.signal, lifetime.signal, ...(caller ? [caller] : [])])
   }
-  const keep = (root: string, text: string, id: string = randomUUID()) => {
+  const keep = (root: string, text: string, id: string = randomUUID(), entryId?: string) => {
+    rememberEntry(pendingHeld, root, entryId)
     const prior = writes.get(root) ?? Promise.resolve(),
       next = prior
         .catch(() => {})
@@ -53,8 +70,8 @@ export function createStops(ctx: Context, store: WorkStore) {
     writes.set(root, next)
     return next
   }
-  const holdMessage = (root: string, text: string, id: string) => {
-    void keep(root, text, id).catch(() => ctx.logger.warn('Stopped message could not be saved.'))
+  const holdMessage = (root: string, text: string, id: string, entryId?: string) => {
+    void keep(root, text, id, entryId).catch(() => ctx.logger.warn('Stopped message could not be saved.'))
   }
   const humanPending = (leader: Agent) =>
     [...leader.inbox.nextTurn, ...leader.inbox.nextStep].some(message => message.source.kind === 'user')
@@ -97,6 +114,7 @@ export function createStops(ctx: Context, store: WorkStore) {
   }
   const retainPending = (leader: Agent) => {
     for (const message of [...leader.inbox.nextStep, ...leader.inbox.nextTurn]) {
+      const entryId = workNotice(leader, message)?.entry
       leader.inbox.remove(message.id)
       holdMessage(
         leader.id,
@@ -105,6 +123,7 @@ export function createStops(ctx: Context, store: WorkStore) {
           .map(part => part.text)
           .join('\n'),
         message.id,
+        entryId,
       )
     }
   }
@@ -135,6 +154,7 @@ export function createStops(ctx: Context, store: WorkStore) {
         .filter(owner => running.some(agent => agent.id === owner.id))
         .flatMap(owner => {
           const entry = owner.entries.at(-1)
+          if (entry?.spec && !entry.report) rememberEntry(pendingNotice, leader.id, entry.id)
           return entry?.spec_id && !entry.report ? [entry.spec_id] : []
         })
       await store.transact(leader.id, current => ({
@@ -150,7 +170,7 @@ export function createStops(ctx: Context, store: WorkStore) {
                   .filter(owner => running.some(agent => agent.id === owner.id))
                   .map(owner => {
                     const entry = owner.entries.at(-1)
-                    return entry?.spec_id ?? entry?.review_id ?? entry?.plan_id ?? owner.label
+                    return entry?.spec_id ?? entry?.plan_id ?? owner.label
                   }),
                 agents: running.map(agent => agent.id),
                 queued: current.queue?.filter(item => item.state === 'queued' || item.state === 'held').length ?? 0,
@@ -269,6 +289,7 @@ export function createStops(ctx: Context, store: WorkStore) {
     }
     // inject on resume is deliberately permitted; all waking settlement/plugin input is retained.
     if (message.source.kind === 'symphonai-queue' && flushing.has(agent.id)) return
+    const entryId = workNotice(agent, message)?.entry
     agent.inbox.remove(message.id)
     park(agent)
     holdMessage(
@@ -278,6 +299,7 @@ export function createStops(ctx: Context, store: WorkStore) {
         .map(part => part.text)
         .join('\n'),
       message.id,
+      entryId,
     )
   })
   const flushing = new Set<string>()
@@ -290,11 +312,13 @@ export function createStops(ctx: Context, store: WorkStore) {
       data: { ...current, stop: current.stop ? { ...current.stop, notice_due: false } : undefined },
       result: undefined,
     }))
+    const noticeId = randomUUID()
+    attachEntries(pendingNotice, payload.agent.id, noticeId)
     return {
       ...decision,
       messages: [
         {
-          id: randomUUID() as Parameters<Agent['inject']>[0]['id'],
+          id: noticeId as Parameters<Agent['inject']>[0]['id'],
           role: 'user' as const,
           source: { kind: 'symphonai-queue' as const },
           content: [
@@ -320,6 +344,8 @@ export function createStops(ctx: Context, store: WorkStore) {
   })
   ctx.on('agent/disposed', ({ agent }) => {
     held.delete(agent.id)
+    pendingNotice.delete(agent.id)
+    pendingHeld.delete(agent.id)
     maintenance.get(agent.id)?.()
     maintenance.delete(agent.id)
   })
@@ -335,11 +361,19 @@ export function createStops(ctx: Context, store: WorkStore) {
     stop,
     resume,
     keep,
+    takeAcknowledged(messageId: string): readonly string[] {
+      const entries = acknowledged.get(messageId)
+      if (!entries) return []
+      acknowledged.delete(messageId)
+      return entries
+    },
     async flushInto(leader: Agent, text: string) {
       flushing.add(leader.id)
+      const id = randomUUID()
+      attachEntries(pendingHeld, leader.id, id)
       try {
         leader.inject({
-          id: randomUUID() as Parameters<Agent['inject']>[0]['id'],
+          id: id as Parameters<Agent['inject']>[0]['id'],
           role: 'user',
           source: { kind: 'symphonai-queue' },
           content: [{ type: 'text', text }],

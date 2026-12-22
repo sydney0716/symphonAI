@@ -92,6 +92,6 @@ export interface NotchActivity {
   agent: string
   conversation: string
   title: string
-  label: 'Leader' | 'Imp' | 'Exp' | 'Rev'
+  label: 'Leader' | 'Imp' | 'Exp'
   activeAt: number
 }

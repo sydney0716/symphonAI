@@ -19,6 +19,6 @@ export function resolveDraft(agents: readonly WorkAgent[], id: string, reserved?
 }
 export function createPlanService(store: WorkStore) {
   return { async resolve(root: string, id: string, reserved?: string) {
-    resolveDraft((await store.read(root)).agents, id, reserved)
+    return resolveDraft((await store.read(root)).agents, id, reserved).draft
   } }
 }

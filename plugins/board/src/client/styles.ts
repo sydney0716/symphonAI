@@ -172,9 +172,10 @@ const styles = `
   align-items: center;
   gap: 8px;
   min-height: 32px;
+  min-width: 0;
 }
 
-.symphonai-team-card:has(button):hover {
+.symphonai-team-card:has(.symphonai-team-member,.symphonai-team-work):hover {
   background: var(--dsw-alias-card-fill-hover);
 }
 
@@ -192,6 +193,39 @@ const styles = `
   font: var(--dsw-font-xs-13);
   text-align: start;
   white-space: nowrap;
+}
+
+.symphonai-team-work {
+  flex: 1 1 0;
+}
+
+.symphonai-team-slot-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.symphonai-slot-model-wrap {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 55%;
+}
+
+.symphonai-slot-model {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.symphonai-slot-model > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.symphonai-slot-model > span:last-child {
+  flex: none;
 }
 
 button.symphonai-team-member,

@@ -11,13 +11,13 @@ struct Conversation: Decodable, Identifiable, Equatable {
     let activeAt: Double
     var id: String { device + ":" + conversation }
     var status: String {
-        let role = ["Imp": "Implementer", "Exp": "Explorer", "Rev": "Reviewer"][label] ?? label
+        let role = ["Imp": "Implementer", "Exp": "Explorer"][label] ?? label
         return more == 0 ? role : "\(role) +\(more)"
     }
     var valid: Bool {
         identifier(device) && identifier(conversation) && title.count <= 240
             && deviceName.map { $0.count <= 80 } != false
-            && ["Leader", "Imp", "Exp", "Rev"].contains(label)
+            && ["Leader", "Imp", "Exp"].contains(label)
             && (0...1000).contains(more) && activeAt.isFinite && activeAt >= 0
     }
 }

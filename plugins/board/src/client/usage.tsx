@@ -2,23 +2,22 @@ import { useEffect, useRef, useState } from 'react'
 import { tokenFields } from '../prices.js'
 import type { PhaseRunUsage, UsageResponse, UsageTotal } from '../usage.js'
 import type { WorkResponse } from '../work.js'
-import { usageLine } from '../mobile/protocol.js'
+import { usageAmount, usageLine, usagePlan } from '../mobile/protocol.js'
 
 const number = new Intl.NumberFormat('en-US')
 const compact = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 })
-const dollars = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' })
 const tokens = (total: UsageTotal) => tokenFields.reduce((sum, field) => sum + total[field], 0)
 const unknown = (total: UsageTotal) => total.unknownSteps ? ` (${total.unknownSteps} unknown)` : ''
-const cost = (total: UsageTotal) => {
-  const value = total.estimated
-  if (value === null) return 'Price unknown'
-  return value > 0 && value < 0.01 ? '<$0.01' : dollars.format(value)
-}
-const costLine = (total: UsageTotal) => usageLine(tokens(total), total.estimated)
+const planMode = (total: UsageTotal) => usagePlan(tokens(total), total.planTokens, total.steps, total.planSteps)
+const cost = (total: UsageTotal) => usageAmount(total.estimated, planMode(total))
+const costLine = (total: UsageTotal) => usageLine(tokens(total), total.estimated, planMode(total))
 
-export const costLabel = (total: UsageTotal) => total.estimated === null
-  ? `≈ ${compact.format(tokens(total))} tokens${unknown(total)}`
-  : `≈ ${cost(total)} estimated`
+export const costLabel = (total: UsageTotal) => {
+  const mode = planMode(total)
+  if (mode === 'only') return 'Plan'
+  if (total.estimated === null) return `≈ ${compact.format(tokens(total))} tokens${unknown(total)}${mode === 'mixed' ? ' + plan' : ''}`
+  return `≈ ${cost(total)}` + (mode === 'mixed' ? '' : ' estimated')
+}
 
 export function UsageHeader({ total }: { total: UsageTotal }) {
   return <p className="symphonai-usage-total">{costLine(total)}</p>

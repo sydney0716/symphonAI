@@ -6,10 +6,25 @@ import { entryId, entryStatus } from './work-card.js'
 import { phaseRunFor, reportChecksRunning, type Entry } from './work.js'
 import type {} from './index.js'
 
-const finished = (entry: Entry) => Boolean(entry.report || entry.findings !== undefined || entry.error || entry.stopped || entry.stop_reason)
+const finished = (entry: Entry) => Boolean(entry.report || entry.error || entry.stopped || entry.stop_reason)
 const human = (kind: string) => kind === 'user' || kind === 'user-question-reply'
 
-export function registerWaitWork(ctx: Context) {
+export interface WorkOutcomes {
+  isSaving(root: string): boolean
+  unreported(root: string): Set<string> | undefined
+}
+
+const entryRow = (entry: Entry) => {
+  const id = entryId(entry)
+  if (entry.report?.summary.startsWith('Decision needed:')) return `${id} needs a decision.`
+  const status = entryStatus(entry, false)
+  const reason = status === 'failed'
+    ? entry.error?.trim() || (entry.report?.outcome === 'failed' ? entry.report.summary.trim() : entry.stop_reason && entry.stop_reason !== 'completed' ? entry.stop_reason : undefined)
+    : undefined
+  return reason ? `${id} failed: ${reason}` : `${id} ${status}.`
+}
+
+export function registerWaitWork(ctx: Context, outcomes?: WorkOutcomes) {
   const lifetime = new AbortController()
   ctx.effect(() => () => lifetime.abort())
   ctx.tools.register(defineTool({
@@ -54,7 +69,7 @@ export function registerWaitWork(ctx: Context) {
           const snapshot = await board.store.read(root)
           if (disposed || signal.aborted) break
           if (snapshot.error) throw new Error(snapshot.error)
-          const work = snapshot.agents.flatMap(owner => owner.entries.filter(entry => entry.spec_id || entry.review_id))
+          const work = snapshot.agents.flatMap(owner => owner.entries.filter(entry => entry.spec_id))
           const running = ctx.agents.list().filter(agent => agent.status === 'running' && agent.session.header.parentSession === root)
           const checking = new Set<string>()
           for (const agent of running) {
@@ -68,7 +83,15 @@ export function registerWaitWork(ctx: Context) {
             const notice = workNotice(leader, message)
             return notice ? [notice.entry] : []
           }))
-          initial ??= new Set(work.filter(entry => finished(entry) && !checking.has(entry.id)).map(entry => entry.id))
+          const pendingIds = outcomes?.unreported(root)
+          const setRow = (entry: Entry) => {
+            rows.set(entry.id, entryRow(entry))
+          }
+          const deliver = (reason: string) => {
+            for (const id of rows.keys()) pendingIds?.delete(id)
+            return result(reason)
+          }
+          initial ??= new Set(work.filter(entry => finished(entry) && !checking.has(entry.id) && !pendingIds?.has(entry.id)).map(entry => entry.id))
           initialChecks ??= new Map((snapshot.phaseRuns ?? []).filter(run => run.final_checks !== undefined)
             .map(run => [run.id, JSON.stringify(run.final_checks)]))
           let needsAttention = false
@@ -77,7 +100,7 @@ export function registerWaitWork(ctx: Context) {
             const decision = entry.report?.summary.startsWith('Decision needed:')
             const status = entryStatus(entry, false)
             if (decision || status === 'failed') needsAttention = true
-            rows.set(entry.id, decision ? `${entryId(entry)} needs a decision.` : `${entryId(entry)} ${status}.`)
+            setRow(entry)
           }
           for (const run of snapshot.phaseRuns ?? []) {
             if (run.state === 'checking') {
@@ -90,10 +113,10 @@ export function registerWaitWork(ctx: Context) {
             for (const [id, passed] of checks) rows.set(`${run.id}:${id}`, `${id} final checks ${passed ? 'passed' : 'failed'}.`)
           }
           if (leader.inbox.nextStep.some(message => human(message.source.kind))) {
-            return result('The person sent a message.')
+            return deliver('The person sent a message.')
           }
           if (leader.inbox.nextTurn.some(message => human(message.source.kind))) {
-            return result('The person queued a message. End this turn so theirs can start.')
+            return deliver('The person queued a message. End this turn so theirs can start.')
           }
           const senders = new Set(inbox.flatMap(message => {
             const id = workMessageSender(message)
@@ -104,20 +127,20 @@ export function registerWaitWork(ctx: Context) {
               const entry = snapshot.agents.find(owner => owner.id === id)?.entries.at(-1)
               return `Message from ${entry ? entryId(entry) : id}.`
             })
-            return result(lines.join('\n'))
+            return deliver(lines.join('\n'))
           }
-          if (needsAttention) return result('Work needs attention.')
+          if (needsAttention) return deliver('Work needs attention.')
           const queued = snapshot.queue?.filter(item => item.state === 'queued') ?? []
           const blocked = queued.find(item => phaseRunFor(snapshot, item.entry)?.state === 'needs_attention' && !item.entry.resolving)
-          if (blocked) return result(`${blocked.work_id} is waiting for its phase to be resolved.`)
+          if (blocked) return deliver(`${blocked.work_id} is waiting for its phase to be resolved.`)
           // Check again after an event that arrived during the snapshot read.
           if (revision !== before) continue
-          if (!running.length && !queued.length && !board.queue.isPending(root) && !board.reviews.isPending(root) &&
+          if (!running.length && !queued.length && !outcomes?.isSaving(root) && !board.queue.isPending(root) &&
             !board.phaseRuns.isPending(root) && !snapshot.phaseRuns?.some(run => run.state === 'checking')) {
             for (const entry of work) {
-              if (observed.has(entry.id) && !rows.has(entry.id)) rows.set(entry.id, `${entryId(entry)} ${entryStatus(entry, false)}.`)
+              if ((observed.has(entry.id) || pendingIds?.has(entry.id)) && !rows.has(entry.id)) setRow(entry)
             }
-            return result(rows.size ? 'All work finished.' : 'No work is running or queued.')
+            return deliver(rows.size ? 'All work finished.' : 'No work is running or queued.')
           }
           await changed
         }

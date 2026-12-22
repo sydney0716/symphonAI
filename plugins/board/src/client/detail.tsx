@@ -49,7 +49,7 @@ export function CardDetail({ card, cards, open, back, actions, phaseRunUsage, ov
       {report && <><h4>Summary</h4><p>{report.summary}</p></>}
     </article>
   }
-  const link = (id: string, title: ReactNode = id) => cards.some(card => card.id === id && !card.entry?.review)
+  const link = (id: string, title: ReactNode = id) => cards.some(card => card.id === id)
     ? <a href={`#symphonai-${id}`} onClick={event => { event.preventDefault(); open(id) }}>{title}</a>
     : <span>{title}</span>
   const plan = entry?.plan
@@ -101,11 +101,6 @@ export function CardDetail({ card, cards, open, back, actions, phaseRunUsage, ov
         {draft.cwd && <><h4>Directory</h4><p>{draft.cwd}</p></>}
       </section>)}
     </>}
-    {entry?.review && <>
-      <h4>Specs</h4>
-      <ul>{entry.review.spec_ids.map(id => <li key={id}>{link(id, `${id} ${cards.find(card => card.id === id)?.title ?? ''}`)}</li>)}</ul>
-      {entry.review.context && <><h4>Context</h4><p>{entry.review.context}</p></>}
-    </>}
-    {entry && !entry.plan && !entry.review && <WorkEntry entry={entry} waiting={card.lane === 'Running'}/>}
+    {entry && !entry.plan && <WorkEntry entry={entry} waiting={card.lane === 'Running'}/>}
   </article>
 }

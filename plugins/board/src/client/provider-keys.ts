@@ -89,7 +89,7 @@ export function providerKeys(ctx: Context, settings: SettingsDescribeFace) {
     ])
     const view = settings.getSnapshot().view
     if (!active.ok || !declared.ok || !view) throw new Error('Provider directory unavailable.')
-    const rows = new Map<string, KeyProvider>(active.value.map(row =>
+    const rows = new Map<string, KeyProvider>(active.value.filter(row => row.id !== 'codex-cli' && row.id !== 'agy-cli').map(row =>
       [row.id, { id: row.id, name: row.name, needsProfile: false, priceConfigured: false }]))
     const candidates = new Map<string, string[]>()
     const apiCandidates = new Map<string, string[]>()

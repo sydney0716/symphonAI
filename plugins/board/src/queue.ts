@@ -82,12 +82,16 @@ export function createQueue(ctx: Context, store: WorkStore) {
           })
         ).results[0]?.result
         if ((!result || result.isError) && !ctx.symphonaiBoard.stops.isHeld(root)) {
+          const failure = result?.isError
+            ? result.content.flatMap(part => part.type === 'text' ? [part.text] : []).join(' ').trim().slice(0, 300)
+            : undefined
+          const reason = failure || 'Delivery failed; inspect the saved work.'
           await store.transact(root, current => ({
             data: {
               ...current,
               queue: current.queue?.map(value =>
                 value.id === item.id && value.state === 'queued'
-                  ? { ...value, state: 'blocked' as const, reason: 'Delivery failed; inspect the saved work.' }
+                  ? { ...value, state: 'blocked' as const, reason }
                   : value,
               ),
             },
@@ -97,10 +101,10 @@ export function createQueue(ctx: Context, store: WorkStore) {
             await ctx.symphonaiBoard.phaseRuns.decisions.update(root, phaseRun.id, phaseRun => ({
               ...phaseRun,
               state: 'needs_attention',
-              reason: `${item.work_id} queue delivery failed; inspect its saved work.`,
+              reason: `${item.work_id} ${reason}`,
               conflict_spec: item.work_id,
             }))
-          notify(leader, `${item.work_id} blocked: queue delivery failed. Read its saved work.`)
+          notify(leader, `${item.work_id} blocked: ${reason}`)
         }
       } finally {
         calls.delete(id)

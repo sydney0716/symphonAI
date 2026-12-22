@@ -1,12 +1,14 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { ActivityIndicator, Animated, Platform, Pressable, ScrollView, View, useWindowDimensions } from 'react-native'
-import type { ConversationPanel as PanelData, MemoryRows, PhaseDetail, Roadmap, RoadmapPhase, RoadmapSpec, SpecDetail, WorkState } from '../../../plugins/board/src/mobile/protocol'
-import { memoryScopes } from '../../../plugins/board/src/mobile/protocol'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Animated, Modal, Platform, Pressable, ScrollView, View, useWindowDimensions } from 'react-native'
+import type { ConversationPanel as PanelData, MemoryRows, ModelCatalog, ModelOption, PhaseDetail, Roadmap, RoadmapPhase, RoadmapSpec, SlotModel, SpecDetail, TeamSlot, WorkState } from '../../../plugins/board/src/mobile/protocol'
+import { memoryScopes, providerHeading } from '../../../plugins/board/src/mobile/protocol'
 import { get, ownerPath, post } from './api'
 import type { Mobile, Route } from './model'
-import { Action, Bar, Body, useTheme } from './ui'
+import { Action, Bar, Body, Row, useTheme } from './ui'
 import Markdown from './Markdown'
 import { AgentRow } from './Chat'
+
+const modelKey = (route: { provider: string; model: string }) => JSON.stringify([route.provider, route.model])
 
 export default function ConversationPanel({ route, model, close, openLeader, toggle, preview, initialWork }: {
   route: Route; model: Mobile; close(): void; openLeader(): void; toggle: ReactNode; preview?(): void; initialWork?: string
@@ -19,8 +21,22 @@ export default function ConversationPanel({ route, model, close, openLeader, tog
   const [teamSpec, setTeamSpec] = useState<string | undefined>(initialWork)
   const [data, setData] = useState<PanelData>()
   const [memoryItem, setMemoryItem] = useState<string>()
+  const [catalog, setCatalog] = useState<ModelCatalog>()
+  const [catalogFailed, setCatalogFailed] = useState(false)
+  const [menuSlot, setMenuSlot] = useState<number>()
+  const [optimistic, setOptimistic] = useState<Record<string, SlotModel>>({})
+  const [savingSlot, setSavingSlot] = useState<number>()
   const root = route.parent ?? route.id
   const online = model.isOnline(route.computer)
+  const loadCatalog = useCallback((withUsage: boolean, isActive: () => boolean = () => true) => {
+    void get(ownerPath(route.computer, 'models'), withUsage ? { usage: '1' } : undefined).then(value => {
+      if (!isActive()) return
+      setCatalog(previous => ({ ...value, planUsage: value.planUsage ?? previous?.planUsage }))
+      setCatalogFailed(false)
+    }).catch(() => {
+      if (isActive()) setCatalogFailed(true)
+    })
+  }, [route.computer])
   useEffect(() => {
     const animation = Animated.timing(offset, { toValue: 0, duration: 140, useNativeDriver: Platform.OS !== 'web' })
     animation.start()
@@ -32,8 +48,12 @@ export default function ConversationPanel({ route, model, close, openLeader, tog
     void get(ownerPath(route.computer, `panel/${root}`)).then(value => {
       if (active) setData(value)
     }).catch(() => {})
+    loadCatalog(false, () => active)
     return () => { active = false }
-  }, [root, route.computer, model.revision, online])
+  }, [root, route.computer, model.revision, online, loadCatalog])
+  useEffect(() => {
+    setOptimistic({})
+  }, [model.team])
   const remove = (scope: keyof MemoryRows, id: string) => {
     void post(ownerPath(route.computer, `memory/${root}`), { scope, id }).then(memory => {
       setData(previous => ({ ...previous, memory }))
@@ -45,6 +65,43 @@ export default function ConversationPanel({ route, model, close, openLeader, tog
     setTeamSpec(undefined)
     setTab(next)
   }
+  const modelMap = new Map(catalog?.models.map(item => [modelKey(item), item]))
+  const providers = new Map<string, ModelOption[]>()
+  for (const item of catalogFailed ? [] : modelMap.values()) {
+    const list = providers.get(item.provider)
+    if (list) list.push(item)
+    else providers.set(item.provider, [item])
+  }
+  const slotModelLabel = (value: SlotModel) => {
+    if (value === '') return 'None'
+    const found = modelMap.get(modelKey(value))
+    if (found) return found.name
+    return catalog && !catalogFailed ? `${value.model} (unavailable)` : value.model
+  }
+  const chooseModel = (slot: number, chosen: SlotModel) => {
+    setMenuSlot(undefined)
+    if (savingSlot !== undefined) return
+    setSavingSlot(slot)
+    setOptimistic(previous => ({ ...previous, [String(slot)]: chosen }))
+    void post(ownerPath(route.computer, `conversations/${root}/slots`), { slot, model: chosen }).then(() => {
+      model.refresh()
+    }).catch(() => {
+      setOptimistic(previous => {
+        const next = { ...previous }
+        delete next[String(slot)]
+        return next
+      })
+    }).finally(() => setSavingSlot(undefined))
+  }
+  const leaderMember = model.team?.agents.find(member => member.id === root)
+  const slots: TeamSlot[] = model.team?.slots ?? (model.team?.agents.filter(member => member.id !== root).map((member, index) => ({
+    number: index + 1, title: member.title, editable: false, model: '' as const,
+    state: member.state, label: member.label, spec: member.spec, workId: member.workId, running: member.running, since: member.since,
+  })) ?? [])
+  const activeSlot = menuSlot === undefined ? undefined : slots.find(slot => slot.number === menuSlot)
+  const activeModel = activeSlot ? (optimistic[String(activeSlot.number)] ?? activeSlot.model) : ''
+  const activeKey = activeModel === '' ? '' : modelKey(activeModel)
+  const activeMissing = activeModel !== '' && catalog !== undefined && !catalogFailed && !modelMap.has(activeKey)
   return <View style={{ position: 'absolute', inset: 0, zIndex: 12, alignItems: 'flex-end' }}>
     <Pressable accessibilityRole="button" accessibilityLabel="Close panel" onPress={close}
       style={{ position: 'absolute', inset: 0, backgroundColor: theme.backdrop }} />
@@ -61,16 +118,33 @@ export default function ConversationPanel({ route, model, close, openLeader, tog
       </View>
       {tab === 'Agents' && online ? <ScrollView contentContainerStyle={{ padding: theme.spacing.lg, gap: theme.spacing.md }}>
         <Body weight="bold">Team</Body>
-        {model.team?.agents.map(member => <View key={member.id} style={{ backgroundColor: theme.surface, borderWidth: 1,
+        {leaderMember ? <View style={{ backgroundColor: theme.surface, borderWidth: 1,
           borderColor: theme.border, borderRadius: theme.radius.md, padding: theme.spacing.md }}>
-          <AgentRow member={member} leader={member.id === root} open={() => {
-            if (member.id === root) openLeader()
-            else if (member.workId) {
-              setTeamSpec(member.workId)
-              setTab('Roadmap')
-            }
-          }} />
-        </View>)}
+          <AgentRow member={leaderMember} leader open={openLeader} />
+        </View> : null}
+        {slots.map(slot => {
+          const current = optimistic[String(slot.number)] ?? slot.model
+          const label = slotModelLabel(current)
+          const working = Boolean(slot.workId)
+          const picker = slot.editable ? <Pressable accessibilityRole="button" accessibilityLabel={`Implementer ${slot.number} model, ${label}`}
+            disabled={savingSlot !== undefined}
+            onPress={() => { setMenuSlot(slot.number); loadCatalog(true) }}
+            style={({ pressed }) => ({ alignSelf: working ? 'flex-start' : undefined, maxWidth: working ? '100%' : '52%', minHeight: 36, justifyContent: 'center', paddingHorizontal: theme.spacing.sm,
+              borderWidth: 1, borderColor: theme.border, borderRadius: theme.radius.sm,
+              backgroundColor: pressed ? theme.selected : theme.sidebar })}>
+            <Body small lines={1}>{label} ⌄</Body>
+          </Pressable> : null
+          return <View key={slot.editable ? `slot-${slot.number}` : `extra-${slot.number}`} style={{ backgroundColor: theme.surface, borderWidth: 1,
+            borderColor: theme.border, borderRadius: theme.radius.md, padding: theme.spacing.md,
+            flexDirection: working ? 'column' : 'row', alignItems: working ? 'stretch' : 'center', gap: theme.spacing.sm }}>
+            <View style={{ flex: working ? undefined : 1, minWidth: 0 }}>
+              {working ? <AgentRow member={{ id: `slot-${slot.number}`, title: slot.title, state: slot.state,
+                label: slot.label, spec: slot.spec, workId: slot.workId, running: slot.running, since: slot.since }}
+                leader={false} open={() => { setTeamSpec(slot.workId); setTab('Roadmap') }} /> : <Body weight="bold">{slot.title}</Body>}
+            </View>
+            {picker}
+          </View>
+        })}
         <Body weight="bold">Memory</Body>
         {data?.memory && <View>
           {memoryScopes.flatMap(([scope, label]) => (data.memory?.[scope] ?? []).map(item => {
@@ -97,6 +171,31 @@ export default function ConversationPanel({ route, model, close, openLeader, tog
       {preview ? <View style={{ marginTop: 'auto', alignItems: 'flex-start', borderTopWidth: 1, borderColor: theme.border,
         paddingHorizontal: theme.spacing.sm }}><Action label="Preview" onPress={preview} /></View> : null}
     </Animated.View>
+    {menuSlot !== undefined ? <Modal visible transparent animationType="fade" onRequestClose={() => setMenuSlot(undefined)}>
+      <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: theme.spacing.lg }}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Close model menu" onPress={() => setMenuSlot(undefined)}
+          style={{ position: 'absolute', inset: 0, backgroundColor: theme.backdrop }} />
+        <View accessibilityViewIsModal style={{ width: '100%', maxWidth: 400, maxHeight: '75%', backgroundColor: theme.surface,
+          borderColor: theme.border, borderWidth: 1, borderRadius: theme.radius.md, overflow: 'hidden' }}>
+          <ScrollView contentContainerStyle={{ padding: theme.spacing.sm }}>
+            <Row title="None" value={activeModel === '' ? '✓' : undefined} selected={activeModel === ''}
+              onPress={() => chooseModel(menuSlot, '')} />
+            {activeMissing ? <Row title={slotModelLabel(activeModel)} value="✓" offline disabled /> : null}
+            {[...providers].map(([provider, models]) => <View key={provider}>
+              <Body small weight="600" color={theme.offline} style={{ paddingHorizontal: theme.spacing.md, paddingTop: theme.spacing.md, paddingBottom: theme.spacing.xs }}>
+                {providerHeading(models[0].providerName, catalog?.planUsage?.[provider])}
+              </Body>
+              {models.map(item => {
+                const key = modelKey(item)
+                const selected = key === activeKey
+                return <Row key={key} title={item.name} value={selected ? '✓' : undefined} selected={selected}
+                  onPress={() => chooseModel(menuSlot, { provider: item.provider, model: item.model })} />
+              })}
+            </View>)}
+          </ScrollView>
+        </View>
+      </View>
+    </Modal> : null}
   </View>
 }
 

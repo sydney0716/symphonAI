@@ -47,9 +47,6 @@ const savedPlanSchema = z.object({
 })
 export const planningSchema = z.object({ goal: text, context: optionalText })
 const evidence = text
-export const reviewRequestSchema = z.object({ spec_ids: list.min(1).refine(ids => ids.every(id => /^S[1-9]\d{0,8}(?:F[1-9]\d{0,8})?$/.test(id)), 'Give spec ids to review.').transform(ids => [...new Set(ids)]), context: optionalText })
-export const findingsSchema = z.array(z.object({ spec_id: z.string(), severity: z.enum(['must_fix', 'suggestion']), finding: text, evidence })).max(256)
-export const sortFindings = <T extends { severity: 'must_fix' | 'suggestion' }>(findings: readonly T[]): T[] => [...findings].sort((a, b) => Number(b.severity === 'must_fix') - Number(a.severity === 'must_fix'))
 const criterion = z.object({ number: z.number().int(), met: z.boolean(), evidence })
 const commonReport = { summary: text, changed_files: z.array(z.string().min(1).max(4096)).max(256), risks_and_notes: optionalText }
 export const reportSchema = z.object({ ...commonReport, criteria: z.array(criterion).max(256) })
@@ -89,12 +86,10 @@ export const entrySchema = z
     plan: savedPlanSchema.optional(),
     draft_id: z.string().max(32).optional(),
     batch_id: z.string().max(256).optional(),
-    review_id: z
-      .string()
-      .regex(/^R[1-9]\d{0,8}$/)
-      .optional(),
-    review: reviewRequestSchema.extend({ round: z.number().int().min(1).max(2), automatic: z.boolean() }).optional(),
-    findings: findingsSchema.optional(),
+    // Legacy review fields kept optional so old work files load and retain cost attribution.
+    review_id: z.string().optional(),
+    review: z.unknown().optional(),
+    findings: z.unknown().optional(),
     spec_id: z
       .string()
       .regex(/^S[1-9]\d{0,8}(?:F[1-9]\d{0,8})?$/)
@@ -123,7 +118,7 @@ export const entrySchema = z
 export const queueSchema = z.object({
   id: z.string().uuid(),
   work_id: z.string(),
-  role: z.enum(['implementer', 'reviewer']),
+  role: z.literal('implementer'),
   entry: entrySchema,
   args: z.record(z.string(), z.unknown()),
   reason: z.string(),
@@ -174,17 +169,33 @@ export const phaseRunSchema = z.object({
 
 export type PhaseRun = z.infer<typeof phaseRunSchema>
 
+const slotModelSchema = z.union([
+  z.literal(''),
+  z.object({ provider: z.string().min(1), model: z.string().min(1) }),
+])
 export const fileSchema = z.preprocess(
   input => {
-    if (!input || typeof input !== 'object' || !('phases' in input)) return input
-    const { phases } = input
-    return phases && typeof phases === 'object' && !Array.isArray(phases)
-      ? { ...input, phaseRuns: Object.values(phases) } : input
+    if (!input || typeof input !== 'object') return input
+    const record = input as Record<string, unknown>
+    const withPhaseRuns = 'phases' in record && record.phases && typeof record.phases === 'object' && !Array.isArray(record.phases)
+      ? { ...record, phaseRuns: Object.values(record.phases) }
+      : record
+    if (!Array.isArray(withPhaseRuns.queue)) return withPhaseRuns
+    // Drop queued items from legacy reviews so old conversations continue without them.
+    return {
+      ...withPhaseRuns,
+      queue: withPhaseRuns.queue.filter(item => {
+        if (!item || typeof item !== 'object') return true
+        const row = item as { role?: unknown; entry?: { review?: unknown } }
+        return row.role !== 'reviewer' && row.entry?.review === undefined
+      }),
+    }
   },
   z
     .object({
       phase: phaseLinkSchema.optional(),
       version: z.literal(1),
+      slot_models: z.record(z.string().regex(/^[1-9]\d*$/u), slotModelSchema).optional(),
       preview: z
         .object({
           target: z.string().max(8192),
@@ -321,19 +332,7 @@ export function nextSpecId(agents: readonly WorkAgent[], follows: string): strin
   return `S${1 + Math.max(0, ...ids.map(id => Number(id.slice(1).split('F')[0])))}`
 }
 
-export function nextReviewId(agents: readonly WorkAgent[]): string {
-  return `R${1 + Math.max(0, ...agents.flatMap(agent => agent.entries.flatMap(entry => entry.review_id ? [Number(entry.review_id.slice(1))] : [])))}`
-}
 export const firstLine = shorten
-export function reviewPrompt(entry: Entry, agents: readonly WorkAgent[]): string {
-  const entries = agents.flatMap(agent => agent.entries)
-  return `Review ${entry.review_id} · round ${entry.review!.round}/2\nCheck the result against the person’s request first, then against the specs. Treat a mismatch with the request as must_fix. Read each full spec with read_spec. The reports are included below.\n\n` + entry.review!.spec_ids.map(id => {
-    const work = entries.find(entry => entry.spec_id === id)!
-    const request = work.request ? quoteRequest(work.request) + '\n\n' : ''
-    return `# ${id} · ${work.spec!.description}\n\n${request}${reportText(work.report!)}`
-  }).join('\n\n') + (entry.review!.context ? `\n\nContext: ${firstLine(entry.review!.context)}` : '')
-}
-export const reviewCapGuidance = 'Tell the person each remaining must-fix finding in full, including its spec id and evidence. Put suggestions in the final summary.'
 
 export function nextPlanId(agents: readonly WorkAgent[]): string {
   return `P${1 + Math.max(0, ...agents.flatMap(agent => agent.entries.flatMap(entry => entry.plan_id ? [Number(entry.plan_id.slice(1))] : [])))}`
@@ -405,4 +404,8 @@ export interface PendingDecision {
   options: { label: string; description?: string }[]
   custom: boolean
 }
-export type WorkResponse = BoardSnapshot & { pending?: PendingDecision[]; limits?: Record<import('./roles.js').Role, number> }
+export type WorkResponse = BoardSnapshot & {
+  pending?: PendingDecision[]
+  limits?: Record<import('./roles.js').Role, number>
+  slot_models?: import('./roles.js').SlotModels
+}

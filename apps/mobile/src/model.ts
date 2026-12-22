@@ -272,6 +272,7 @@ export function useMobile(address: string | undefined) {
   }
   const team = route ? teams[`${route.computer}:${route.parent ?? route.id}`] : undefined
   return { route, select, devices, trees, catalogErrors, decisions: Object.values(decisions), previews, transcript, team, failed: route ? failed[routeKey(route)] : '', revision,
-    connected: !!connected, loadingDevices: !devicesLoaded && connected !== false && !error, isOnline, error, draft, edit, submitting, send, stop, older, loadingOlder, answer }
+    connected: !!connected, loadingDevices: !devicesLoaded && connected !== false && !error, isOnline, error, draft, edit, submitting, send, stop, older, loadingOlder, answer,
+    refresh: () => refresh.current(true) }
 }
 export type Mobile = ReturnType<typeof useMobile>

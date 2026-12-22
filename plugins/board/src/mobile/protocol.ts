@@ -17,12 +17,29 @@ export type PhoneDecision = {
 export type Answer = { selected: string[]; custom?: string }
 export type Agent = { id: string; title: string; state: string; label?: string; spec?: string; workId?: string; running?: boolean; since?: number }
 export const agentName = (agent: { role?: string; label?: string }) =>
-  agent.role === 'leader' ? 'Leader' : agent.role === 'reviewer' || (agent.role === undefined && /^Reviewer\b/u.test(agent.label ?? '')) ? 'Reviewer' : 'Implementer'
+  agent.role === 'leader' ? 'Leader' : 'Implementer'
 export function elapsedTime(since: number, now: number) {
   const seconds = Math.max(0, Math.floor((now - since) / 1000))
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
 }
-export type Agents = { agents: Agent[]; stopped?: boolean; phaseRuns: { id: string; title: string; state: string; specs: { id: string; title: string; state: string }[] }[] }
+export type ModelRoute = { provider: string; model: string }
+export type SlotModel = '' | ModelRoute
+export type PlanLeft = { fiveHour?: number; weekly?: number }
+export type ModelOption = ModelRoute & { name: string; providerName: string }
+export type ModelCatalog = { models: ModelOption[]; planUsage?: Record<string, PlanLeft>; partial?: boolean }
+export function providerHeading(name: string, usage?: PlanLeft): string {
+  if (!usage) return name
+  const windows = [
+    usage.fiveHour !== undefined ? `5h ${usage.fiveHour}%` : undefined,
+    usage.weekly !== undefined ? `week ${usage.weekly}%` : undefined,
+  ].filter(Boolean)
+  return windows.length ? `${name}, ${windows.join(', ')} left` : name
+}
+export type TeamSlot = {
+  number: number; title: string; editable: boolean; model: SlotModel
+  state: string; label?: string; spec?: string; workId?: string; running?: boolean; since?: number
+}
+export type Agents = { agents: Agent[]; slots?: TeamSlot[]; stopped?: boolean; phaseRuns: { id: string; title: string; state: string; specs: { id: string; title: string; state: string }[] }[] }
 export type MemoryRows = Record<'person' | 'project', { id: string; title: string; type: string; text: string; age: string }[]>
 export const memoryScopes = [['person', 'User'], ['project', 'Project']] as const
 export type ConversationPanel = { cost?: string; memory?: MemoryRows; memoryOffline?: boolean }
@@ -37,12 +54,19 @@ export type SpecDetail = { id: string; name: string; followUp?: string; sections
 export const roadmapWorkState = {
   idle: 'Planned', running: 'Running', waiting: 'Running', failed: 'Running', completed: 'Done',
 } as const satisfies Record<string, WorkState>
-export function usageAmount(estimated: number | null) {
-  return estimated === null ? 'Price unknown' : estimated > 0 && estimated < 0.01 ? '<$0.01' :
-    new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(estimated)
+export type UsagePlan = 'only' | 'mixed'
+export function usagePlan(tokens: number, planTokens = 0, steps = 0, planSteps = 0): UsagePlan | undefined {
+  if (planTokens > 0) return planTokens >= tokens ? 'only' : 'mixed'
+  return tokens === 0 && planSteps > 0 && planSteps === steps ? 'only' : undefined
 }
-export const usageLine = (tokens: number, estimated: number | null) =>
-  `Cost: ${new Intl.NumberFormat('en-US').format(tokens)} tks, ${usageAmount(estimated)}`
+export function usageAmount(estimated: number | null, plan?: UsagePlan) {
+  if (plan === 'only') return 'Plan'
+  const amount = estimated === null ? 'Price unknown' : estimated > 0 && estimated < 0.01 ? '<$0.01' :
+    new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(estimated)
+  return plan === 'mixed' ? `${amount} + plan` : amount
+}
+export const usageLine = (tokens: number, estimated: number | null, plan?: UsagePlan) =>
+  `Cost: ${new Intl.NumberFormat('en-US').format(tokens)} tks, ${usageAmount(estimated, plan)}`
 export type Preview = { id: string; name: string; port: number; state: 'running' | 'stopped'; address?: string }
 export type SendBody = { text: string; requestId: string; workspace?: string }
 export type MobileChange = {
@@ -61,6 +85,7 @@ export type GetRoutes =
   | [`${Owner}/conversations/${string}`, Transcript]
   | [`${Owner}/decisions`, { decisions: PhoneDecision[] }]
   | [`${Owner}/agents`, Agents]
+  | [`${Owner}/models`, ModelCatalog]
   | [`${Owner}/panel/${string}`, ConversationPanel]
   | [`${Owner}/roadmap/${string}`, Roadmap]
   | [`${Owner}/phases/${string}/${string}`, PhaseDetail]
@@ -71,6 +96,7 @@ export type PostRoutes =
   | [`${Owner}/conversations`, SendBody & { workspace: string }, { id: string }]
   | [`${Owner}/conversations/${string}/messages`, SendBody, unknown]
   | [`${Owner}/conversations/${string}/stop`, Record<string, never>, unknown]
+  | [`${Owner}/conversations/${string}/slots`, { slot: number; model: SlotModel }, { slot_models: Record<string, SlotModel> }]
   | [`${Owner}/memory/${string}`, { scope: 'person' | 'project'; id: string }, MemoryRows]
   | [`${Owner}/phases/${string}/${string}`, { kind: 'merge' | 'leave' }, unknown]
   | [`${Owner}/decisions/${string}`, { answer: Answer }, { ok: true }]

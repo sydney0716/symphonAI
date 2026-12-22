@@ -1,4 +1,4 @@
-import type { Agents, Answer, Computer, Conversation, Device, PhoneDecision, Preview, SendBody, Transcript, Workspace } from '../../../plugins/board/src/mobile/protocol'
+import type { Agents, Answer, Computer, Conversation, Device, ModelCatalog, PhoneDecision, Preview, SendBody, SlotModel, TeamSlot, Transcript, Workspace } from '../../../plugins/board/src/mobile/protocol'
 import { RequestError, type Stream, type Transport } from './transport'
 
 const address = 'https://home.example.net:8443/'
@@ -25,11 +25,39 @@ const question: PhoneDecision = {
   id: 'question', session: 'brief', conversation: 'Research brief', time: now - 100_000, kind: 'question',
   title: 'Which audience is this brief for?', options: [{ label: 'Engineering' }, { label: 'Design' }], custom: true, multi: false,
 }
+const sampleModels: ModelCatalog = {
+  models: [
+    { provider: 'codex-cli', model: 'gpt-5.3-codex', name: 'gpt-5.3-codex', providerName: 'Codex' },
+    { provider: 'codex-cli', model: 'gpt-5.4', name: 'gpt-5.4', providerName: 'Codex' },
+    { provider: 'agy-cli', model: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro', providerName: 'Gemini' },
+    { provider: 'anthropic', model: 'claude-sonnet-4-5', name: 'Claude Sonnet 4.5', providerName: 'Anthropic' },
+  ],
+  planUsage: {
+    'codex-cli': { fiveHour: 62, weekly: 29 },
+    'agy-cli': { fiveHour: 84, weekly: 71 },
+  },
+}
+const sampleSlots: TeamSlot[] = [
+  {
+    number: 1, title: 'Implementer', editable: true,
+    model: { provider: 'codex-cli', model: 'gpt-5.3-codex' },
+    state: 'running', spec: 'Write the overview', workId: 'S1', running: true, since: now - 60_000,
+  },
+  {
+    number: 2, title: 'Implementer', editable: true,
+    model: { provider: 'agy-cli', model: 'gemini-2.5-pro' },
+    state: 'idle',
+  },
+  {
+    number: 3, title: 'Implementer', editable: true,
+    model: '',
+    state: 'idle',
+  },
+]
 const agents: Agents = { agents: [
   { id: 'release', title: 'Leader', state: 'waiting' },
   { id: 'editor', title: 'Implementer', state: 'running', spec: 'Write the overview', workId: 'S1', running: true, since: now - 60_000 },
-  { id: 'reviewer', title: 'Reviewer', state: 'idle' },
-], phaseRuns: [] }
+], slots: sampleSlots, phaseRuns: [] }
 const ports: Preview[] = [
   { id: 'site', name: 'Documentation', port: 4173, state: 'running', address: 'https://4173.home.example.net:8443/' },
   { id: 'draft', name: 'Draft site', port: 5173, state: 'stopped', address: 'https://5173.home.example.net:8443/' },
@@ -58,7 +86,7 @@ const drafts = new Map<string, string>()
 const listeners = new Set<(event: Stream) => void>()
 const replies = new Map<string, ReturnType<typeof setTimeout>>()
 const devices: Device[] = [{ id: 'ubuntu', title: 'Ubuntu', state: 'connected' }, { id: 'mac', title: 'This Mac', state: 'offline' }]
-function notify(type: 'list.changed' | 'decision.changed' | 'conversation.changed', session?: string) {
+function notify(type: 'list.changed' | 'decision.changed' | 'conversation.changed' | 'agents.changed', session?: string) {
   const frame = { seq: ++seq, event: { type, session, computer: 'ubuntu' as const } }
   for (const listener of listeners) listener({ kind: 'frame', frame })
 }
@@ -115,9 +143,11 @@ export const transport: Transport = {
     if (method === 'GET') {
       if (area === 'decisions') return { decisions: pending }
       if (area === 'conversations') return base[id] ?? { items: [], running: false }
+      if (area === 'models') return sampleModels
       if (area === 'agents') return {
         agents: url.searchParams.has('running') ? agents.agents.filter(agent => agent.running) :
           url.searchParams.get('conversation') === 'release' ? agents.agents : [],
+        slots: url.searchParams.get('conversation') === 'release' ? sampleSlots.map(slot => ({ ...slot })) : [],
         phaseRuns: [],
       }
       if (area === 'specs' && id === 'release' && action === 'S1') return {
@@ -140,6 +170,14 @@ export const transport: Transport = {
         catalog[input.workspace] = [row(created, input.text.trim().slice(0, 36), 0), ...(catalog[input.workspace] ?? [])]
         send(created, input)
         return { id: created }
+      }
+      if (action === 'slots') {
+        const input = body as { slot: number; model: SlotModel }
+        const slot = sampleSlots.find(item => item.number === input.slot)
+        if (!slot) throw new RequestError('Invalid slot model.', 400)
+        slot.model = input.model
+        notify('agents.changed', id)
+        return { slot_models: Object.fromEntries(sampleSlots.map(item => [String(item.number), item.model])) }
       }
       if (action === 'messages') { send(id, body as SendBody); return {} }
       if (action === 'stop') {

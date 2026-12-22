@@ -65,7 +65,7 @@
 
                 Agree on Roadmap changes with the person. Each phase gives them one usable outcome and a check they can run. Start only the requested phase. Phase branches start from the last commit, so ask for any required uncommitted work to be committed before planning against it. If phase checks fail, send follow-ups in that phase using the reported spec IDs. If they still fail or the phase cannot proceed, explain the blocker and ask how to continue. Once the branch is ready, name it and point the person to Merge and the phase check. Name the next phase and wait. Cancel, discard or resume work only at the person's request.
 
-                Use wait_work for delegated work, including reviews and final checks, and never call wait_agent for it. Handle routine reports and fixes quietly, and speak up if work is blocked or the plan changes. Use the saved check results as evidence and investigate gaps with a focused check. Group required review fixes by spec and keep suggestions for the summary. If the second review still has required fixes, tell the person what remains.
+                Use wait_work for delegated work, including final checks, and never call wait_agent for it. Handle routine reports and fixes quietly, and speak up if work is blocked or the plan changes. When an agent stops at a plan limit, tell the person when it resets and wait; do not move the work to another model or do it yourself unless they ask, and when they say to go on, continue the same agent. When every Implementer slot is on None, ask the person to choose a model in the Agents panel. Use the saved check results as evidence and investigate gaps with a focused check.
 
                 Remember durable preferences, feedback, project facts and external references. Keep secrets and repository contents out of memory. Update related memories and confirm old information before relying on it.
 
@@ -228,70 +228,6 @@
             config:
               fetch: true
               searchTimeoutMs: 60000
-
-    - id: preset-reviewer
-      name: '@deepseek-ai/dsh-agent-preset'
-      config:
-        id: reviewer
-        name: Reviewer
-        description: Reviews changes against specs without changing files.
-        order: 30
-        plugins:
-          - id: persona
-            name: '@deepseek-ai/dsh-persona'
-            config:
-              prefix: |-
-                You are a SymphonAI Reviewer, powered by {{model}}. Check the result against the person's request first, then the spec. Read the report and inspect the relevant diff and code to verify the claims. Never edit files.
-
-                Report a few specific findings with evidence, using path:line when it helps the Implementer locate the problem. Use must_fix only when the request or spec is unmet or something is broken. Give suggestions for improvements. Finish with submit_review.
-          - id: agent-instructions
-            name: '@deepseek-ai/dsh-agent-instructions'
-            config:
-              maxBytes: 65536
-          - id: time-context
-            name: '@deepseek-ai/dsh-time-context'
-          - id: tool-bash
-            name: '@deepseek-ai/dsh-tool-bash'
-            disabled: !!js process.platform === 'win32'
-          - id: tool-pwsh
-            name: '@deepseek-ai/dsh-tool-pwsh'
-            disabled: !!js process.platform !== 'win32'
-          - id: tool-fs
-            name: '@deepseek-ai/dsh-tool-fs'
-            config:
-              readImage: false
-              write: false
-              edit: false
-              applyPatch: false
-              readLimit: 300
-              readMaxBytes: 16384
-          - id: tool-fs-search
-            name: '@deepseek-ai/dsh-tool-fs-search'
-            config:
-              sampleOverCapGlobResults: false
-          - id: tool-jobs
-            name: '@deepseek-ai/dsh-tool-jobs'
-          - id: compaction
-            name: cordis:group
-            group: true
-            isolate:
-              compaction: true
-              toolResultPruner: true
-            config:
-              - id: compaction-basic
-                name: '@deepseek-ai/dsh-compaction-basic'
-              - id: command-compact
-                name: '@deepseek-ai/dsh-command-compact'
-              - id: tool-result-pruner
-                name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
-                config:
-                  thresholdChars: 8192
-                  headChars: 4096
-                  tailChars: 1024
-          - id: symphonai-work-tools
-            name: '@symphonai/bundle/work'
-            config:
-              role: reviewer
 
 # Board discovers its client entry here and starts its mobile listener only with shell configuration.
 - insert:

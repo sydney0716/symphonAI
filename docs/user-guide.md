@@ -10,11 +10,11 @@ The Mac app stores its data in `~/.symphonai-app` and checks for its `.symphonai
 
 ## Agents
 
-Open **Agents** from the conversation header. The Team list shows each agent’s state and opens agent conversations. Open a work row to see its spec, saved report, check output, and available Git changes. Use **Settings → SymphonAI** to set each role's model and limit. The Leader can continue an agent on a follow-up or start a fresh one with the parent spec and report. When new work is assigned automatically at the role limit, a fresh agent takes the longest-idle agent’s place. Earlier work remains available under the replaced agent.
+Open **Agents** from the conversation header. The Team list shows each agent’s state and opens agent conversations. Open a work row to see its spec, saved report, check output, and available Git changes. Choose each Implementer slot's model in **Agents → Team**, and set the Implementer limit in **Settings → SymphonAI**. The Leader can continue an agent on a follow-up or start a fresh one with the parent spec and report. When new work is assigned automatically at the role limit, a fresh agent takes the longest-idle agent’s place. Earlier work remains available under the replaced agent.
 
 ## Plans and phases
 
-Type `/plan` and describe the outcome. Review the proposed plan in chat, then approve it, ask for a revision, or cancel. Approval turns the plan into a Roadmap phase or uses the phase you started. In a Git project with a commit, the phase starts on its own branch from the committed state. In a one-spec phase, the Implementer does the spec and its follow-ups directly in the phase branch's worktree. In a phase with several specs, each spec has its own worktree and the system merges completed changes into the phase branch. In a project without a commit, the Leader sends the approved drafts in that project folder.
+Type `/plan` and describe the outcome. Check the proposed plan in chat, then approve it, ask for a revision, or cancel. Approval turns the plan into a Roadmap phase or uses the phase you started. In a Git project with a commit, the phase starts on its own branch from the committed state. In a one-spec phase, the Implementer does the spec and its follow-ups directly in the phase branch's worktree. In a phase with several specs, each spec has its own worktree and the system merges completed changes into the phase branch. In a project without a commit, the Leader sends the approved drafts in that project folder.
 
 After its final checks pass, the phase finishes on its branch. Ask the Leader to merge it or leave it there, or open the phase detail and choose **Merge** or **Leave on branch**. Ask the Leader to cancel a phase with `cancel_phase` to stop it and retain its work. Failed checks, conflicts, and cancellations can require a decision in chat. Stopping the Leader also stops its agents and holds queued work. Ask the Leader to resume when ready.
 
@@ -28,7 +28,7 @@ Ask the Leader to remember or forget a preference or project fact. Open **Agents
 
 ## Usage and prices
 
-The Agents panel shows the conversation’s token and estimated cost totals on one line. Expand a phase’s cost to see usage by role and model. Open **Statistics** for per-turn usage and timing. Use **Settings → Providers** to manage inference and billing keys, see available provider balances and spending, and open the **Prices** catalog.
+The Agents panel shows the conversation’s token and estimated cost totals on one line; runs on a Codex or Gemini plan count as `Plan` (or `+ plan` alongside API cost), and if a plan limit stops an agent the Leader tells you when it resets. Expand a phase’s cost to see usage by role and model. Open **Statistics** for per-turn usage and timing. Use **Settings → Providers** to manage inference and billing keys, see available provider balances and spending, and open the **Prices** catalog.
 
 Open **Settings → Usage** for 7, 30 or 90 days of tokens and estimated cost. Plan and API usage appear together under Claude, Codex and Gemini, with separate totals for other providers. Select a provider to see its models. Plan use is shown at API prices for comparison. In the Mac app, the page combines the Mac and connected computers. In a browser, it shows the computer serving the page.
 

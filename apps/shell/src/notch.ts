@@ -8,7 +8,7 @@ import type { PlanUsageRow } from './plan-usage.js'
 export const notchBundle = 'SymphonAI Notch.app'
 const executable = 'Contents/MacOS/SymphonAI Notch'
 const id = /^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/u
-const roles = new Set(['Leader', 'Imp', 'Exp', 'Rev'])
+const roles = new Set(['Leader', 'Imp', 'Exp'])
 const line = (value: string, max: number) => Array.from(value.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ').trim()).slice(0, max).join('')
 
 export function parseNotchActivity(raw: unknown): NotchActivity[] | undefined {

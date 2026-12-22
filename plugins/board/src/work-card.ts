@@ -4,16 +4,18 @@ import { roleDefaults, slotNumber, type Role } from './roles.js'
 export function workRoster(root: string, saved: readonly WorkAgent[], catalog: readonly {
   id: string; mode: string; label?: string; createdAt: number
 }[]) {
-  const agents = new Map(saved.filter(agent => agent.id !== root && agent.role !== 'leader').map(agent => [agent.id, agent]))
-  const children = new Map(catalog.filter(child => child.mode === 'continuable' && /^(Implementer|Reviewer)\b/u.test(child.label ?? ''))
+  const isLegacyReviewer = (agent?: Pick<WorkAgent, 'role' | 'label'>) =>
+    agent?.role === 'reviewer' || (agent?.role === undefined && /^Reviewer\b/u.test(agent?.label ?? ''))
+  const agents = new Map(saved.filter(agent => agent.id !== root && agent.role !== 'leader' && !isLegacyReviewer(agent)).map(agent => [agent.id, agent]))
+  const children = new Map(catalog.filter(child => child.mode === 'continuable' && /^Implementer\b/u.test(child.label ?? ''))
     .sort((a, b) => a.createdAt - b.createdAt).map(child => [child.id, child]))
-  const count = { implementer: 0, reviewer: 0 }
+  let count = 0
   return [...new Set([...agents.keys(), ...children.keys()])].map(id => {
     const agent = agents.get(id)
     const child = children.get(id)
     const label = agent?.label ?? child?.label
-    const role: Role = agent?.role === 'reviewer' || (agent?.role === undefined && /^Reviewer\b/u.test(label ?? '')) ? 'reviewer' : 'implementer'
-    const number = slotNumber({ number: agent?.number, label }, count[role]++)
+    const role: Role = 'implementer'
+    const number = slotNumber({ number: agent?.number, label }, count++)
     return { id, role, number, replaced: Boolean(agent?.replaced_by), entry: agent?.entries.at(-1), createdAt: child?.createdAt }
   })
 }
@@ -31,16 +33,30 @@ export function visibleSlots<T extends { role: Role; number: number; replaced: b
   return [...slots.values()].sort((a, b) => a.role.localeCompare(b.role) || a.number - b.number)
 }
 
-export const entryId = (entry: Entry) => entry.spec_id ?? entry.review_id ?? entry.plan_id ?? entry.id
-export const entryTitle = (entry: Entry) => entry.plan?.summary ?? entry.planning?.goal ?? entry.spec?.description ?? (entry.review ? 'Review ' + entry.review.spec_ids.join(', ') : 'Work')
+export function teamSlots<T extends { role: Role; number: number }, U extends { role: Role; number: number } = T>(
+  visible: readonly T[], limit: number, createIdle: (number: number) => U,
+): ((T | U) & { editable: boolean })[] {
+  const byNumber = new Map(visible.map(item => [item.number, item]))
+  const slots: ((T | U) & { editable: boolean })[] = []
+  for (let number = 1; number <= limit; number++) {
+    slots.push({ ...(byNumber.get(number) ?? createIdle(number)), editable: true })
+  }
+  for (const item of visible) {
+    if (item.number > limit) slots.push({ ...item, editable: false })
+  }
+  return slots
+}
 
-export function entryStatus(entry: Entry | undefined, running: boolean): 'stopped' | 'running' | 'completed' | 'failed' | 'no report' | 'no answer' | 'no review' | 'no plan' {
+export const entryId = (entry: Entry) => entry.spec_id ?? entry.plan_id ?? entry.id
+export const entryTitle = (entry: Entry) => entry.plan?.summary ?? entry.planning?.goal ?? entry.spec?.description ?? 'Work'
+
+export function entryStatus(entry: Entry | undefined, running: boolean): 'stopped' | 'running' | 'completed' | 'failed' | 'no report' | 'no answer' | 'no plan' {
   if(entry?.stopped&&!entry.report)return 'stopped'
   if (reportChecksRunning(entry, running)) return 'running'
-  if (entry?.error || (entry?.stop_reason !== undefined && entry.stop_reason !== 'completed') || entry?.report?.outcome === 'failed' || entry?.findings?.some(finding => finding.severity === 'must_fix')) return 'failed'
-  if (entry?.plan || entry?.report || entry?.findings !== undefined) return 'completed'
+  if (entry?.error || (entry?.stop_reason !== undefined && entry.stop_reason !== 'completed') || entry?.report?.outcome === 'failed') return 'failed'
+  if (entry?.plan || entry?.report) return 'completed'
   if (running && entry?.stop_reason === undefined) return 'running'
-  return entry?.planning ? 'no plan' : entry?.review ? 'no review' : 'no report'
+  return entry?.planning ? 'no plan' : 'no report'
 }
 
 export const workCardLabel = {

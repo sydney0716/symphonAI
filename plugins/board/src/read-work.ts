@@ -3,8 +3,8 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { fullSpec, fullReport, recordDelivery } from './messages.js'
-import { reportChecksRunning, savedSpecText, workAgents, type BoardSnapshot, type Entry, type PhaseLink } from './work.js'
+import { fullReport, recordDelivery } from './messages.js'
+import { reportChecksRunning, workAgents, type BoardSnapshot, type Entry, type PhaseLink } from './work.js'
 import { parseSavedWork, UnsupportedWorkFormat, validateSessionId } from './store.js'
 import { pendingFor } from './decide.js'
 import type {} from './index.js'
@@ -42,7 +42,7 @@ export type RoadmapWork = {
   session: string
   id: string
   title: string
-  kind: 'plan' | 'spec' | 'review' | 'phase'
+  kind: 'plan' | 'spec' | 'phase'
   state: 'running' | 'waiting' | 'completed' | 'failed' | 'idle'
   date?: number
 }
@@ -62,45 +62,47 @@ export function roadmapWork(ctx: Context, session: string, snapshot: BoardSnapsh
     const direct = entry.phase
     if (direct) return [direct]
     seen.add(entry.id)
-    const refs = [entry.draft_id?.split('.')[0], entry.follows, ...entry.review?.spec_ids ?? []]
+    const refs = [entry.draft_id?.split('.')[0], entry.follows]
     return refs.flatMap(id => {
       const parent = id ? byId.get(id) : undefined
       return parent ? phaseLinks(parent, seen) : []
     })
   }
   return entries.flatMap(({ entry, running, queued }) => {
-    const id = entry.spec_id ?? entry.review_id ?? entry.plan_id
-    if (!id || !(entry.spec || entry.review || entry.plan)) return []
-    const kind = entry.spec ? 'spec' : entry.review ? 'review' : 'plan'
-    const title = entry.spec?.description ?? entry.plan?.summary ??
-      'Review ' + entry.review?.spec_ids.map(id => byId.get(id)?.spec?.description ?? id).join(', ')
+    const id = entry.spec_id ?? entry.plan_id
+    if (!id || !(entry.spec || entry.plan)) return []
+    const kind = entry.spec ? 'spec' : 'plan'
+    const title = entry.spec?.description ?? entry.plan!.summary
     const failed = entry.error || entry.stopped || entry.stop_reason !== undefined && entry.stop_reason !== 'completed' ||
-      entry.report?.outcome === 'failed' || entry.findings?.some(finding => finding.severity === 'must_fix')
+      entry.report?.outcome === 'failed'
     const state = reportChecksRunning(entry, running) ? 'running'
       : pending.has(id) || entry.plan && !entry.plan.decision ? 'waiting'
-      : failed ? 'failed' : entry.plan || entry.report || entry.findings !== undefined ? 'completed'
+      : failed ? 'failed' : entry.plan || entry.report ? 'completed'
         : running ? 'running' : queued ? 'idle' : 'failed'
     const row: RoadmapWork = { session, id, title, kind, state, date: entry.created_at }
     return [{ row, phases: phaseLinks(entry) }]
   })
 }
 
-export function registerReads(ctx: Context, role: 'leader' | 'reviewer'): void {
-  const name = role === 'leader' ? 'read_report' : 'read_spec'
+export function registerReads(ctx: Context, onRead?: (rootId: string, entryId: string) => void): void {
   ctx.tools.register(defineTool({
-    name, description: name === 'read_spec' ? 'Read a saved spec or draft for review.' : 'Read a saved report, review findings, or plan.',
-    parameters: { id: { type: 'string', required: true, description: 'Work ID, such as S2, R1, P1 or P1.2.' } }, isConcurrencySafe: () => true,
+    name: 'read_report', description: 'Read a saved report or plan.',
+    parameters: { id: { type: 'string', required: true, description: 'Work ID, such as S2, P1 or P1.2.' } }, isConcurrencySafe: () => true,
     output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
     async execute(args, exec) {
-      if (!exec.agent || ctx.agentPresets.composedPreset(exec.agent.ctx) !== role) throw new Error('Read tool role does not match the caller.')
+      if (!exec.agent || ctx.agentPresets.composedPreset(exec.agent.ctx) !== 'leader') throw new Error('Read tool role does not match the caller.')
       const root = ctx.symphonaiBoard.root(exec.agent)
       const snapshot = await ctx.symphonaiBoard.store.read(root.id)
       const draftMatch = /^(P[1-9]\d{0,8})\.([1-9]\d{0,2})$/.exec(args.id)
-      const owner = workAgents(snapshot).find(agent => agent.entries.some(entry => (entry.spec_id ?? entry.review_id ?? entry.plan_id) === (draftMatch?.[1] ?? args.id) || (!draftMatch && entry.id === args.id)))
-      const entry = owner?.entries.find(entry => (entry.spec_id ?? entry.review_id ?? entry.plan_id) === (draftMatch?.[1] ?? args.id) || (!draftMatch && entry.id === args.id))
+      const matches = (entry: Entry) => !entry.review && ((entry.spec_id ?? entry.plan_id) === (draftMatch?.[1] ?? args.id) || (!draftMatch && entry.id === args.id))
+      const owner = workAgents(snapshot).find(agent => agent.entries.some(matches))
+      const entry = owner?.entries.find(matches)
       if (!entry) throw new Error('Unknown work id.')
-      const measured = async (text: string, agentId = owner!.id, entryId = entry.id) => {
-        try { await recordDelivery(ctx.symphonaiBoard.store, root.id, agentId, entryId, 'read', text) } catch { /* Reading must succeed even when measurement cannot be saved. */ }
+      const measured = async (text: string, agentId = owner!.id, target = entry) => {
+        try { await recordDelivery(ctx.symphonaiBoard.store, root.id, agentId, target.id, 'read', text) } catch { /* Reading must succeed even when measurement cannot be saved. */ }
+        if ((target.report && !target.checks_running) || target.error !== undefined || target.stop_reason !== undefined) {
+          onRead?.(root.id, target.id)
+        }
         return text
       }
       if (draftMatch) {
@@ -108,10 +110,9 @@ export function registerReads(ctx: Context, role: 'leader' | 'reviewer'): void {
         if (!draft) throw new Error('Unknown draft id.')
         const sentOwner = draft.sent_as ? snapshot.agents.find(agent => agent.entries.some(entry => entry.spec_id === draft.sent_as)) : undefined
         const sent = sentOwner?.entries.find(entry => entry.spec_id === draft.sent_as)
-        if (name === 'read_report') return sent ? measured(fullReport(sent), sentOwner!.id, sent.id) : measured('Draft has not been sent; no report yet.')
-        return measured(`${savedSpecText(draft, args.id).replace(/^Spec /, 'Draft ')}${draft.cwd ? `\nDirectory: ${draft.cwd}` : ''}`)
+        return sent ? measured(fullReport(sent), sentOwner!.id, sent) : measured('Draft has not been sent; no report yet.')
       }
-      return measured(name === 'read_spec' ? fullSpec(entry, snapshot.agents) + (entry.notes?.length ? `\n\n## Notes\n${entry.notes.map(note => `${note.id}: ${note.text}${note.error ? ` (${note.error})` : ''}`).join('\n\n')}` : '') : fullReport(entry))
+      return measured(fullReport(entry))
     },
   }))
 }

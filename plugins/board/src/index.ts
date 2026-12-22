@@ -1,3 +1,4 @@
+import { z } from 'zod'
 import { registerSharedSettings } from './shared-settings.js'
 import { registerMobile } from './mobile/index.js'
 import { registerComputerSessions } from './computer-sessions.js'
@@ -19,8 +20,8 @@ import { createStops } from './stops.js'
 import { createPhaseRuns } from './phase-work.js'
 import { createQueue } from './queue.js'
 import { createPlanService } from './plans.js'
-import { createReviewCoordinator } from './reviews.js'
 import { roleService, type Config } from './settings.js'
+import { AGY_PROVIDER, CODEX_PROVIDER, createCliAdapter } from './cli-agent.js'
 import { registerProviderBilling } from './provider-billing.js'
 import { conversationUsage } from './usage.js'
 import { registerUsageOverview } from './usage-overview.js'
@@ -36,7 +37,6 @@ export interface BoardService {
   phaseRuns: ReturnType<typeof createPhaseRuns>
   queue: ReturnType<typeof createQueue>
   plans: ReturnType<typeof createPlanService>
-  reviews: ReturnType<typeof createReviewCoordinator>
   roles: ReturnType<typeof roleService>
   store: WorkStore
   root(agent: Agent): { id: string; leader: boolean }
@@ -74,15 +74,17 @@ function boardResource(
 
 const invalidSession = () => new Response('Invalid conversation id.', { status: 400 })
 const unavailableDiff = () => Response.json({ message: 'The saved Git changes are unavailable.' }, { status: 400 })
+const slotModelUpdateSchema = z.object({
+  slot: z.number().int().min(1).max(3),
+  model: z.union([z.literal(''), z.object({ provider: z.string().min(1), model: z.string().min(1) })]),
+})
 
 export function apply(ctx: Context, config: Config): void {
   registerComputerSessions(ctx)
   let phaseRuns: ReturnType<typeof createPhaseRuns> | undefined
   let queue: ReturnType<typeof createQueue> | undefined
-  let reviews: ReturnType<typeof createReviewCoordinator> | undefined
   const store = new WorkStore(root => {
     ctx.emit('symphonai/board-changed', root)
-    reviews?.schedule(root)
     queue?.schedule(root)
     phaseRuns?.schedule(root)
     void busy.changed(root).catch(() => ctx.logger('symphonai-board').warn('Could not update phase activity.'))
@@ -91,21 +93,20 @@ export function apply(ctx: Context, config: Config): void {
   const stops = createStops(ctx, store)
   phaseRuns = createPhaseRuns(ctx, store)
   queue = createQueue(ctx, store)
-  reviews = createReviewCoordinator(ctx, store)
-  const roleSettings = roleService(ctx, config)
+  const roleSettings = roleService(ctx, config, store)
+  ctx.effect(() => ctx.llm.registerAdapter([CODEX_PROVIDER, AGY_PROVIDER], createCliAdapter(ctx)))
   ctx.provide('symphonaiBoard', {
     busy,
     stops,
     phaseRuns,
     queue,
     plans: createPlanService(store),
-    reviews,
     roles: roleSettings,
     store,
     root(agent) {
       const preset = ctx.agentPresets.composedPreset(agent.ctx)
       if (preset === 'leader') return { id: validateSessionId(agent.id), leader: true }
-      if ((preset !== 'implementer' && preset !== 'reviewer') || agent.session.header.origin !== 'subagent' || agent.session.header.parentSession === undefined) {
+      if (preset !== 'implementer' || agent.session.header.origin !== 'subagent' || agent.session.header.parentSession === undefined) {
         throw new Error('Work tools are available only to the Leader and its work agents.')
       }
       // Published immutable child metadata names the direct parent. Only a
@@ -147,10 +148,73 @@ export function apply(ctx: Context, config: Config): void {
     const reject = (request: Request) => scope.connection.requestRejection(request)
     scope.effect(() => scope.webServer.register({
       kind: 'exact', path: '/symphonai/models',
-      resource: boardResource(reject, 'unauthorized', async () => {
-        try { return json(await roleSettings.catalog()) }
+      resource: boardResource(reject, 'unauthorized', async request => {
+        try {
+          const planUsage = new URL(request.url).searchParams.get('usage') === '1'
+          return json(await roleSettings.catalog({ planUsage, signal: request.signal }))
+        }
         catch { return new Response('Models unavailable.', { status: 503 }) }
       }),
+    }))
+    scope.effect(() => scope.webServer.register({
+      kind: 'exact', path: '/symphonai/slot-model',
+      async handler(request, response) {
+        const rejection = scope.connection.requestRejection(request)
+        if (rejection !== undefined) {
+          response.writeHead(rejection).end('Access refused.')
+          return
+        }
+        if (request.method !== 'POST') {
+          response.writeHead(405, { Allow: 'POST' }).end()
+          return
+        }
+        const id = new URL(request.url ?? '/', 'http://localhost').searchParams.get('session') ?? ''
+        try { validateSessionId(id) } catch {
+          response.writeHead(400).end('Invalid conversation id.')
+          return
+        }
+        const limit = 4096
+        if (Number(request.headers['content-length']) > limit) {
+          request.resume()
+          response.writeHead(400).end('Invalid slot model request.')
+          return
+        }
+        let body: unknown
+        try {
+          const chunks: Buffer[] = []
+          let bytes = 0
+          for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+            const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+            bytes += data.length
+            if (bytes > limit) {
+              request.resume()
+              response.writeHead(400).end('Invalid slot model request.')
+              return
+            }
+            chunks.push(data)
+          }
+          body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+        } catch {
+          response.writeHead(400).end('Invalid slot model request.')
+          return
+        }
+        const parsed = slotModelUpdateSchema.safeParse(body)
+        if (!parsed.success) {
+          response.writeHead(400).end('Invalid slot model request.')
+          return
+        }
+        if (parsed.data.slot > roleSettings.settings().implementer.limit) {
+          response.writeHead(400).end('Slot is above the current limit.')
+          return
+        }
+        try {
+          const slot_models = await roleSettings.setSlotModel(id, parsed.data.slot, parsed.data.model)
+          response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+          response.end(JSON.stringify({ slot_models }))
+        } catch {
+          if (!response.headersSent) response.writeHead(500).end('Could not save the slot model.')
+        }
+      },
     }))
     scope.effect(() => scope.webServer.register({
       kind: 'exact', path: '/symphonai/diff',
@@ -187,8 +251,10 @@ export function apply(ctx: Context, config: Config): void {
           const leader = ctx.agents.get(id)
           if (leader && ctx.agentPresets.composedPreset(leader.ctx) === 'leader') phaseRuns?.recovery.schedule(leader)
           const roles = roleSettings.settings()
-          return json({ ...await store.read(id), pending: pendingFor(id),
-            limits: { implementer: roles.implementer.limit, reviewer: roles.reviewer.limit } } satisfies WorkResponse)
+          const snapshot = await store.read(id)
+          const slot_models = await roleSettings.slotModels(id, snapshot)
+          return json({ ...snapshot, pending: pendingFor(id),
+            limits: { implementer: roles.implementer.limit }, slot_models } satisfies WorkResponse)
         } catch {
           return json({ version: 1, agents: [], error: 'Specs and reports could not be loaded.' }, 503)
         }

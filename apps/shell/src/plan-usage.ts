@@ -163,7 +163,10 @@ export class PlanUsage {
   private polling?: AbortController
   private timer?: ReturnType<typeof setInterval>
   private expiry?: ReturnType<typeof setTimeout>
+  private nudge?: ReturnType<typeof setTimeout>
   private pending?: Promise<void>
+  private queued = false
+  private refreshedAt = 0
   private readonly rows = new Map<Plan, PlanUsageRow>()
   private readonly stale = new Set<Plan>()
 
@@ -178,18 +181,48 @@ export class PlanUsage {
     this.timer = setInterval(() => this.refresh(), 5 * 60_000)
   }
 
+  refreshSoon() {
+    if (!this.polling) return
+    if (this.pending) {
+      this.queued = true
+      return
+    }
+    const wait = 60_000 - (Date.now() - this.refreshedAt)
+    if (wait <= 0) {
+      this.refresh()
+      return
+    }
+    if (this.nudge) return
+    this.nudge = setTimeout(() => {
+      this.nudge = undefined
+      this.refresh()
+    }, wait)
+  }
+
   private refresh() {
     const signal = this.polling?.signal
     if (!signal || this.pending) return
+    this.refreshedAt = Date.now()
+    this.queued = false
+    clearTimeout(this.nudge)
+    this.nudge = undefined
     this.pending = this.check(signal).finally(() => {
       this.pending = undefined
-      if (signal.aborted) this.refresh()
+      if (signal.aborted) {
+        this.refresh()
+      } else if (this.queued) {
+        this.queued = false
+        this.refreshSoon()
+      }
     })
   }
 
   async stop() {
     clearInterval(this.timer)
     clearTimeout(this.expiry)
+    clearTimeout(this.nudge)
+    this.nudge = undefined
+    this.queued = false
     this.polling?.abort()
     this.polling = undefined
     await this.pending

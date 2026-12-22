@@ -11,7 +11,7 @@ import { specMessage } from '../messages.js'
 import { directChildren } from '../children.js'
 import { memoryHandler, type MemoryView } from '../memory.js'
 import { conversationUsage, type PriceOverride } from '../usage.js'
-import { entryId, entryTitle, visibleSlots, workCard, workRoster } from '../work-card.js'
+import { entryId, entryTitle, teamSlots, visibleSlots, workCard, workRoster } from '../work-card.js'
 import { tokenFields } from '../prices.js'
 import { decisionHandler, pendingFor } from '../decide.js'
 import type { PendingDecision } from '../work.js'
@@ -20,8 +20,8 @@ import type { handleDecisions } from './decisions.js'
 import { MobileError, type MobileData, type MobileChange, type MobileRequest, type PushEvent } from './api.js'
 
 type Registry = { archivedSessionIds: readonly SessionId[]; list(): { id: string; title: string; sessionIds: readonly SessionId[] }[] }
-import { agentName, asksPerson, roadmapWorkState, usageAmount, usageLine, type Agents, type Conversation, type ConversationPanel, type PhaseDetail, type PhoneDecision,
-  type Preview, type Roadmap, type RoadmapSpec, type SpecDetail, type Transcript, type TranscriptItem, type TurnActivity, type Workspace } from './protocol.js'
+import { agentName, asksPerson, roadmapWorkState, usageAmount, usageLine, usagePlan, type Agents, type Conversation, type ConversationPanel, type ModelCatalog, type PhaseDetail, type PhoneDecision,
+  type Preview, type Roadmap, type RoadmapSpec, type SpecDetail, type TeamSlot, type Transcript, type TranscriptItem, type TurnActivity, type Workspace } from './protocol.js'
 export type { Preview } from './protocol.js'
 
 const ungrouped = 'ungrouped'
@@ -206,9 +206,10 @@ export function mobileData(ctx: Context, previews: () => Promise<Preview[]>, dec
     return ctx.sessionController.prompt({ sessionId: id, requestId, mode: 'queue', content: [{ type: 'text', text }] }, signal)
   }
   const agentRows = async (root: string, signal: AbortSignal): Promise<Agents> => {
-    const [snapshot, catalog] = await Promise.all([
-      board.store.read(root),
+    const snapshot = await board.store.read(root)
+    const [catalog, slotModels] = await Promise.all([
       directChildren(ctx, root, signal).catch(() => []),
+      board.roles.slotModels(root, snapshot),
     ])
     const saved = snapshot.agents
     const roster = workRoster(root, saved, catalog)
@@ -230,15 +231,20 @@ export function mobileData(ctx: Context, previews: () => Promise<Preview[]>, dec
         spec: working ? work?.title : undefined, workId: working ? work?.id : undefined,
         since: working ? agent.entry?.created_at ?? agent.createdAt : undefined, running, working }
     })
-    const slots = visibleSlots(agents, { implementer: limits.implementer.limit, reviewer: limits.reviewer.limit })
-      .map(({ id, title, state, label, spec, workId, since, running }) => ({ id, title, state, label, spec, workId, since, running }))
+    const visible = visibleSlots(agents, { implementer: limits.implementer.limit })
+    const slots: TeamSlot[] = teamSlots(visible, limits.implementer.limit, number => ({
+      id: `slot-${number}`, role: 'implementer' as const, number, replaced: false, working: false, entry: undefined, createdAt: undefined,
+      title: 'Implementer', state: 'idle' as const, label: undefined, spec: undefined, workId: undefined, since: undefined, running: false,
+    })).map(({ number, title, state, label, spec, workId, since, running, editable }) => ({
+      number, title, editable, model: slotModels[String(number)] ?? '', state, label, spec, workId, since, running,
+    }))
     return { stopped: snapshot.stop?.active, agents: [{ id: root, title: 'Leader', ...workCard(undefined, leader.running, leader.waiting),
-      running: leader.running }, ...slots], phaseRuns: await Promise.all((snapshot.phaseRuns ?? []).map(async phaseRun => {
+      running: leader.running }, ...visible.map(({ id, title, state, label, spec, workId, since, running }) => ({ id, title, state, label, spec, workId, since, running }))], slots, phaseRuns: await Promise.all((snapshot.phaseRuns ?? []).map(async phaseRun => {
       const plan = snapshot.agents.flatMap(agent => agent.entries).find(entry => entry.plan_id === phaseRun.plan_id)
       const name = await phaseName(phaseRun.phase, phaseRun.branch)
       const title = name === phaseRun.branch ? plan?.plan?.summary ?? name : [name, phaseRun.phase?.title].filter(Boolean).join(' ')
       return { id: phaseRun.id, title, state: phaseRun.state,
-        specs: saved.flatMap(agent => agent.entries.filter(entry => entry.batch_id === phaseRun.batch_id).map(entry => {
+        specs: saved.flatMap(agent => agent.entries.filter(entry => entry.spec && entry.batch_id === phaseRun.batch_id).map(entry => {
           const status = live.get(agent.id)
           const current = entry === agent.entries.at(-1)
           const { state } = workCard(entry, current && Boolean(status?.running), current && Boolean(status?.waiting))
@@ -308,7 +314,10 @@ export function mobileData(ctx: Context, previews: () => Promise<Preview[]>, dec
           board.store.read(root).then(snapshot => conversationUsage(ctx, root, snapshot, overrides())).catch(() => undefined),
         ])
         return { memory: recall?.result, memoryOffline: recall?.offline,
-          cost: cost && usageLine(tokenFields.reduce((sum, field) => sum + cost.total[field], 0), cost.total.estimated) } satisfies ConversationPanel
+          cost: cost && (() => {
+            const totalTokens = tokenFields.reduce((sum, field) => sum + cost.total[field], 0)
+            return usageLine(totalTokens, cost.total.estimated, usagePlan(totalTokens, cost.total.planTokens, cost.total.steps, cost.total.planSteps))
+          })() } satisfies ConversationPanel
       }
       if (area === 'roadmap' && path.length === 2) {
         const { result } = await boardResponse<RoadmapWorkView>(roadmap, '/symphonai/roadmap?session=' + encodeURIComponent(target))
@@ -326,13 +335,7 @@ export function mobileData(ctx: Context, previews: () => Promise<Preview[]>, dec
         const snapshot = await board.store.read(target)
         const saved = snapshot.agents.flatMap(agent => agent.entries)
         const entries = [...saved, ...(snapshot.queue ?? []).map(item => item.entry).filter(entry => !saved.some(item => item.id === entry.id))]
-        const entry = entries.find(item => item.spec_id === path[2] || item.review_id === path[2])
-        if (entry?.review) {
-          const sections = [{ title: 'Specs', body: entry.review.spec_ids.map(id =>
-            [id, entries.find(item => item.spec_id === id)?.spec?.description].filter(Boolean).join(' ')) }]
-          return { id: path[2], name: entryTitle(entry), sections: entry.review.context
-            ? [...sections, { title: 'Context', body: entry.review.context }] : sections } satisfies SpecDetail
-        }
+        const entry = entries.find(item => item.spec_id === path[2])
         if (!entry?.spec) throw new MobileError(404, 'Spec unavailable.')
         const report = entry.report
         return { ...specMessage(entry, entries), summary: report?.summary, criteria: report?.criteria } satisfies SpecDetail
@@ -352,9 +355,13 @@ export function mobileData(ctx: Context, previews: () => Promise<Preview[]>, dec
         const title = [await phaseName(phase.phase, phase.branch), phase.phase?.title].filter(Boolean).join(' ')
         const usage = await conversationUsage(ctx, root, snapshot, overrides()).then(result => result.phaseRuns[phase.id]).catch(() => undefined)
         const number = new Intl.NumberFormat('en-US')
-        const cost = (total: NonNullable<typeof usage>) => usageLine(tokenFields.reduce((sum, field) => sum + total[field], 0), total.estimated)
+        const totalTokens = (total: NonNullable<typeof usage> | NonNullable<typeof usage>['byRoleModel'][number]) =>
+          tokenFields.reduce((sum, field) => sum + total[field], 0)
+        const plan = (total: NonNullable<typeof usage> | NonNullable<typeof usage>['byRoleModel'][number]) =>
+          usagePlan(totalTokens(total), total.planTokens, total.steps, total.planSteps)
+        const cost = (total: NonNullable<typeof usage>) => usageLine(totalTokens(total), total.estimated, plan(total))
         const cells = (total: NonNullable<typeof usage> | NonNullable<typeof usage>['byRoleModel'][number]) =>
-          [...tokenFields.map(field => number.format(total[field])), usageAmount(total.estimated)]
+          [...tokenFields.map(field => number.format(total[field])), usageAmount(total.estimated, plan(total))]
         return { title, specs, state: phase.state === 'kept' ? 'Done' : 'Running', actions: phase.state === 'kept' && !phase.merged && !phase.left,
           cost: usage && cost(usage), costs: usage && [...usage.byRoleModel.map(row => [row.role, row.model, ...cells(row)]),
             ['Total', '', ...cells(usage)]] } satisfies PhaseDetail
@@ -385,6 +392,15 @@ export function mobileData(ctx: Context, previews: () => Promise<Preview[]>, dec
         if (!root || !/^[a-zA-Z0-9_-]{1,200}$/.test(root)) throw new MobileError(400, 'Choose a conversation.')
         return agentRows(root, signal)
       }
+      if (area === 'models' && path.length === 1) {
+        const planUsage = query.get('usage') === '1'
+        const directory = await board.roles.catalog({ planUsage, signal })
+        return {
+          models: directory.models.map(({ provider, model, name, providerName }) => ({ provider, model, name, providerName })),
+          partial: directory.partial,
+          ...(directory.planUsage ? { planUsage: directory.planUsage } : {}),
+        } satisfies ModelCatalog
+      }
       if (area === 'previews' && path.length === 1) return { previews: await previews() }
     } else {
       if (area === 'conversations' && path.length === 1) {
@@ -400,6 +416,18 @@ export function mobileData(ctx: Context, previews: () => Promise<Preview[]>, dec
       }
       if (area === 'conversations' && path.length === 3 && action === 'messages') return prompt(conversation(target), body, signal)
       if (area === 'conversations' && path.length === 3 && action === 'stop') return ctx.sessionController.cancel({ sessionId: conversation(target) })
+      if (area === 'conversations' && path.length === 3 && action === 'slots') {
+        const slot = body.slot
+        const model = body.model
+        const validRoute = model === '' || (model !== null && typeof model === 'object' && !Array.isArray(model) &&
+          typeof (model as Record<string, unknown>).provider === 'string' && String((model as Record<string, unknown>).provider).length > 0 &&
+          typeof (model as Record<string, unknown>).model === 'string' && String((model as Record<string, unknown>).model).length > 0)
+        if (typeof slot !== 'number' || !Number.isInteger(slot) || slot < 1 || slot > board.roles.settings().implementer.limit || !validRoute) {
+          throw new MobileError(400, 'Invalid slot model.')
+        }
+        const chosen = model === '' ? '' : { provider: String((model as Record<string, unknown>).provider), model: String((model as Record<string, unknown>).model) }
+        return { slot_models: await board.roles.setSlotModel(conversation(target), slot, chosen) }
+      }
       if (area === 'memory' && path.length === 2) {
         const { result } = await boardResponse<MemoryView>(memory, '/symphonai/memory', { ...body, session: conversation(target) })
         return result

@@ -66,10 +66,10 @@ function AgentsPanel(props: ScopeStandardProps<'session'> & Actions) {
   useEffect(() => props.retainLeader(root), [root, props.retainLeader])
   const { snapshot, unavailable } = useWork(root)
   const usage = useUsage(root, snapshot)
-  const { members, decision } = useTeam(props, root, snapshot)
+  const { members, slots, decision } = useTeam(props, root, snapshot)
   return <section className="symphonai-agents-panel" aria-label="Agents">
     <h2>Agents<InlineWarning message={snapshot?.error ?? (unavailable ? 'Work history is unavailable.' : undefined)}/></h2>
-    <Team key={root} members={members} decision={decision} root={root}
+    <Team key={root} leader={members[0]!} slots={slots} slotModels={snapshot?.slot_models} decision={decision} root={root}
       openLeader={props.openLeader} openWork={props.openWork}/>
     <MemoryPanel key={root} session={root}/>
     {usage && <UsageHeader total={usage.total}/>}

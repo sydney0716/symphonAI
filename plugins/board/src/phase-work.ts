@@ -9,7 +9,6 @@ import type { WorkStore } from './store.js'
 import { isPhaseSpec, phaseRunFor, type Entry, type PhaseRun } from './work.js'
 import type {} from './index.js'
 import { phaseName, resolvePhase } from './roadmap.js'
-import { reviewPending } from './reviews.js'
 interface Directory {
   ensure(agent: Agent, signal?: AbortSignal): Promise<string>
   set(agent: Agent, path: string, signal?: AbortSignal): Promise<string>
@@ -163,11 +162,6 @@ export function createPhaseRuns(ctx: Context, store: WorkStore) {
     const snapshot = await store.read(root)
     const phaseRun = phaseRunFor(snapshot, entry)
     if (!phaseRun) throw new Error('Phase work is unavailable.')
-    if (entry.review) {
-      workspaces.set(child, phaseRun.integration_path)
-      await entryUpdate(root, entry.id, value => ({ ...value, worktree: phaseRun.integration_path }))
-      return { workspace: phaseRun.integration_path }
-    }
     if (!entry.spec) return {}
     const plan = snapshot.agents.flatMap(agent => agent.entries).find(value => value.plan_id === phaseRun.plan_id)?.plan
     const direct = plan?.drafts.length === 1 &&
@@ -344,9 +338,8 @@ export function createPhaseRuns(ctx: Context, store: WorkStore) {
     for (const phaseRun of snapshot.phaseRuns ?? []) {
       if (
         phaseRun.state !== 'running' ||
-        reviewPending(snapshot, phaseRun.batch_id, ctx.symphonaiBoard.roles.settings().reviewer.limit) ||
         snapshot.agents.some(
-          agent => agent.entries.some(entry => entry.batch_id === phaseRun.batch_id) && ctx.agents.get(agent.id as Agent['id'])?.status === 'running',
+          agent => agent.entries.some(entry => entry.spec && entry.batch_id === phaseRun.batch_id) && ctx.agents.get(agent.id as Agent['id'])?.status === 'running',
         )
       )
         continue

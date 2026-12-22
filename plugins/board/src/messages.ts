@@ -2,7 +2,12 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import type { WorkStore } from './store.js'
-import { savedSpecText, specSections, specMarkdown, reportText, sortFindings, firstLine, reviewCapGuidance, REQUEST_LIMIT, quoteRequest, type Entry, type WorkAgent, type Spec } from './work.js'
+import { savedSpecText, specSections, specMarkdown, reportText, firstLine, REQUEST_LIMIT, quoteRequest, type Entry, type WorkAgent, type Spec } from './work.js'
+
+export function batchFor(agent: Agent): string {
+  const human = agent.session.snapshotEvents().findLast(event => event.type === 'user/message' && event.data.source.kind === 'user')
+  return human?.type === 'user/message' ? human.data.id : `initial:${agent.id}`
+}
 
 export function requestFor(agent: Agent, batch: string): string | undefined {
   const event = agent.session.snapshotEvents().findLast(event => event.type === 'user/message' && event.data.id === batch && event.data.source.kind === 'user')
@@ -19,16 +24,23 @@ export function specMessage(entry: Entry, entries: readonly Entry[]) {
   const { sections } = specSections(spec, { contractNote: rebase })
   return { id, name, followUp, sections }
 }
+function latestReport(entry: Entry, entries: readonly Entry[], seen = new Set<string>()): Entry | undefined {
+  if (entry.report) return entry
+  if (!entry.follows || seen.has(entry.id)) return undefined
+  seen.add(entry.id)
+  const parent = entries.find(item => item.spec_id === entry.follows)
+  return parent ? latestReport(parent, entries, seen) : undefined
+}
 export function specMessageText(entry: Entry, entries: readonly Entry[], freshParent?: Entry): string {
   const { id, name, followUp, sections } = specMessage(entry, entries)
   const header = [`${id} ${name}`, followUp ?? 'This is independent work. Your earlier work is not part of this spec.'].join('\n')
   const request = entry.request === undefined ? [] : [quoteRequest(entry.request)]
+  const reported = freshParent ? latestReport(freshParent, entries) : undefined
   const parent = freshParent?.spec ? [
     '# Parent spec',
     specMessageText(freshParent, entries),
     ...(freshParent.spec.cwd ? [`Directory: ${freshParent.spec.cwd}`] : []),
-    '# Latest parent report',
-    fullReport(freshParent),
+    ...(reported ? ['# Latest parent report', fullReport(reported)] : []),
   ] : []
   return [...request, header, specMarkdown(sections), ...parent].join('\n\n')
 }
@@ -39,17 +51,9 @@ export function leanReport(id: string, report: NonNullable<Entry['report']>): st
     text += `\nCheck ${item.number} failed: ${item.command} · ${item.timed_out ? 'timeout' : item.aborted ? 'cancelled' : `exit ${item.exit_code ?? 'unavailable'}`}\n${item.output.slice(-500)}`
   return text + `\nFull report: read_report ${id}`
 }
-export function leanReview(entry: Entry): string {
-  const findings = sortFindings(entry.findings!)
-  const fixes = findings.filter(item => item.severity === 'must_fix')
-  const suggestions = findings.length - fixes.length
-  return `${entry.review_id} · round ${entry.review!.round}/2 · ${fixes.length} must_fix, ${suggestions} suggestions\n` + fixes.map(item => `must_fix ${item.spec_id}: ${item.finding}\nEvidence: ${item.evidence}`).join('\n')
-    + `\n${suggestions} suggestions: read_report ${entry.review_id}`
-    + (fixes.length ? entry.review!.round === 2 ? `\nReview cap reached. Stop here. ${reviewCapGuidance}` : '\nSend must_fix follow-ups with follows set to their spec id.' : '')
-}
 
 type WorkNotice = { sender: Agent['id']; entry: string; text: string }
-const notices = new WeakMap<Agent, { sending: Set<WorkNotice>; accepted: Map<string, WorkNotice> }>()
+const notices = new Map<Agent['id'], { sending: Set<WorkNotice>; accepted: Map<string, WorkNotice> }>()
 
 export function workMessageSender(message: UserMessage) {
   const source: { kind: string; senderSessionId?: Agent['id'] } = message.source
@@ -57,7 +61,7 @@ export function workMessageSender(message: UserMessage) {
 }
 
 export function workNotice(leader: Agent, message: UserMessage) {
-  const state = notices.get(leader)
+  const state = notices.get(leader.id)
   const sender = workMessageSender(message)
   if (!state || !sender) return
   const content = message.content[1]
@@ -67,19 +71,23 @@ export function workNotice(leader: Agent, message: UserMessage) {
   )
 }
 
+export function consumeWorkNotice(leaderId: Agent['id'], messageId: string): string | undefined {
+  const state = notices.get(leaderId)
+  const notice = state?.accepted.get(messageId)
+  if (!notice) return undefined
+  state!.accepted.delete(messageId)
+  return notice.entry
+}
+
 export async function sendWorkNotice(ctx: Context, sender: Agent, root: Agent['id'], entry: string, text: string, signal: AbortSignal) {
-  const leader = ctx.agents.get(root)
   const content = [{ type: 'text' as const, text }]
-  if (!leader) return ctx.subagents.sendMessage(sender, root, content, { signal })
-  const state = notices.get(leader) ?? { sending: new Set<WorkNotice>(), accepted: new Map<string, WorkNotice>() }
-  notices.set(leader, state)
+  const state = notices.get(root) ?? { sending: new Set<WorkNotice>(), accepted: new Map<string, WorkNotice>() }
+  notices.set(root, state)
   const notice = { sender: sender.id, entry, text }
   state.sending.add(notice)
   try {
     const id = await ctx.subagents.sendMessage(sender, root, content, { signal })
     state.accepted.set(id, notice)
-    const pending = new Set([...leader.inbox.nextStep, ...leader.inbox.nextTurn].map(message => message.id as string))
-    for (const id of state.accepted.keys()) if (!pending.has(id)) state.accepted.delete(id)
     return id
   } finally { state.sending.delete(notice) }
 }
@@ -144,12 +152,10 @@ export function fullSpec(entry: Entry, agents: readonly WorkAgent[]): string {
   }
   if (entry.plan) return fullPlan(entry)
   if (entry.planning) return `Planning request\nGoal: ${entry.planning.goal}${entry.planning.context ? `\nContext: ${entry.planning.context}` : ''}`
-  if (entry.review) return `Review ${entry.review_id}\nSpecs: ${entry.review.spec_ids.join(', ')}\nRound: ${entry.review.round}${entry.review.context ? `\nContext: ${entry.review.context}` : ''}`
   return ''
 }
 export function fullReport(entry: Entry): string {
   if (entry.report) return reportText(entry.report)
-  if (entry.findings) return `Review ${entry.review_id}\n` + (entry.findings.length ? sortFindings(entry.findings).map(item => `${item.severity} ${item.spec_id}: ${item.finding}\nEvidence: ${item.evidence}`).join('\n\n') : 'No findings.')
   if (entry.plan) return fullPlan(entry)
-  return entry.unformatted ?? 'No saved report yet.'
+  return [entry.error, entry.unformatted].filter(Boolean).join('\n\n') || 'No saved report yet.'
 }
